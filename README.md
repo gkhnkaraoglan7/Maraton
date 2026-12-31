@@ -12,9 +12,9 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Bu depo **Faz 5 kalıcı bellek motorunu** ve **Rust çekirdek geçişinin ilk uygulamasını** içerir.
+Bu depo **Faz 6 Rust ModelClient** uygulamasını içerir. Faz 5 bellek motoru ve önceki güvenlik katmanları durur.
 
-Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altındadır.
+Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altındadır. Python kodu silinmedi.
 
 | Özellik | Durum |
 | --- | --- |
@@ -31,23 +31,35 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Rust Policy Engine | implemented |
 | Rust Tool Registry ve Gateway | implemented |
 | Rust Memory Engine | implemented |
+| Rust ModelClient | implemented |
+| Yerel llama.cpp / Qwen3.5-9B istemcisi | implemented |
+| Qwen XML tool call ayrıştırma | implemented |
+| Model kimliği doğrulaması | implemented |
+| Model streaming | implemented |
+| Model tool call doğrulama | implemented |
+| Konuşma bağlamı yönetimi | implemented |
 | Rust varsayılan runtime | not_implemented |
 | Gerçek araç yürütme | not_implemented |
 | Çalışan karar döngüsü | not_implemented |
-| Model bağlantısı | not_implemented |
+| Gerçek model sunucusu bağlantısı | not_implemented |
 | Bağımsız doğrulama motoru | not_implemented |
 | Yerel API sunucusu | not_implemented |
 | Host kontrolü | not_implemented |
 | Harici ajanlar | not_implemented |
 
-Gateway çağrıları karar üretir. Hiçbir çağrıda araç fonksiyonu çalışmaz.
+Gateway çağrıları karar üretir. Hiçbir çağrıda araç fonksiyonu çalışmaz. Model `tool_calls` üretse bile yürütme olmaz.
+
+Rust `maraton-model` yerel llama.cpp üzerindeki tek ana model `Qwen3.5-9B` `Q4_K_M` için istemciyi içerir. Model adı ve uç nokta `config/models.toml` dosyasından okunur. Fallback ve bulut bağlantısı kapalıdır. API anahtarı `MARATON_MODEL_API_KEY` ortam değişkeninden alınır.
+
+Bu fazda Qwen indirilmedi, llama.cpp kurulmadı, model sunucusu başlatılmadı. Mock HTTP testlerinin geçmesi gerçek Qwen3.5-9B bağlantısı veya gerçek araç çağırma başarısı anlamına gelmez.
 
 Bellek motoru SQLite ve FTS5 kullanır. Rutin hafıza işlemleri onay istemez.
 
 ## Varsayılan güvenlik duruşu
 
 - API adresi: `127.0.0.1:8741` (sunucu henüz yok)
-- Model uç noktası: `http://127.0.0.1:8080/v1` (bağlantı henüz yok)
+- Model uç noktası: `http://127.0.0.1:8080/v1` (Qwen3.5-9B; sunucu bu fazda başlatılmaz; gerçek bağlantı test edilmedi)
+- Yedek model: yok
 - Host kontrolü: kapalı
 - Harici ajanlar: kapalı
 - Sistem değişikliği, dış etki ve yıkıcı işlemler: onay gerekir
@@ -67,7 +79,7 @@ Localhost tek başına güvenlik sınırı kabul edilmez.
 
 ## Çalıştırma
 
-Bu fazda çalıştırılacak bir ajan yoktur. `python -m maraton` bir sunucu, model veya araç başlatmaz.
+Bu fazda çalıştırılacak bir ajan yoktur. `python -m maraton` bir sunucu, model veya araç başlatmaz. Model sunucusunu siz başlatmadıkça istemci canlı modele bağlanmaz.
 
 Testler:
 

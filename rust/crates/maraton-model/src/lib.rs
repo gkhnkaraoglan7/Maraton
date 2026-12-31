@@ -1,84 +1,29 @@
-//! Model istemci sözleşmesi. Bu fazda ağ bağlantısı kurulmaz.
+//! Model istemcisi. Sağlayıcıdan bağımsızdır. Araç çalıştırmaz.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use thiserror::Error;
+mod cancel;
+mod client;
+mod config;
+mod context;
+mod error;
+mod openai;
+mod provider;
+mod qwen_xml;
+mod sse;
+mod tools;
+mod types;
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum ModelError {
-    #[error("model bağlantısı yok")]
-    NotConnected,
-    #[error("istek zaman aşımına uğradı")]
-    Timeout,
-    #[error("istek iptal edildi")]
-    Cancelled,
-    #[error("{0}")]
-    Invalid(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: String,
-    pub content: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ToolCallRequest {
-    pub tool_id: String,
-    pub arguments: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChatRequest {
-    pub messages: Vec<ChatMessage>,
-    pub tools: Vec<Value>,
-    pub timeout_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChatResponse {
-    pub content: Option<String>,
-    pub tool_calls: Vec<ToolCallRequest>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CancellationToken {
-    cancelled: bool,
-}
-
-impl CancellationToken {
-    pub fn cancel(&mut self) {
-        self.cancelled = true;
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled
-    }
-}
-
-pub trait ModelClient {
-    fn chat(
-        &self,
-        request: &ChatRequest,
-        cancellation: &CancellationToken,
-    ) -> Result<ChatResponse, ModelError>;
-}
-
-/// Canlı bağlantı kurmayan varsayılan istemci.
-pub struct DisconnectedModelClient;
-
-impl ModelClient for DisconnectedModelClient {
-    fn chat(
-        &self,
-        request: &ChatRequest,
-        cancellation: &CancellationToken,
-    ) -> Result<ChatResponse, ModelError> {
-        if cancellation.is_cancelled() {
-            return Err(ModelError::Cancelled);
-        }
-        if request.timeout_ms == 0 {
-            return Err(ModelError::Timeout);
-        }
-        Err(ModelError::NotConnected)
-    }
-}
+pub use cancel::CancellationToken;
+pub use client::{DisconnectedModelClient, ModelClient};
+pub use config::{default_models_path, load_model_config, ModelConfig};
+pub use context::{
+    estimate_tokens_approximate, ConversationContext, HistoryCompactor, TokenCountKind,
+};
+pub use error::ModelError;
+pub use openai::OpenAiCompatibleClient;
+pub use provider::{ModelProvider, ProviderStatus};
+pub use qwen_xml::{apply_qwen_tool_calls, parse_qwen_xml_tool_calls};
+pub use sse::parse_chat_response;
+pub use tools::{reject_unknown_parameters, validate_tool_call, ValidatedToolCall};
+pub use types::{
+    ChatMessage, ChatRequest, ChatResponse, StreamEvent, ToolCallRequest, ToolChoice, Usage,
+};

@@ -2,9 +2,9 @@
 
 Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
-Bu belge Faz 5 ve Rust geçiş durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
+Bu belge Faz 6 ModelClient durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
 
-Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi.
+Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
 ## Tek karar merkezi
 
@@ -13,7 +13,7 @@ Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayr
 | Kullanıcı girdisini MARATON Core karşılar | not_implemented |
 | Planlama ve karar Core tarafından yönetilir | not_implemented |
 | Araç seçimi Core tarafından yapılır | not_implemented |
-| Model karar sürecine yardım eder | not_implemented |
+| Model karar sürecine yardım eder | planned |
 | Model güvenlik politikasını geçersiz kılamaz | verified |
 | Araçlar yeni ajan veya kontrol döngüsü başlatamaz | verified |
 | Harici ajan yalnızca sınırlı iş yapar | planned |
@@ -22,17 +22,19 @@ MARATON Core tek planlayıcı olacaktır. Agent Zero, Letta, Hermes veya başka 
 
 Harici ajanlar kapalıdır. Durum: `not_implemented`. Yapılandırmada `external_agents = "disabled"`.
 
+Model, Core'un karar merkezine yardım edecek temel bileşendir. Model doğrudan araç çalıştıramaz. Araç çağrıları Gateway üzerinden geçer. Bu fazda Gateway yalnızca karar üretir.
+
 ## Modüller
 
 Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taşır.
 
 | Modül | Python | Rust crate | Rust durum |
 | --- | --- | --- | --- |
-| Core | not_implemented | `maraton-core` | implemented (koordinasyon; karar döngüsü yok) |
+| Core | not_implemented | `maraton-core` | implemented (koordinasyon, ModelClient DI; karar döngüsü yok) |
 | Policy | verified | `maraton-policy` | implemented |
 | Tools / Gateway | verified | `maraton-tools` | implemented |
 | Memory | verified | `maraton-memory` | implemented |
-| Model | not_implemented | `maraton-model` | implemented (yalnızca arayüz) |
+| Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; gerçek bağlantı test edilmedi) |
 | Verification | not_implemented | `maraton-verification` | implemented (yalnızca arayüz) |
 | API | not_implemented | `maraton-api` | implemented (sunucu yok) |
 | Adapters | not_implemented | yok | not_implemented |
@@ -41,6 +43,117 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 Bağımlılık yönü: `maraton-core` → policy, tools, memory, model, verification. `maraton-tools` → policy. `maraton-api` → core. Memory bağımsızdır. Döngüsel bağımlılık yoktur.
 
 Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine kararını yeniden uygular. `execution_performed` false kalır.
+
+## ModelClient mimarisi
+
+Eski senkron `chat` arayüzü streaming ve uçuştaki iptali karşılayamazdı. Faz 6'da `ModelClient` async hale getirildi.
+
+Gerekçe:
+
+- SSE akışı ağ beklerken olay üretmelidir.
+- İptal, istek devam ederken uygulanmalıdır.
+- Tokio zaman aşımı, iptal ve mock HTTP sunucusu için çalışma zamanı sağlar.
+- reqwest, OpenAI-uyumlu HTTP ve gövde akışı için kullanılır. Varsayılan özellikler kapalıdır; `json`, `stream`, `rustls` ve `charset` açıktır.
+
+`ModelClient` işlemleri:
+
+- `chat`
+- `chat_stream`
+- `health_check`
+- `cancel`
+- `provider_status`
+
+İstek alanları: `messages`, `model`, `tools`, `tool_choice`, `temperature`, `max_tokens`, `timeout`.
+
+Yanıt alanları: `content`, `tool_calls`, `finish_reason`, `usage`, `model`, `request_id`.
+
+`MaratonCore::open` hâlâ bağlantısız istemci kullanır. `open_configured` yapılandırmadan yerel llama.cpp istemcisi oluşturur. `ask_model` önce `verify_ready` çağırır. Bu bir karar döngüsü değildir.
+
+## Tek model
+
+Ana model `Qwen3.5-9B` `Q4_K_M`'dir. Çalıştırma yeri yerel llama.cpp `llama-server`'dır. Uç nokta `http://127.0.0.1:8080/v1`'dir.
+
+Bulut API'si, OpenAI bulutu, Ollama `qwen3.5:4b` ve başka sağlayıcı yedek değildir. Model yoksa `ModelUnavailable` döner. Başka modele geçilmez.
+
+`config/models.toml` içinde `allow_fallback = false` ve `allow_cloud = false` zorunludur. Uç nokta yalnızca loopback olabilir.
+
+## Provider interface
+
+`ModelProvider` taşıma katmanını soyutlar. Tek gerçek sağlayıcı yerel llama.cpp'dir. llama.cpp Chat Completions için OpenAI-uyumlu protokol konuşur. Bu, OpenAI bulutuna bağlanmak anlamına gelmez.
+
+Bu fazda llama.cpp kurulmadı, Qwen indirilmedi, model sunucusu başlatılmadı.
+
+## OpenAI-uyumlu protokol
+
+İstemci yapılandırılmış `base_url` altındaki `/chat/completions` yoluna gider. Sağlık kontrolü kökendeki `/health` yoluna gider. Model listesi `/v1/models` üzerinden okunur.
+
+Sağlık kontrolünün başarılı olması sistemi hazır saymaz. `verify_ready` çalışan model kimliğinin `Qwen3.5-9B` olduğunu ayrıca doğrular. Kimlik doğrulanamazsa sistem hazır kabul edilmez.
+
+Varsayılan uç nokta: `http://127.0.0.1:8080/v1`.
+
+İstemci yönlendirmeyi ve ortam proxy'sini kapatır. Varsayılan bağlantı yalnızca yapılandırılmış uç noktaya yapılır.
+
+Yanıtta zorunlu alanlar doğrulanır. Eksik `choices`, `message` veya bozuk JSON reddedilir. Bilinmeyen ek alanlar yok sayılır; zorunlu alanların yerine geçemez.
+
+Model ayarlarının tek kaynağı `config/models.toml` dosyasıdır. `config/maraton.toml` yalnızca `model.config_path = "config/models.toml"` tutar. API anahtarı dosyaya yazılmaz; `MARATON_MODEL_API_KEY` ortam değişkeninden okunur.
+
+## Streaming
+
+`chat_stream` Server-Sent Events okur. Desteklenen olaylar:
+
+- içerik deltası
+- tool call deltası
+- finish reason
+- usage
+- akış tamamlanması
+- akış hatası
+- iptal
+
+Parçalı tool call JSON birleştirilir. Eksik JSON tamamlanmış çağrı sayılmaz ve Gateway'e verilmez.
+
+## Tool calling
+
+Model araç seçebilir. Gördüğü katalog `ToolGateway.list_tools_for_model` ile üretilir ve Policy Engine kararıyla tutarlıdır.
+
+Model şu alanları üretebilir: `tool_id`, `arguments`, `call_id`.
+
+Öncelik yapılandırılmış OpenAI-uyumlu `tool_calls` alanındadır. Bu alan yoksa `content` içindeki Qwen XML ayrıştırılır. Qwen3.5 biçimi `<tool_call>`, `<function=...>`, `<parameter=...>` kullanır. Parser genel XML motoru değildir.
+
+Parser birden fazla çağrıyı, özel karakterleri ve satır sonlarını destekler. Kapanmamış `tool_call`, yinelenen parametre, iç içe veya sahte çağrı reddedilir. Bilinmeyen parametre şema ile reddedilir.
+
+Parser araç çalıştırmaz. Yalnızca çağrı adayı üretir. Policy ve Gateway denetimi devam eder.
+
+Doğrulama:
+
+- `tool_id` boş olmayan string olmalıdır
+- `arguments` JSON object olmalıdır
+- `call_id` benzersiz olmalıdır
+- eksik veya bozuk alan reddedilir
+- modelin gönderdiği risk veya izin dikkate alınmaz
+
+Doğrulanmış çağrılar Gateway'e `prepare_call` ile verilebilir. `tool_calls` üretmek araç çalıştığı anlamına gelmez. Bu fazda gerçek yürütme yoktur.
+
+## Context yönetimi
+
+`ConversationContext` system, user, assistant ve tool mesajlarını tutar.
+
+Token sayısı gerçek tokenizer değildir. Karakter sayısı da kullanılmaz. Yaklaşık kelime ve noktalama sayısıdır; bu durum `TokenCountKind::Approximate` ile belirtilir.
+
+Bütçe aşılırsa:
+
+1. Eski konuşma parçaları belirlenebilir.
+2. `HistoryCompactor` ayrı arayüzdür.
+3. Görev hedefi ve önemli kararlar korunmalıdır.
+4. Araç sonuçları kaybedilmemelidir.
+5. Bellek kayıtları konuşma geçmişine karıştırılmaz.
+
+Bu fazda otomatik öğrenme veya geçmiş silme yoktur. Compactor yoksa taşma `ContextOverflow` olur.
+
+## Hata yönetimi
+
+Ayrı hata türleri: bağlantı reddi, bağlantı zaman aşımı, istek zaman aşımı, HTTP hatası, geçersiz JSON, geçersiz yanıt, geçersiz tool call, bağlam taşması, model kullanılamıyor, akış kesildi, iptal.
+
+Yeniden deneme sınırlıdır. Bağlantı hatası, HTTP 429 ve geçici 5xx kontrollü tekrarlanır. Geçersiz JSON otomatik tekrarlanmaz. İptalden sonra istek sürmez.
 
 ## Süreç sınırları
 
@@ -51,7 +164,7 @@ Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine karar
 | Tarayıcı | Tarayıcı görevinde, ayrı profil | not_implemented |
 | Harici ajan konteyneri | Açıkça izin verilirse | not_implemented |
 
-Model bağlantısı kurulmamıştır.
+Gerçek model bağlantısı kurulmamıştır ve test edilmemiştir. Mock HTTP ve Qwen XML testlerinin geçmesi canlı Qwen3.5-9B bağlantısını veya gerçek araç çağırma başarısını kanıtlamaz.
 
 ## Veri akışı
 
@@ -65,7 +178,9 @@ Planlanan akışın bu fazdaki parçası:
 6. Denetim kaydı yazılır.
 7. Gateway yürütme yapmadan döner.
 
-Bellek motoru bağımsız çalışır. Core, model, Verification ve kullanıcı arayüzü bu akışa henüz bağlı değildir. Durum: `planned`.
+Model istemcisi bu akışa Core üzerinden bağlanabilir. Model yanıtındaki tool call doğrulanır, Gateway karar üretir, yürütme yapılmaz. Durum: `implemented` (karar döngüsü yok).
+
+Bellek motoru bağımsız çalışır. Konuşma bağlamı bellek kayıtlarından ayrıdır.
 
 Rutin bellek işlemleri onay istemez. Yüksek etkili araç çağrıları Policy Engine üzerinden kalır.
 

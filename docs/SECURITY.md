@@ -90,6 +90,8 @@ Durum: `verified`.
 
 Gerçek araç yürütmesi: `not_implemented`.
 
+Model `tool_calls` üretse bile bu yürütme değildir. Core çağrıları doğrular, Gateway karar üretir, araç fonksiyonu çalışmaz.
+
 ## Model araç keşfi
 
 Modelin gördüğü katalog `ToolGateway.list_tools_for_model` ile üretilir. Bu liste Registry'nin ham etkin araç listesi değildir.
@@ -113,6 +115,24 @@ Model yalnızca `tool_id`, `name`, `description` ve `input_schema` görür. Risk
 
 Durum: `verified`.
 
+Rust Core, model kataloğunu aynı Gateway keşfinden üretir. Modelin gönderdiği `risk_level` veya `permissions` yok sayılır. Bilinmeyen `tool_id`, bozuk JSON, eksik `call_id` ve yinelenen `call_id` reddedilir. Durum: `implemented`.
+
+## Model bağlantı güvenliği
+
+- Model doğrudan araç çalıştıramaz.
+- Model güvenlik politikasını değiştiremez.
+- İstemci yalnızca yapılandırılmış uç noktaya bağlanır. Yönlendirme ve ortam proxy'si kapalıdır.
+- API anahtarı yapılandırma dosyasına yazılmaz. Ortam değişkeninden okunur.
+- API anahtarı `Debug` çıktısına ve hata metnine yazılmaz.
+- Varsayılan Core açılışı canlı model bağlantısı kurmaz.
+- Gerçek model sunucusuna bağlantı bu fazda test edilmedi. Mock HTTP başarısı canlı bağlantı kanıtı değildir.
+- Tek ana model `Qwen3.5-9B` `Q4_K_M`'dir. Fallback ve bulut yasaktır.
+- Ollama 4B veya başka model yedek olarak kullanılmaz.
+- Sağlık kontrolü model kimliğinin yerine geçmez. Yanlış model hazır sayılmaz.
+- Qwen XML parser yalnızca çağrı adayı üretir. Araç çalıştırmaz.
+
+Durum: `implemented`.
+
 ## Bellek güvenliği
 
 Rutin bellek okuma, yazma, arama ve güncelleme onay istemez. Durum: `verified`.
@@ -130,6 +150,8 @@ Uygulanan kontroller:
 - belirsiz hassas eşleşmenin kesin sır sayılmaması
 
 Politika dosyası gevşetilmemiştir. Host kontrolü kapalıdır.
+
+Konuşma bağlamı bellek kayıtlarından ayrıdır. Bu fazda otomatik hafıza öğrenme veya geçmiş silme yoktur.
 
 ## API güvenliği
 
@@ -152,4 +174,6 @@ Denetim kaydı alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `rea
 
 ## Yeniden deneme güvenliği
 
-Yürütücü olmadığı için yeniden deneme de yoktur. Kontrolsüz retry yasağı sözleşme olarak durur. Durum: `planned`.
+Model istemcisi bağlantı hatası, HTTP 429 ve geçici 5xx için sınırlı yeniden deneme yapar. Geçersiz JSON otomatik tekrarlanmaz. Araç yan etkisi bu fazda oluşmaz; Gateway yürütme yapmaz. İptalden sonra istek sürmez.
+
+Durum: `implemented` (yalnızca model HTTP istemcisi).

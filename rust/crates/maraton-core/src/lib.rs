@@ -1,10 +1,17 @@
 //! MARATON Core koordinasyonu. Varsayılan çalışma zamanı henüz Rust değildir.
+//! Karar döngüsü ve gerçek araç yürütmesi yoktur.
 
 use maraton_memory::MemoryEngine;
-use maraton_model::{DisconnectedModelClient, ModelClient};
+use maraton_model::{
+    load_model_config, reject_unknown_parameters, validate_tool_call, ChatRequest, ChatResponse,
+    ConversationContext, DisconnectedModelClient, ModelClient, ModelError, OpenAiCompatibleClient,
+    ValidatedToolCall,
+};
 use maraton_policy::{load_policy_config, PolicyEngine};
-use maraton_tools::{ToolGateway, ToolRegistry};
+use maraton_tools::{GatewayResult, ToolGateway, ToolRegistry};
 use maraton_verification::{UnimplementedVerifier, Verifier};
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::Path;
 use thiserror::Error;
 
@@ -14,35 +21,72 @@ pub enum CoreError {
     Policy(String),
     #[error("{0}")]
     Memory(String),
+    #[error("{0}")]
+    Model(String),
 }
 
 pub struct MaratonCore {
     pub policy: PolicyEngine,
     pub gateway: ToolGateway,
     pub memory: MemoryEngine,
-    model: DisconnectedModelClient,
+    model: Box<dyn ModelClient>,
+    context: ConversationContext,
     verifier: UnimplementedVerifier,
 }
 
 impl MaratonCore {
     pub fn open(memory_root: &Path) -> Result<Self, CoreError> {
+        Self::open_disconnected(memory_root)
+    }
+
+    pub fn open_configured(memory_root: &Path) -> Result<Self, CoreError> {
+        let model_config = load_model_config(None, None).map_err(|err| CoreError::Model(err.to_string()))?;
+        let client = OpenAiCompatibleClient::new(model_config.clone())
+            .map_err(|err| CoreError::Model(err.to_string()))?;
+        Self::open_with_model(memory_root, Box::new(client), model_config.context_limit as usize)
+    }
+
+    pub fn open_with_model(
+        memory_root: &Path,
+        model: Box<dyn ModelClient>,
+        context_limit: usize,
+    ) -> Result<Self, CoreError> {
         let config = load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?;
         let policy = PolicyEngine::new(config);
-        let gateway = ToolGateway::new(ToolRegistry::new(), PolicyEngine::new(
-            load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?,
-        ));
-        let memory = MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
+        let gateway = ToolGateway::new(
+            ToolRegistry::new(),
+            PolicyEngine::new(load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?),
+        );
+        let memory =
+            MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
         Ok(Self {
             policy,
             gateway,
             memory,
-            model: DisconnectedModelClient,
+            model,
+            context: ConversationContext::new(context_limit),
             verifier: UnimplementedVerifier,
         })
     }
 
+    pub fn open_disconnected(memory_root: &Path) -> Result<Self, CoreError> {
+        Self::open_with_model(memory_root, Box::new(DisconnectedModelClient), 4096)
+    }
+
     pub fn model(&self) -> &dyn ModelClient {
-        &self.model
+        self.model.as_ref()
+    }
+
+    pub fn set_model(&mut self, model: Box<dyn ModelClient>) {
+        self.model = model;
+    }
+
+    pub fn context(&self) -> &ConversationContext {
+        &self.context
+    }
+
+    pub fn context_mut(&mut self) -> &mut ConversationContext {
+        &mut self.context
     }
 
     pub fn verifier(&self) -> &dyn Verifier {
@@ -51,5 +95,108 @@ impl MaratonCore {
 
     pub fn execution_enabled(&self) -> bool {
         false
+    }
+
+    pub fn model_tool_catalog(
+        &self,
+        granted_permissions: HashSet<String>,
+    ) -> Vec<Value> {
+        self.gateway
+            .list_tools_for_model(granted_permissions, None)
+            .into_iter()
+            .map(|view| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": view.tool_id,
+                        "description": view.description,
+                        "parameters": view.input_schema,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    pub async fn ask_model(
+        &mut self,
+        granted_permissions: HashSet<String>,
+        cancellation: &maraton_model::CancellationToken,
+    ) -> Result<ChatResponse, ModelError> {
+        let prepared = self.context.ensure_budget(None)?;
+        let request = ChatRequest {
+            messages: prepared.messages().to_vec(),
+            model: {
+                let name = self.model.provider_status().model;
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(name)
+                }
+            },
+            tools: if self.model.provider_status().tool_calling {
+                self.model_tool_catalog(granted_permissions)
+            } else {
+                Vec::new()
+            },
+            tool_choice: Some(maraton_model::ToolChoice::Auto),
+            temperature: None,
+            max_tokens: None,
+            timeout_ms: 120_000,
+            stream: false,
+        };
+        if request.messages.is_empty() {
+            return Err(ModelError::Invalid("konuşma bağlamı boş".into()));
+        }
+        self.model.verify_ready(cancellation).await?;
+        self.model.chat(&request, cancellation).await
+    }
+
+    pub fn parse_model_tool_calls(
+        &self,
+        response: &ChatResponse,
+        granted_permissions: HashSet<String>,
+    ) -> Result<Vec<ValidatedToolCall>, ModelError> {
+        let catalog: HashSet<String> = self
+            .gateway
+            .list_tools_for_model(granted_permissions, None)
+            .into_iter()
+            .map(|view| view.tool_id)
+            .collect();
+        let mut seen = HashSet::new();
+        let mut validated = Vec::new();
+        for call in &response.tool_calls {
+            let raw = json!({
+                "call_id": call.call_id,
+                "tool_id": call.tool_id,
+                "arguments": call.arguments,
+            });
+            let call = validate_tool_call(&raw, &catalog, &mut seen)?;
+            if let Some(tool) = self.gateway.registry().find(&call.tool_id) {
+                reject_unknown_parameters(&call.arguments, &tool.input_schema)?;
+            }
+            validated.push(call);
+        }
+        Ok(validated)
+    }
+
+    pub fn prepare_validated_calls(
+        &mut self,
+        calls: &[ValidatedToolCall],
+        granted_permissions: HashSet<String>,
+    ) -> Vec<GatewayResult> {
+        calls
+            .iter()
+            .map(|call| {
+                self.gateway.prepare_call(
+                    &call.tool_id,
+                    &call.arguments,
+                    granted_permissions.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            })
+            .collect()
     }
 }

@@ -1,5 +1,5 @@
 # MARATON uygulama yapılandırması.
-# Bu dosya Faz 3 iskeletidir. Hiçbir süreç bu dosyayı henüz okuyup çalıştırmaz.
+# Politika yükleyici [runtime] bölümünü okur. Model ayarları bu dosyada tutulmaz.
 
 [app]
 name = "MARATON"
@@ -15,8 +15,8 @@ port = 8741
 auth_required = true
 
 [model]
-endpoint = "http://127.0.0.1:8080/v1"
-context_length = 4096
+# Model ayarlarının tek kaynağı config/models.toml dosyasıdır.
+config_path = "config/models.toml"
 
 [runtime]
 host_control = "disabled"

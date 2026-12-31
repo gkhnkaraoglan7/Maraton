@@ -1,27 +1,44 @@
 # Model sağlayıcı yapılandırması.
-# Bu fazda model bağlantısı kurulmaz, model indirilmez, sunucu başlatılmaz.
+# Tek kaynak budur. maraton.toml endpoint veya model adı tutmaz.
+# Bu fazda model indirilmez, llama.cpp kurulmaz, sunucu başlatılmaz.
+# Tek ana model Qwen3.5-9B Q4_K_M'dir. Fallback ve bulut yasaktır.
 
 [provider]
-kind = "openai-compatible"
-name = "local-openai-compatible"
+kind = "llama-cpp"
+name = "local-llama-cpp"
+protocol = "openai-compatible"
 
 [endpoint]
 base_url = "http://127.0.0.1:8080/v1"
 health_path = "/health"
+models_path = "/models"
 chat_completions_path = "/chat/completions"
 
 [model]
-# Gerçek model adı kurulumdan sonra doldurulacaktır.
-name = ""
+name = "Qwen3.5-9B"
+quant = "Q4_K_M"
 context_limit = 4096
+max_tokens = 512
+temperature = 0.2
+streaming = true
+tool_calling = true
+
+[guard]
+allow_fallback = false
+allow_cloud = false
 
 [timeouts]
 connect_seconds = 10
 generate_seconds = 120
+request_seconds = 120
+
+[auth]
+# API key dosyaya yazılmaz. Varsa bu ortam değişkeninden okunur.
+api_key_env = "MARATON_MODEL_API_KEY"
 
 [retry]
-# Yeniden deneme yalnızca bağlantı/taşıma hataları içindir.
-# Araç yan etkisi belirsizse otomatik tekrar yoktur.
+# Yeniden deneme yalnızca aynı yerel uç noktaya yapılır.
+# Geçersiz JSON otomatik tekrarlanmaz. Başka modele geçilmez.
 max_attempts = 2
 backoff_seconds = 1
 retry_on_timeout = false

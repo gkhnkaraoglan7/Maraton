@@ -15,7 +15,11 @@ maraton-verification = { path = "../maraton-verification" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [[bin]]
 name = "maraton-parity"
 path = "src/bin/maraton_parity.rs"
+
+[dev-dependencies]
+tokio.workspace = true
