@@ -1,5 +1,5 @@
 //! MARATON Core koordinasyonu. Varsayılan çalışma zamanı henüz Rust değildir.
-//! Agent Loop model kararlarını işler. Gerçek araç yürütmesi yoktur.
+//! Agent Loop model kararlarını işler. Araç yürütmesi Core → Gateway → Policy → Executor zincirindedir.
 
 mod agent_loop;
 mod decision;
@@ -24,12 +24,13 @@ use maraton_model::{
     ConversationContext, ModelClient, ModelError, OpenAiCompatibleClient, ValidatedToolCall,
 };
 use maraton_policy::{load_policy_config, PolicyEngine};
-use maraton_tools::{GatewayResult, ToolGateway, ToolRegistry};
+use maraton_tools::{ExecutionCancel, GatewayResult, ToolGateway, ToolHandler, ToolRegistry};
 use maraton_verification::{VerificationEngine, VerificationRule};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct MaratonCore {
     pub policy: Rc<PolicyEngine>,
@@ -92,7 +93,10 @@ impl MaratonCore {
     ) -> Result<Self, CoreError> {
         let config = load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?;
         let policy = Rc::new(PolicyEngine::new(config));
-        let gateway = ToolGateway::from_shared_policy(ToolRegistry::new(), Rc::clone(&policy));
+        let mut gateway = ToolGateway::from_shared_policy(ToolRegistry::new(), Rc::clone(&policy));
+        gateway
+            .open_execution_audit(memory_root)
+            .map_err(CoreError::Task)?;
         let memory =
             MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
         let verifier = VerificationEngine::open(memory_root)
@@ -172,7 +176,30 @@ impl MaratonCore {
     }
 
     pub fn execution_enabled(&self) -> bool {
-        false
+        true
+    }
+
+    pub fn register_tool_handler(
+        &mut self,
+        tool_id: &str,
+        handler: Arc<dyn ToolHandler>,
+    ) -> Result<(), CoreError> {
+        if self.gateway.registry().find(tool_id).is_none() {
+            return Err(CoreError::Task(format!("handler için araç yok: {tool_id}")));
+        }
+        self.gateway.register_handler(tool_id, handler);
+        Ok(())
+    }
+
+    pub(crate) fn bind_execution_cancel(
+        request: &maraton_model::CancellationToken,
+        task: &maraton_model::CancellationToken,
+    ) -> ExecutionCancel {
+        let cancel = ExecutionCancel::new();
+        if request.is_cancelled() || task.is_cancelled() {
+            cancel.cancel();
+        }
+        cancel
     }
 
     pub fn model_tool_catalog(&self, granted_permissions: HashSet<String>) -> Vec<Value> {

@@ -3,7 +3,7 @@ use crate::limits::AgentLimits;
 use crate::planner::ValidatedPlan;
 use chrono::{SecondsFormat, Utc};
 use maraton_model::{CancellationToken, ConversationContext};
-use maraton_tools::GatewayResult;
+use maraton_tools::{ExecutionResult, GatewayResult};
 use maraton_verification::{VerificationRule, VerificationStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,7 +27,7 @@ impl TaskStatus {
     }
 
     pub fn is_paused(self) -> bool {
-        matches!(self, Self::AwaitingToolExecution | Self::NeedsUserInput)
+        matches!(self, Self::NeedsUserInput)
     }
 }
 
@@ -61,6 +61,7 @@ pub struct Task {
     pub step_history: Vec<StepRecord>,
     pub tool_candidates: Vec<ToolCallCandidate>,
     pub gateway_results: Vec<GatewayResult>,
+    pub execution_results: Vec<ExecutionResult>,
     pub cancelled: bool,
     pub last_decision: Option<String>,
     pub final_answer: Option<String>,
@@ -103,6 +104,7 @@ impl Task {
             step_history: Vec::new(),
             tool_candidates: Vec::new(),
             gateway_results: Vec::new(),
+            execution_results: Vec::new(),
             cancelled: false,
             last_decision: None,
             final_answer: None,
@@ -193,7 +195,7 @@ fn can_transition(from: TaskStatus, to: TaskStatus) -> bool {
                 Planning,
                 Running | AwaitingToolExecution | Completed | Failed | Cancelled | NeedsUserInput
             )
-            | (AwaitingToolExecution, Cancelled | Failed)
+            | (AwaitingToolExecution, Running | Cancelled | Failed)
             | (NeedsUserInput, Running | Cancelled | Failed)
     )
 }

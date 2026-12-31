@@ -41,7 +41,7 @@ Desteklenmeyen anahtar kayıtta hata verir. Boolean, integer sayılmaz. Durum: `
 
 ## Çağrı hattı
 
-Tek giriş noktası `ToolGateway.prepare_call`dır.
+Karar girişi `ToolGateway.prepare_call`dır. Yürütme girişi `ToolGateway.invoke_call`dır. Ham `execute` yolu kapalıdır.
 
 1. `tool_id` Registry'de aranır.
 2. Araç etkinliği kontrol edilir.
@@ -50,19 +50,19 @@ Tek giriş noktası `ToolGateway.prepare_call`dır.
 5. Onay gerekiyorsa onay kontrol edilir.
 6. Son karar oluşturulur.
 
-Gateway bu fazda araç fonksiyonunu çağırmaz. `execute` yolu yoktur; çağrılırsa hata verir. Alternatif doğrudan çağrı yolu yoktur.
+`prepare_call` araç fonksiyonunu çağırmaz. `invoke_call` Policy allow sonrası Executor'ı çalıştırır. Ham `execute` çağrılırsa hata verir. Alternatif doğrudan çağrı yolu yoktur. Executor'a modelin ham JSON'u veya serbest metni verilmez.
 
 Gateway, keşif listesine bakarak izin vermez. Her çağrıda Policy Engine kararını yeniden kontrol eder.
 
 Sonuç alanları: `status`, `tool_id`, `decision`, `reason`, `validated_arguments`, `approval_id`, `execution_performed`.
 
-Hat durumu: `verified` (karar ve hazırlık). Gerçek yürütme: `not_implemented`.
+Hat durumu: karar ve hazırlık `verified`. Rust yürütme: `implemented`, `tested`. Canlı Qwen: `live_verified` değil.
 
 Modelin ürettiği serbest metin komut olarak çalıştırılmaz. Durum: `verified`.
 
 ## Zaman aşımı ve idempotency
 
-Tanım alanları kayıtta tutulur. Zaman aşımına uğrayan aracın yeniden çalıştırılması bu fazda yoktur, çünkü yürütme yoktur. Durum: `planned`.
+Tanım alanları kayıtta tutulur. Registry `timeout_seconds` Executor'da uygulanır. Timeout `timed_out`, iptal `cancelled` üretir. `idempotent` ve `conditional` aynı doğrulanmış anahtarda yan etkiyi yinelemez; `conditional` kayıt sözlüğündeki güvenli tekrar davranışıdır. `non_idempotent` belirsiz sonuçta otomatik tekrar yapmaz. Anahtar `task_id`, `tool_id` ve doğrulanmış argüman hash'inden oluşur. Durum: `implemented`, `tested`.
 
 ## Keşif
 
@@ -87,6 +87,6 @@ Core'un görev tavanına göre ek süzmesi: `not_implemented`.
 
 ## Bağdaştırıcılar
 
-Dosya, terminal, tarayıcı ve host bağdaştırıcıları yoktur. Durum: `not_implemented`.
+Dosya, terminal, tarayıcı ve host bağdaştırıcıları yoktur. Durum: `not_implemented`. Bu fazdaki gerçek handler'lar yan etkisiz test araçlarıdır. Executor ileride Terminal, Browser ve GUI adaptörlerine uygun arayüz taşır; bu adaptörler henüz yazılmamıştır.
 
 `project_change` dosya araçları ileride proje kökü dışına çıkamaz. Bu gereksinim kayıtlıdır. Dosya aracı: `not_implemented`.

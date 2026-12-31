@@ -12,7 +12,7 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Güncel geliştirme fazı **Faz 8 Independent Verification & Evidence Engine**'dir. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz.
+Güncel geliştirme fazı **Faz 9 Real Tool Execution Engine**'dir. Faz 9 kod/test zinciri vardır; canlı Qwen doğrulaması yapılmamıştır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz.
 
 Faz 7 Agent Loop için kod ve testler tamamlandı. Canlı Qwen Agent Loop doğrulaması hâlâ bekliyor. Faz 6 ModelClient kodu tamamlandı; canlı Qwen doğrulaması hâlâ bekliyor. Faz 5 bellek motoru ve önceki güvenlik katmanları durur.
 
@@ -43,12 +43,13 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Model tool call doğrulama | implemented |
 | Konuşma bağlamı yönetimi | implemented |
 | Rust varsayılan runtime | not_implemented |
-| Gerçek araç yürütme | not_implemented |
+| Gerçek araç yürütme | Rust kod/test uygulandı; canlı Qwen doğrulaması bekliyor |
 | Çalışan karar döngüsü | implemented, tested; canlı Qwen doğrulaması bekliyor |
 | Canlı Qwen Agent Loop doğrulaması | not_implemented |
 | Canlı Qwen ModelClient doğrulaması | not_implemented |
 | Gerçek model sunucusu bağlantısı | not_implemented |
 | Bağımsız doğrulama motoru | Faz 8 geliştirme aşamasında; faz tamamlanmış değil |
+| Tool Executor | implemented, tested; shell/browser/GUI adaptörü yok |
 | File Evidence Collector | geliştirme kapsamında; canlı faz kapanışı yok |
 | Process/Browser/GUI Evidence arayüzleri | arayüz hazır; canlı collector not_implemented |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
@@ -57,11 +58,11 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Host kontrolü | not_implemented |
 | Harici ajanlar | not_implemented |
 
-Gateway çağrıları karar üretir. Hiçbir çağrıda araç fonksiyonu çalışmaz. Model `tool_calls` üretse bile yürütme olmaz.
+Gateway `prepare_call` karar üretir. Yürütme yalnızca Core → Gateway `invoke_call` → Policy → Executor zincirindedir. Model doğrudan executor çağıramaz. Tool sonucu `verified_success` üretmez. Shell, browser ve GUI bu fazda yoktur.
 
 Rust `maraton-model` yerel llama.cpp üzerindeki tek ana model `Qwen3.5-9B` `Q4_K_M` için istemciyi içerir. Model adı ve uç nokta `config/models.toml` dosyasından okunur. Fallback ve bulut bağlantısı kapalıdır. API anahtarı `MARATON_MODEL_API_KEY` ortam değişkeninden alınır.
 
-Faz 7 Agent Loop mock/scripted testlerle doğrulanmıştır; canlı Qwen3.5-9B Agent Loop doğrulaması yapılmamıştır. Faz 8 sürmektedir. Bu aşama canlı Qwen çağrısı, gerçek araç yürütmesi, shell, browser veya GUI kontrolü yapmaz. Mock testlerin geçmesi gerçek Qwen3.5-9B bağlantısı, `live_verified` Agent Loop, tamamlanmış Faz 8 veya gerçek araç çağırma başarısı anlamına gelmez. `completion_claim` ile `verified_success` aynı şey değildir. Modelin tamamlandı demesi `verified_success` üretmez. Kanıt olmadan `Verified` üretilemez.
+Faz 7 Agent Loop mock/scripted testlerle doğrulanmıştır; canlı Qwen3.5-9B Agent Loop doğrulaması yapılmamıştır. Faz 8 sürmektedir. Faz 9 güvenli test handler'ları ile kod/test edilmiştir; canlı Qwen araç çağrısı, shell, browser veya GUI kontrolü yapılmamıştır. Mock testlerin geçmesi gerçek Qwen3.5-9B bağlantısı, `live_verified` Agent Loop, tamamlanmış Faz 8, `live_verified` Faz 9 veya canlı araç çağırma başarısı anlamına gelmez. `completion_claim` ile `verified_success` aynı şey değildir. Modelin tamamlandı demesi `verified_success` üretmez. Kanıt olmadan `Verified` üretilemez. Tool sonucu bağımsız verification yerine geçmez.
 
 Bellek motoru SQLite ve FTS5 kullanır. Rutin hafıza işlemleri onay istemez.
 

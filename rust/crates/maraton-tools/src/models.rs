@@ -1,4 +1,5 @@
 use maraton_policy::{IdempotencyBehavior, RiskLevel, ToolView};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -45,7 +46,7 @@ impl ToolView for ToolDefinition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GatewayResult {
     pub status: String,
     pub tool_id: String,

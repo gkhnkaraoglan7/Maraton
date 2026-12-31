@@ -12,7 +12,7 @@ async fn core_opens_without_execution_or_model() {
             .as_nanos()
     ));
     let core = MaratonCore::open_disconnected(&root).unwrap();
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
     let err = maraton_model::ModelClient::chat(
         core.model(),
         &ChatRequest {
@@ -49,7 +49,7 @@ async fn core_opens_without_execution_or_model() {
 fn core_injects_configured_client_without_execution() {
     let root = std::env::temp_dir().join("maraton-core-di");
     let mut core = MaratonCore::open_configured(&root).unwrap();
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
     core.gateway
@@ -198,5 +198,5 @@ async fn core_ask_model_uses_context_without_execution() {
         .await
         .unwrap_err();
     assert_eq!(err, ModelError::NotConnected);
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }

@@ -21,7 +21,7 @@ fn production_core_uses_only_configured_qwen() {
     let core = MaratonCore::open_configured(&root).unwrap();
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[test]

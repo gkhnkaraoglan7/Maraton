@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir. Kod, test ve canlı doğrulama ayrı durumlardır.
 
-Bu belge güncel geliştirme fazı olan Faz 8 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. Gerçek araç yürütmesi Faz 9 öncesinde kapalıdır. Canlı Qwen doğrulaması yapılmamıştır.
+Bu belge güncel geliştirme fazı olan Faz 9 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test zinciri vardır; canlı Qwen doğrulaması yapılmamıştır. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. Shell, browser ve GUI adaptörleri bu fazda yoktur.
 
 Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
@@ -22,7 +22,7 @@ MARATON Core tek planlayıcı olacaktır. Agent Zero, Letta, Hermes veya başka 
 
 Harici ajanlar kapalıdır. Durum: `not_implemented`. Yapılandırmada `external_agents = "disabled"`.
 
-Model, Core'un karar merkezine yardım edecek temel bileşendir. Model doğrudan araç çalıştıramaz. Araç çağrıları Gateway üzerinden geçer. Bu fazda Gateway yalnızca karar üretir.
+Model, Core'un karar merkezine yardım edecek temel bileşendir. Model doğrudan araç çalıştıramaz. Araç çağrıları Gateway üzerinden geçer. Policy Engine tek güvenlik karar merkezidir. Yürütme yalnızca Core'un Gateway `invoke_call` yolu ile olur.
 
 ## Modüller
 
@@ -32,7 +32,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | --- | --- | --- | --- |
 | Core | not_implemented | `maraton-core` | implemented, tested (Agent Loop; üretim Qwen istemcisi; test DI yalnızca `test-support`; canlı model doğrulaması yok) |
 | Policy | verified | `maraton-policy` | implemented |
-| Tools / Gateway | verified | `maraton-tools` | implemented |
+| Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor; canlı Qwen yok) |
 | Memory | verified | `maraton-memory` | implemented |
 | Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; kod tamamlandı; canlı bağlantı doğrulanmadı) |
 | Verification | not_implemented | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, dosya collector ve depo üzerinde çalışılıyor; canlı browser/GUI/process collector yok; faz tamamlanmış değil) |
@@ -42,7 +42,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 
 Bağımlılık yönü: `maraton-core` → policy, tools, memory, model, verification. `maraton-tools` → policy. `maraton-api` → core. Memory bağımsızdır. Döngüsel bağımlılık yoktur.
 
-Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine kararını yeniden uygular. `execution_performed` false kalır.
+Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine kararını yeniden uygular. `prepare_call` yürütmez. `invoke_call` yalnızca izinli çağrıda handler çalıştırır. `execution_performed` yalnızca başarılı handler ve output schema sonrası true olabilir.
 
 ## ModelClient mimarisi
 
@@ -131,7 +131,7 @@ Doğrulama:
 - eksik veya bozuk alan reddedilir
 - modelin gönderdiği risk veya izin dikkate alınmaz
 
-Doğrulanmış çağrılar Gateway'e `prepare_call` ile verilebilir. `tool_calls` üretmek araç çalıştığı anlamına gelmez. Bu fazda gerçek yürütme yoktur.
+Doğrulanmış çağrılar Gateway'e `prepare_call` veya Core üzerinden `invoke_call` ile verilebilir. `tool_calls` üretmek tek başına araç çalıştığı anlamına gelmez. Ham `execute` yolu kapalıdır.
 
 ## Context yönetimi
 
@@ -170,21 +170,23 @@ Gerçek model bağlantısı kurulmamıştır ve test edilmemiştir. Mock HTTP ve
 
 Planlanan akışın bu fazdaki parçası:
 
-1. Yapılandırılmış araç çağrısı Gateway'e gelir.
+1. Yapılandırılmış araç çağrısı Core üzerinden Gateway'e gelir.
 2. Registry aracı bulur.
-3. Şema doğrulanır.
+3. Input schema doğrulanır.
 4. Policy Engine karar verir.
 5. Gerekirse onay doğrulanır.
-6. Denetim kaydı yazılır.
-7. Gateway yürütme yapmadan döner.
+6. Executor handler'ı timeout ve cancellation ile çalıştırır.
+7. Output schema doğrulanır.
+8. Kalıcı execution audit yazılır.
+9. Sonuç Core'a döner ve tool mesajı olarak modele aktarılır.
 
-Model istemcisi bu akışa Core Agent Loop üzerinden bağlanır. Model yanıtındaki tool call doğrulanır, Gateway karar üretir, yürütme yapılmaz. Görev `AwaitingToolExecution` durumunda bekler. Durum: `implemented`, `tested`. Canlı Qwen: `live_verified` değil.
+Model istemcisi bu akışa Core Agent Loop üzerinden bağlanır. Model yanıtındaki tool call doğrulanır, Gateway politika kararı üretir, izinli çağrı Executor'da çalışır. Görev yürütme sırasında `AwaitingToolExecution` olur, ardından `Running` ile döngü sürer. Durum: `implemented`, `tested`. Canlı Qwen: `live_verified` değil.
 
 Bellek motoru bağımsız çalışır. Konuşma bağlamı bellek kayıtlarından ayrıdır.
 
 Rutin bellek işlemleri onay istemez. Yüksek etkili araç çağrıları Policy Engine üzerinden kalır.
 
-Gerçek araç yürütmesi Gateway'in arkasına sonra eklenecektir. Bugün Gateway hiçbir aracı çalıştırmaz. Durum: `not_implemented`.
+Gerçek araç yürütmesi Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`; Python Gateway hâlâ hazırlık kapısıdır. Shell, browser ve GUI adaptörleri `not_implemented`.
 
 ## Karar döngüsü
 
@@ -197,7 +199,7 @@ Core Agent Loop ile Verification Engine ayrı bileşenlerdir.
 
 Ayrıntı: [AGENT_LOOP.md](AGENT_LOOP.md).
 
-Akış: kullanıcı hedefi → görev → model kararı → sınıflandırma → gerekirse plan veya Gateway hazırlığı → `Completed`, `AwaitingToolExecution`, `NeedsUserInput`, `Failed` veya `Cancelled`.
+Akış: kullanıcı hedefi → görev → model kararı → sınıflandırma → gerekirse plan veya Gateway/Executor → tool sonucu → yeni model kararı → `Completed`, `NeedsUserInput`, `Failed` veya `Cancelled`.
 
 `completion_claim` modelin nihai cevabıdır. `verified_success` yalnızca Verification Engine `Verified` döndürürse true olur. Kanıt yoksa true olamaz. Model `verified_success` değerini değiştiremez. Ayrıntı: [VERIFICATION.md](VERIFICATION.md).
 
@@ -221,7 +223,20 @@ Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 
 Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Command collector henüz canlı değildir; `CommandOutput` kuralı saklanmış çıktı olsun olmasın `NotImplemented` üretir. Kalıcı command provenance `Verified` üretemez.
 
-Gerçek araç yürütmesi: `not_implemented`. `execution_enabled()` false kalır. Faz 9 öncesinde yürütme açılamaz.
+Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç çağrısı `live_verified` değildir. Verification Engine bağımsız kalır; tool sonucu `verified_success` üretmez.
+
+## Araç yürütme
+
+Hazırlama, politika, onay, execution, execution sonucu ve bağımsız verification ayrı adımlardır.
+
+- Hazırlama: `prepare_call` şema ve Policy kararını üretir, handler çalıştırmaz.
+- Politika: allow/deny/requires_approval.
+- Onay: tek kullanımlık, süre ve argüman hash kontrolü.
+- Execution: Executor doğrulanmış argümanla handler çalıştırır.
+- Execution sonucu: yapılandırılmış `ExecutionResult`.
+- Verification: yalnızca Verification Engine `verified_success` üretir.
+
+Kalıcı audit `{root}/execution/index/maraton_execution.sqlite3` dosyasındadır. Memory ve Evidence SQLite dosyaları kullanılmaz. Audit yazılamazsa execution başarılı sayılmaz. `ToolExecutor` dışarı açılmaz; yürütme yalnızca Gateway `invoke_call` ile başlar. Idempotency kaydı ham argüman tutmaz. `run_task` görevi `HashMap` dışında bırakmaz; `task_status` ve `cancel_task` aynı görev kimliğine erişebilir.
 
 ## Host ve dış sistem
 

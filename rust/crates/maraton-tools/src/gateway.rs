@@ -1,4 +1,9 @@
+use crate::audit_store::{record_from_result, ExecutionAuditStore, SqliteExecutionAuditStore};
+use crate::cancel::ExecutionCancel;
 use crate::discovery::{discover_tools_for_model, ModelToolView};
+use crate::execution::{ExecutionResult, ExecutionStatus, InvokeRequest};
+use crate::executor::ToolExecutor;
+use crate::handler::ToolHandler;
 use crate::models::GatewayResult;
 use crate::registry::ToolRegistry;
 use crate::schema::validate_instance;
@@ -10,13 +15,18 @@ use maraton_policy::{
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use uuid::Uuid;
 
 pub struct ToolGateway {
     registry: ToolRegistry,
     policy: Rc<PolicyEngine>,
     approval_provider: Box<dyn ApprovalProviderMut>,
     audit: Rc<RefCell<InMemoryAuditSink>>,
+    executor: ToolExecutor,
+    execution_audit: Option<Box<dyn ExecutionAuditStore>>,
 }
 
 pub trait ApprovalProviderMut: ApprovalProvider {
@@ -46,6 +56,32 @@ impl ToolGateway {
             policy,
             approval_provider: Box::new(DenyAllApprovalProvider),
             audit: Rc::new(RefCell::new(InMemoryAuditSink::new())),
+            executor: ToolExecutor::new(),
+            execution_audit: None,
+        }
+    }
+
+    pub fn open_execution_audit(&mut self, root: &Path) -> Result<(), String> {
+        let store = SqliteExecutionAuditStore::open(root).map_err(|err| err.0)?;
+        self.execution_audit = Some(Box::new(store));
+        Ok(())
+    }
+
+    pub fn with_execution_audit(mut self, store: Box<dyn ExecutionAuditStore>) -> Self {
+        self.execution_audit = Some(store);
+        self
+    }
+
+    pub fn register_handler(&mut self, tool_id: &str, handler: Arc<dyn ToolHandler>) {
+        self.executor.register_handler(tool_id, handler);
+    }
+
+    pub fn execution_audit_records(
+        &self,
+    ) -> Result<Vec<crate::audit_store::ExecutionAuditRecord>, String> {
+        match &self.execution_audit {
+            Some(store) => store.records().map_err(|err| err.0),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -127,8 +163,110 @@ impl ToolGateway {
         )
     }
 
+    /// Ham tool_id/arguments ile ikinci yürütme yolu yoktur. Yürütme yalnızca `invoke_call` ile olur.
     pub fn execute(&self, _tool_id: &str, _arguments: &Value) -> Result<(), String> {
-        Err("bu fazda araç yürütme yolu yoktur".into())
+        Err("Gateway dışı veya hazırlıksız yürütme yolu yoktur".into())
+    }
+
+    pub async fn invoke_call(
+        &mut self,
+        request: InvokeRequest,
+        cancel: &ExecutionCancel,
+    ) -> ExecutionResult {
+        let prepared = self.prepare_call(
+            &request.tool_id,
+            &request.arguments,
+            request.granted_permissions.clone(),
+            request.approval_id.clone(),
+            request.requested_risk_level.clone(),
+            request.raw_model_text.clone(),
+            None,
+        );
+        let tool = self.registry.find(&request.tool_id);
+        let risk_level = tool
+            .as_ref()
+            .map(|item| item.risk_level.as_str().to_string())
+            .unwrap_or_default();
+        let approval_required = prepared.decision == Decision::RequiresApproval.as_str()
+            || prepared.reason == "allowed_with_approval"
+            || request.approval_id.is_some();
+        let approval_result = if prepared.reason == "allowed_with_approval" {
+            "accepted"
+        } else if prepared.reason == "approval_invalid" {
+            "rejected"
+        } else if prepared.decision == Decision::RequiresApproval.as_str() {
+            "missing"
+        } else {
+            "not_required"
+        };
+
+        if prepared.status != "prepared" || prepared.decision != Decision::Allow.as_str() {
+            let result = denied_execution(
+                &request,
+                prepared,
+                risk_level,
+                approval_required,
+                approval_result,
+            );
+            return self.persist_or_fail(result);
+        }
+
+        let Some(tool) = tool else {
+            let result = denied_execution(
+                &request,
+                prepared,
+                risk_level,
+                approval_required,
+                approval_result,
+            );
+            return self.persist_or_fail(result);
+        };
+
+        let Some(audit) = self.execution_audit.as_mut() else {
+            let mut result = denied_execution(
+                &request,
+                prepared,
+                risk_level,
+                approval_required,
+                approval_result,
+            );
+            result.status = ExecutionStatus::AuditFailed;
+            result.reason = "audit_store_missing".into();
+            result.error_category = Some("audit".into());
+            return result;
+        };
+
+        self.executor
+            .execute_prepared(
+                &request,
+                prepared,
+                &tool,
+                audit.as_mut(),
+                cancel,
+                approval_required,
+                approval_result,
+            )
+            .await
+    }
+
+    fn persist_or_fail(&mut self, mut result: ExecutionResult) -> ExecutionResult {
+        result.execution_performed = false;
+        result.gateway.execution_performed = false;
+        if let Some(audit) = self.execution_audit.as_mut() {
+            if audit
+                .write_record(&record_from_result(&result, &result.reason))
+                .is_err()
+            {
+                result.status = ExecutionStatus::AuditFailed;
+                result.reason = "audit_write_failed".into();
+                result.error_category = Some("audit".into());
+            }
+        } else {
+            result.status = ExecutionStatus::AuditFailed;
+            result.reason = "audit_store_missing".into();
+            result.error_category = Some("audit".into());
+        }
+        result
     }
 
     fn decide(&mut self, tool_id: &str, arguments: &Value, context: &CallContext) -> GatewayResult {
@@ -238,6 +376,34 @@ impl ToolGateway {
             .find(tool_id)
             .map(|tool| tool.risk_level.as_str().to_string())
             .unwrap_or_default()
+    }
+}
+
+fn denied_execution(
+    request: &InvokeRequest,
+    prepared: GatewayResult,
+    risk_level: String,
+    approval_required: bool,
+    approval_result: &str,
+) -> ExecutionResult {
+    ExecutionResult {
+        execution_id: format!("ex-{}", Uuid::new_v4().simple()),
+        task_id: request.task_id.clone(),
+        tool_id: request.tool_id.clone(),
+        call_id: request.call_id.clone(),
+        status: ExecutionStatus::Denied,
+        decision: prepared.decision.clone(),
+        reason: prepared.reason.clone(),
+        output: None,
+        error: Some(prepared.reason.clone()),
+        error_category: Some("denied".into()),
+        execution_performed: false,
+        duration_ms: 0,
+        idempotency_result: "none".into(),
+        approval_required,
+        approval_result: approval_result.to_string(),
+        risk_level,
+        gateway: prepared,
     }
 }
 

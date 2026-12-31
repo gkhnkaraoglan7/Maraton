@@ -9,7 +9,7 @@ fn test_support_allows_mock_model_injection() {
     let core =
         MaratonCore::open_with_model(&root, Box::new(DisconnectedModelClient), 4096).unwrap();
     assert_eq!(core.model().provider_status().kind, "disconnected");
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[test]

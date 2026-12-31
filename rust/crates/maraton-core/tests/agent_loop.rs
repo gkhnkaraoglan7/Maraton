@@ -155,6 +155,11 @@ fn register_observe(core: &mut MaratonCore) {
             true,
         )
         .unwrap();
+    core.register_tool_handler(
+        "observe.status",
+        std::sync::Arc::new(maraton_tools::test_handlers::EchoOkHandler),
+    )
+    .unwrap();
 }
 
 fn perms() -> HashSet<String> {
@@ -179,7 +184,7 @@ async fn simple_final_answer_completes_task() {
         task.final_answer.as_deref(),
         Some("Merhaba, hedef anlaşıldı.")
     );
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[tokio::test]
@@ -207,13 +212,15 @@ async fn planning_then_final_answer_completes() {
 }
 
 #[tokio::test]
-async fn valid_tool_call_awaits_execution_without_running() {
+async fn valid_tool_call_executes_and_continues_loop() {
     let mut core = open_scripted(
         "tool",
-        ScriptedModel::new(vec![Ok(tool_response(
-            "observe.status",
-            json!({"path":"readme"}),
-        ))]),
+        ScriptedModel::new(vec![
+            Ok(tool_response("observe.status", json!({"path":"readme"}))),
+            Ok(text_response(
+                r#"{"decision":"final_answer","answer":"Gözlem sonucu alındı."}"#,
+            )),
+        ]),
     );
     register_observe(&mut core);
     let task_id = core.create_task("readme durumunu gözle").unwrap();
@@ -221,12 +228,16 @@ async fn valid_tool_call_awaits_execution_without_running() {
         .run_task(&task_id, perms(), &CancellationToken::default())
         .await
         .unwrap();
-    assert_eq!(task.status, TaskStatus::AwaitingToolExecution);
+    assert_eq!(task.status, TaskStatus::Completed);
     assert_eq!(task.tool_candidates.len(), 1);
-    assert_eq!(task.gateway_results.len(), 1);
-    assert!(!task.gateway_results[0].execution_performed);
+    assert_eq!(task.execution_results.len(), 1);
+    assert!(task.execution_results[0].execution_performed);
+    assert!(task.completion_claim);
     assert!(!task.verified_success);
-    assert!(task.final_answer.is_none());
+    assert!(task
+        .context_messages
+        .iter()
+        .any(|item| item.contains("succeeded") || item.contains("executed")));
     assert!(core
         .gateway
         .execute("observe.status", &json!({"path":"readme"}))
@@ -292,7 +303,7 @@ async fn model_risk_override_has_no_effect() {
         .gateway_results
         .iter()
         .all(|item| !item.execution_performed));
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[tokio::test]
@@ -528,26 +539,26 @@ async fn model_error_during_chat_updates_task() {
 }
 
 #[tokio::test]
-async fn prepared_tool_never_sets_execution_or_verified_success() {
+async fn tool_result_never_sets_verified_success() {
     let mut core = open_scripted(
         "exec",
-        ScriptedModel::new(vec![Ok(tool_response(
-            "observe.status",
-            json!({"path":"readme"}),
-        ))]),
+        ScriptedModel::new(vec![
+            Ok(tool_response("observe.status", json!({"path":"readme"}))),
+            Ok(text_response("gözlem tamam")),
+        ]),
     );
     register_observe(&mut core);
-    let task_id = core.create_task("yürütme yok").unwrap();
+    let task_id = core.create_task("yürütme doğrulama değildir").unwrap();
     let task = core
         .run_task(&task_id, perms(), &CancellationToken::default())
         .await
         .unwrap();
     assert!(task
-        .gateway_results
+        .execution_results
         .iter()
-        .all(|item| !item.execution_performed));
+        .any(|item| item.execution_performed));
     assert!(!task.verified_success);
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[tokio::test]

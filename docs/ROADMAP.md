@@ -34,7 +34,7 @@ MARATON'un bütün sistemi yöneten merkezi karar mekanizması.
 - Görev iptali, zaman aşımı ve kaynak yönetimi.
 - Uzun görevlerin durumunu koruma.
 Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağımlı olmadan Qwen'in kararlarıyla plan oluşturabilmeli.
-Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir; `execution_enabled()` false kalır. Canlı kabul: aynı döngü gerçek yerel Qwen3.5-9B ile doğrulanmadan faz kapanmaz.
+Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir. Faz 7 kapanışında gerçek yürütme kapalıydı. Faz 9 Executor `execution_enabled()` değerini açar. Canlı kabul: aynı döngü gerçek yerel Qwen3.5-9B ile doğrulanmadan faz kapanmaz.
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: geliştirme aşamasında. Faz tamamlanmış değildir.
@@ -76,7 +76,9 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - Gerçek araç yürütmesi, terminal, browser ve GUI kontrolü bu fazda kapalı kalır.
 
 Faz 9 – Real Tool Execution Engine
-Durum: planlandı.
+Durum: kod ve test kabulü üzerinde çalışıldı; canlı Qwen doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır.
+Kod: Rust Core → Gateway → Policy → Executor → Tool Result zinciri vardır. Test: güvenli test handler'ları ile birim/güvenlik testleri vardır. Canlı doğrulama: yapılmadı.
+
 Mevcut karar veren Gateway'in gerçek araç çalıştırma altyapısına dönüştürülmesi.
 - Tool Executor.
 - Araç yaşam döngüsü.
@@ -89,7 +91,23 @@ Mevcut karar veren Gateway'in gerçek araç çalıştırma altyapısına dönü�
 - Risk bazlı izinler.
 - Kritik işlemlerde onay.
 - Araçların izole çalıştırılması.
+
+Bu fazın kapsamı:
+- Genel executor altyapısı ve yan etkisiz test araçları.
+- Policy Engine tek güvenlik karar merkezi kalır.
+- Model doğrudan executor çağıramaz.
+- Shell, terminal, browser, GUI, keyfi dosya sistemi ve ağ adaptörleri bu fazda yoktur.
+
 Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli biçimde çalıştırabilmeli ve sonucu tekrar modele aktarabilmeli.
+Ölçülebilir kod/test kabulü:
+- Core → Gateway → Policy → Executor → Tool Result zinciri çalışır.
+- Gerçek handler yalnızca kayıtlı, etkin ve izinli araçta çalışır.
+- Input/output schema doğrulanır.
+- Timeout ve cancellation ayrı durumlardır.
+- Idempotency davranışı uygulanır.
+- Kalıcı execution audit restart sonrasında okunur.
+- Tool sonucu Agent Loop'a döner; `verified_success` üretmez.
+- Canlı Qwen ile doğrulama ayrı durumdur.
 
 BÖLÜM 3 – Bilgisayar ve internet kullanımı
 Faz 10 – Terminal & Operating System Intelligence
@@ -333,7 +351,7 @@ Temel altyapı	0–5.5	Core, Rust, hafıza, politika	tamamlandı
 Temel altyapı	6	Yerel Qwen ModelClient	kod tamamlandı; canlı Qwen doğrulaması bekliyor
 Merkezi beyin	7	Planlama ve Agent Loop	kod ve testler tamamlandı; canlı Qwen Agent Loop doğrulaması bekliyor
 Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında
-Merkezi beyin	9	Gerçek araç yürütme	planlandı
+Merkezi beyin	9	Gerçek araç yürütme	kod/test uygulandı; canlı Qwen doğrulaması bekliyor
 Bilgisayar kullanımı	10–12	Terminal, Firefox, GUI	planlandı
 Hafıza ve öğrenme	13–17	Gelişen hafıza, skill, tool, araştırma, deneyim	planlandı
 Öz gelişim	18–19	Kendini analiz etme ve geliştirme	planlandı

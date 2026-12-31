@@ -4,11 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "MARATON Tool Registry, schema validation, discovery and Gateway"
+description = "MARATON Tool Registry, schema validation, discovery, Gateway and Executor"
 
 [dependencies]
+async-trait.workspace = true
 chrono.workspace = true
 maraton-policy = { path = "../maraton-policy" }
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

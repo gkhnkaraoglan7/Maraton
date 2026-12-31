@@ -821,11 +821,16 @@ dependencies = [
 name = "maraton-tools"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "maraton-policy",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

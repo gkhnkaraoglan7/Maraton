@@ -102,7 +102,7 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 
 ## Bilinçli olarak yok
 
-- Gerçek tool execution
+- Tool sonucunun `verified_success` üretmesi
 - Terminal komutu çalıştırma
 - Browser açma
 - GUI kontrolü
@@ -111,3 +111,5 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Cloud model veya fallback
 - Qwen3.5-9B dışı model
 - Faz 8'in tamamlandığı iddiası
+
+Faz 9 Rust Executor yan etkisiz test araçlarını çalıştırabilir. Bu, Verification Engine'in bağımsızlığını değiştirmez. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir.

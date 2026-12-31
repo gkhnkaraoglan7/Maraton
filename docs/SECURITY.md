@@ -4,7 +4,7 @@ Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
 Politika değerleri `config/policy.toml` içindedir. Bu dosya Faz 4'te gevşetilmemiştir.
 
-Python Policy Engine varsayılan güvenlik uygulamasıdır. Rust `maraton-policy` aynı kararları üretir. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Gateway de araç çalıştırmaz.
+Python Policy Engine varsayılan güvenlik uygulamasıdır. Rust `maraton-policy` aynı kararları üretir. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Executor yalnızca Policy allow sonrası çalışır.
 
 ## Merkezi politika
 
@@ -83,14 +83,16 @@ Onay doğrulama modeli ve test sağlayıcısı: `verified`.
 
 - Araçlar yalnızca Tool Registry ve Tool Gateway üzerinden değerlendirilir.
 - Yeni araç varsayılan olarak kapalıdır.
-- Gateway bu fazda hiçbir araç fonksiyonunu çalıştırmaz.
-- Bütün Gateway sonuçlarında `execution_performed = false` olur.
+- `prepare_call` hiçbir handler çalıştırmaz; bu sonuçlarda `execution_performed = false` kalır.
+- Yürütme yalnızca `invoke_call` ile, Policy allow ve doğrulanmış argümanlardan sonra olur.
+- Ham `execute(tool_id, arguments)` ikinci yol olarak kapalıdır.
+- Bilinmeyen araç, devre dışı araç, hatalı input schema, eksik izin ve geçersiz onay yürütülmez.
+- Hatalı output schema başarısız execution üretir.
+- `execution_performed` yalnızca handler başarıyla çalışıp output schema geçince true olabilir.
 
-Durum: `verified`.
+Durum: Policy/Gateway karar kapısı `verified`. Rust Executor kod/test `implemented`, `tested`. Canlı Qwen yürütmesi `live_verified` değildir.
 
-Gerçek araç yürütmesi: `not_implemented`.
-
-Model `tool_calls` üretse bile bu yürütme değildir. Core çağrıları doğrular, Gateway karar üretir, araç fonksiyonu çalışmaz.
+Model `tool_calls` üretse bile bu tek başına yürütme değildir. Core çağrıları doğrular, Gateway karar üretir, Executor yalnızca izinli çağrıyı çalıştırır.
 
 ## Model araç keşfi
 
@@ -170,14 +172,16 @@ Localhost tek başına güvenlik sınırı değildir. Kimlik doğrulama kodu: `n
 | Denetim kaydı modeli | implemented |
 | Bellek içi denetim arayüzü | verified |
 | Ham argümanların kayda yazılmaması | verified |
-| Kalıcı SQLite veya dosya denetim yazımı | not_implemented |
+| Kalıcı SQLite veya dosya denetim yazımı | implemented (execution audit; Memory/Evidence DB kullanılmaz) |
 | İşlem önizlemesi | not_implemented |
 | Proje dosyası geri alma | planned |
 
-Denetim kaydı alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `reason`, `approval_required`, `execution_performed`.
+Karar denetimi alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `reason`, `approval_required`, `execution_performed`.
+
+Execution audit alanları: `execution_id`, `task_id`, `tool_id`, `timestamp`, `decision`, `risk_level`, `approval_required`, `approval_result`, `execution_status`, `execution_performed`, `duration`, `error_category`, `idempotency_result`. Ham argüman, API anahtarı ve token yazılmaz. Audit yazımı başarısızsa execution başarılı gösterilmez.
 
 ## Yeniden deneme güvenliği
 
-Model istemcisi bağlantı hatası, HTTP 429 ve geçici 5xx için sınırlı yeniden deneme yapar. Geçersiz JSON otomatik tekrarlanmaz. Araç yan etkisi bu fazda oluşmaz; Gateway yürütme yapmaz. İptalden sonra istek sürmez.
+Model istemcisi bağlantı hatası, HTTP 429 ve geçici 5xx için sınırlı yeniden deneme yapar. Geçersiz JSON otomatik tekrarlanmaz. Executor `idempotent` ve `conditional` çağrıda aynı `task_id`/`tool_id`/argüman anahtarının yan etkisini tekrarlamaz. `non_idempotent` belirsiz sonuçta otomatik tekrar yoktur. İptalden sonra yeni handler başlatılmaz. Yürütme yalnızca Gateway `invoke_call` yolundadır.
 
-Durum: `implemented` (yalnızca model HTTP istemcisi).
+Durum: model HTTP yeniden denemesi `implemented`. Executor idempotency `implemented`, `tested`.

@@ -3,6 +3,7 @@ use crate::error::CoreError;
 use crate::task::{Task, TaskStatus, ToolCallCandidate};
 use crate::MaratonCore;
 use maraton_model::{CancellationToken, ChatRequest, ChatResponse, ModelError, ToolChoice};
+use maraton_tools::{ExecutionCancel, ExecutionStatus, InvokeRequest};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -59,60 +60,74 @@ impl MaratonCore {
         granted_permissions: HashSet<String>,
         cancellation: &CancellationToken,
     ) -> Result<Task, CoreError> {
-        let mut task = self
-            .tasks
-            .remove(task_id)
-            .ok_or_else(|| CoreError::Task(format!("görev bulunamadı: {task_id}")))?;
+        if !self.tasks.contains_key(task_id) {
+            return Err(CoreError::Task(format!("görev bulunamadı: {task_id}")));
+        }
         let outcome = self
-            .drive_task(&mut task, granted_permissions, cancellation)
+            .drive_task(task_id, granted_permissions, cancellation)
             .await;
-        task.sync_context_messages();
-        if task.completion_claim {
-            self.apply_verification(&mut task);
-        } else {
+        if let Some(task) = self.tasks.get_mut(task_id) {
+            task.sync_context_messages();
+        }
+        let completion_claim = self
+            .tasks
+            .get(task_id)
+            .map(|task| task.completion_claim)
+            .unwrap_or(false);
+        if completion_claim {
+            self.apply_verification(task_id);
+        } else if let Some(task) = self.tasks.get_mut(task_id) {
             task.verified_success = false;
         }
-        self.tasks.insert(task_id.to_string(), task.clone());
         outcome?;
-        Ok(task)
+        self.task_status(task_id)
     }
 
     async fn drive_task(
         &mut self,
-        task: &mut Task,
+        task_id: &str,
         granted_permissions: HashSet<String>,
         cancellation: &CancellationToken,
     ) -> Result<(), CoreError> {
-        if task.status.is_terminal() || task.status.is_paused() {
-            return Ok(());
-        }
-        if task.cancelled || cancellation.is_cancelled() || task.cancel_token.is_cancelled() {
-            task.cancel();
-            return Ok(());
-        }
-        if task.status == TaskStatus::Created {
-            task.transition(TaskStatus::Running)?;
-            task.mark_started();
+        {
+            let task = self.task_mut(task_id)?;
+            if task.status.is_terminal() || task.status.is_paused() {
+                return Ok(());
+            }
+            if task.cancelled || cancellation.is_cancelled() || task.cancel_token.is_cancelled() {
+                task.cancel();
+                return Ok(());
+            }
+            if task.status == TaskStatus::Created {
+                task.transition(TaskStatus::Running)?;
+                task.mark_started();
+            }
         }
 
         loop {
-            if let LoopStopOrContinue::Done = self.guard_loop(task, cancellation) {
+            if let LoopStopOrContinue::Done = self.guard_loop(task_id, cancellation)? {
                 return Ok(());
             }
-            if task.status == TaskStatus::Planning {
-                task.transition(TaskStatus::Running)?;
-            }
-            if task.status != TaskStatus::Running {
-                task.transition(TaskStatus::Running)?;
+            {
+                let task = self.task_mut(task_id)?;
+                if task.status == TaskStatus::Planning {
+                    task.transition(TaskStatus::Running)?;
+                }
+                if task.status == TaskStatus::AwaitingToolExecution {
+                    task.transition(TaskStatus::Running)?;
+                }
+                if task.status != TaskStatus::Running {
+                    task.transition(TaskStatus::Running)?;
+                }
             }
 
             let response = match self
-                .call_task_model(task, granted_permissions.clone(), cancellation)
+                .call_task_model(task_id, granted_permissions.clone(), cancellation)
                 .await
             {
                 Ok(response) => response,
                 Err(ModelError::Cancelled) => {
-                    task.cancel();
+                    self.task_mut(task_id)?.cancel();
                     return Ok(());
                 }
                 Err(
@@ -120,7 +135,12 @@ impl MaratonCore {
                     | ModelError::RequestTimeout
                     | ModelError::ConnectionTimeout,
                 ) => {
-                    if self.task_deadline_exceeded(task) {
+                    let deadline = {
+                        let task = self.task_ref(task_id)?;
+                        self.task_deadline_exceeded(task)
+                    };
+                    let task = self.task_mut(task_id)?;
+                    if deadline {
                         task.fail("ModelError", "görev zaman aşımına uğradı");
                     } else {
                         task.fail("ModelError", "model isteği zaman aşımına uğradı");
@@ -128,50 +148,60 @@ impl MaratonCore {
                     return Ok(());
                 }
                 Err(ModelError::ContextOverflow) => {
-                    task.fail("InvalidDecision", "bağlam bütçesi aşıldı");
+                    self.task_mut(task_id)?
+                        .fail("InvalidDecision", "bağlam bütçesi aşıldı");
                     return Ok(());
                 }
                 Err(error) => {
-                    task.fail("ModelError", error.to_string());
+                    self.task_mut(task_id)?
+                        .fail("ModelError", error.to_string());
                     return Ok(());
                 }
             };
 
-            task.model_turns += 1;
-            task.last_model_response = response.content.clone().or_else(|| {
-                if response.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(format!("{} tool_call", response.tool_calls.len()))
-                }
-            });
-            if let Some(content) = response
-                .content
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
             {
-                task.context.push_assistant(content);
-            } else if !response.tool_calls.is_empty() {
-                task.context
-                    .push_assistant("model yapılandırılmış araç çağrısı istedi");
+                let task = self.task_mut(task_id)?;
+                task.model_turns += 1;
+                task.last_model_response = response.content.clone().or_else(|| {
+                    if response.tool_calls.is_empty() {
+                        None
+                    } else {
+                        Some(format!("{} tool_call", response.tool_calls.len()))
+                    }
+                });
+                if let Some(content) = response
+                    .content
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    task.context.push_assistant(content);
+                } else if !response.tool_calls.is_empty() {
+                    task.context
+                        .push_assistant("model yapılandırılmış araç çağrısı istedi");
+                }
             }
 
             let decision = classify_model_response(&response);
-            task.last_decision = Some(decision.kind_name().to_string());
-            task.step_history.push(crate::task::StepRecord {
-                turn: task.model_turns,
-                decision: decision.kind_name().to_string(),
-                detail: decision.fingerprint(),
-            });
+            {
+                let task = self.task_mut(task_id)?;
+                task.last_decision = Some(decision.kind_name().to_string());
+                task.step_history.push(crate::task::StepRecord {
+                    turn: task.model_turns,
+                    decision: decision.kind_name().to_string(),
+                    detail: decision.fingerprint(),
+                });
+            }
 
-            if self.repeated_decision_exceeded(task, &decision) {
-                task.fail("InvalidDecision", "tekrarlanan aynı karar sınırı aşıldı");
+            if self.repeated_decision_exceeded(task_id, &decision)? {
+                self.task_mut(task_id)?
+                    .fail("InvalidDecision", "tekrarlanan aynı karar sınırı aşıldı");
                 return Ok(());
             }
 
             match decision {
                 ModelDecision::FinalAnswer { answer } => {
+                    let task = self.task_mut(task_id)?;
                     task.final_answer = Some(answer);
                     task.completion_claim = true;
                     task.verified_success = false;
@@ -179,6 +209,7 @@ impl MaratonCore {
                     return Ok(());
                 }
                 ModelDecision::ContinuePlanning { plan } => {
+                    let task = self.task_mut(task_id)?;
                     task.transition(TaskStatus::Planning)?;
                     task.plan_history.push(plan);
                     if task.model_turns >= task.max_turns {
@@ -187,48 +218,71 @@ impl MaratonCore {
                     }
                 }
                 ModelDecision::NeedsUserInput { question } => {
+                    let task = self.task_mut(task_id)?;
                     task.user_question = Some(question);
                     task.transition(TaskStatus::NeedsUserInput)?;
                     return Ok(());
                 }
                 ModelDecision::ToolCallRequested => {
-                    self.handle_tool_request(task, &response, granted_permissions.clone())?;
-                    return Ok(());
+                    if let ToolHandle::Stop = self
+                        .handle_tool_request(
+                            task_id,
+                            &response,
+                            granted_permissions.clone(),
+                            cancellation,
+                        )
+                        .await?
+                    {
+                        return Ok(());
+                    }
                 }
                 ModelDecision::InvalidDecision { reason } => {
-                    task.fail("InvalidDecision", reason);
+                    self.task_mut(task_id)?.fail("InvalidDecision", reason);
                     return Ok(());
                 }
                 ModelDecision::ModelError { message } => {
-                    task.fail("ModelError", message);
+                    self.task_mut(task_id)?.fail("ModelError", message);
                     return Ok(());
                 }
             }
         }
     }
 
-    fn guard_loop(&self, task: &mut Task, cancellation: &CancellationToken) -> LoopStopOrContinue {
+    fn guard_loop(
+        &mut self,
+        task_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<LoopStopOrContinue, CoreError> {
+        let deadline = {
+            let task = self.task_ref(task_id)?;
+            self.task_deadline_exceeded(task)
+        };
+        let task = self.task_mut(task_id)?;
         if task.cancelled || cancellation.is_cancelled() || task.cancel_token.is_cancelled() {
             task.cancel();
-            return LoopStopOrContinue::Done;
+            return Ok(LoopStopOrContinue::Done);
         }
-        if self.task_deadline_exceeded(task) {
+        if deadline {
             task.fail("ModelError", "görev zaman aşımına uğradı");
-            return LoopStopOrContinue::Done;
+            return Ok(LoopStopOrContinue::Done);
         }
         if task.model_turns >= task.max_turns {
             task.fail("ContinuePlanning", "maksimum model turu aşıldı");
-            return LoopStopOrContinue::Done;
+            return Ok(LoopStopOrContinue::Done);
         }
-        LoopStopOrContinue::Continue
+        Ok(LoopStopOrContinue::Continue)
     }
 
     async fn call_task_model(
         &self,
-        task: &Task,
+        task_id: &str,
         granted_permissions: HashSet<String>,
         cancellation: &CancellationToken,
     ) -> Result<ChatResponse, ModelError> {
+        let task = self
+            .tasks
+            .get(task_id)
+            .ok_or_else(|| ModelError::Invalid(format!("görev bulunamadı: {task_id}")))?;
         if cancellation.is_cancelled() || task.cancel_token.is_cancelled() {
             return Err(ModelError::Cancelled);
         }
@@ -267,11 +321,12 @@ impl MaratonCore {
             timeout_ms,
             stream: false,
         };
+        let task_cancel = task.cancel_token.clone();
 
         self.with_timeouts(
             timeout_ms,
             cancellation,
-            &task.cancel_token,
+            &task_cancel,
             self.model.verify_ready(cancellation),
         )
         .await?;
@@ -279,7 +334,7 @@ impl MaratonCore {
         self.with_timeouts(
             timeout_ms,
             cancellation,
-            &task.cancel_token,
+            &task_cancel,
             self.model.chat(&request, cancellation),
         )
         .await
@@ -305,62 +360,137 @@ impl MaratonCore {
         }
     }
 
-    fn handle_tool_request(
+    async fn handle_tool_request(
         &mut self,
-        task: &mut Task,
+        task_id: &str,
         response: &ChatResponse,
         granted_permissions: HashSet<String>,
-    ) -> Result<(), CoreError> {
-        if self.execution_enabled() {
-            task.fail("ToolCallRequested", "araç yürütme bu fazda kapalıdır");
-            return Ok(());
+        cancellation: &CancellationToken,
+    ) -> Result<ToolHandle, CoreError> {
+        if cancellation.is_cancelled()
+            || self.task_ref(task_id)?.cancelled
+            || self.task_ref(task_id)?.cancel_token.is_cancelled()
+        {
+            self.task_mut(task_id)?.cancel();
+            return Ok(ToolHandle::Stop);
         }
         let validated = match self.parse_model_tool_calls(response, granted_permissions.clone()) {
             Ok(calls) => calls,
             Err(error) => {
-                task.fail("InvalidDecision", error.to_string());
-                return Ok(());
+                self.task_mut(task_id)?
+                    .fail("InvalidDecision", error.to_string());
+                return Ok(ToolHandle::Stop);
             }
         };
         if validated.is_empty() {
-            task.fail("InvalidDecision", "geçerli araç çağrısı yok");
-            return Ok(());
+            self.task_mut(task_id)?
+                .fail("InvalidDecision", "geçerli araç çağrısı yok");
+            return Ok(ToolHandle::Stop);
         }
-        task.tool_candidates = validated
-            .iter()
-            .map(|call| ToolCallCandidate {
-                call_id: call.call_id.clone(),
+        {
+            let task = self.task_mut(task_id)?;
+            task.tool_candidates = validated
+                .iter()
+                .map(|call| ToolCallCandidate {
+                    call_id: call.call_id.clone(),
+                    tool_id: call.tool_id.clone(),
+                    arguments: call.arguments.clone(),
+                })
+                .collect();
+            task.transition(TaskStatus::AwaitingToolExecution)?;
+            task.verified_success = false;
+            task.completion_claim = false;
+        }
+
+        let mut gateway_results = Vec::new();
+        let mut execution_results = Vec::new();
+        for call in &validated {
+            if cancellation.is_cancelled()
+                || self.task_ref(task_id)?.cancelled
+                || self.task_ref(task_id)?.cancel_token.is_cancelled()
+            {
+                self.task_mut(task_id)?.cancel();
+                return Ok(ToolHandle::Stop);
+            }
+            let (exec_cancel, watcher) = self.watch_execution_cancel(task_id, cancellation)?;
+            let request = InvokeRequest {
+                task_id: task_id.to_string(),
+                call_id: Some(call.call_id.clone()),
                 tool_id: call.tool_id.clone(),
                 arguments: call.arguments.clone(),
-            })
-            .collect();
-        let results = self.prepare_validated_calls(&validated, granted_permissions);
-        if results.iter().any(|item| item.execution_performed) {
-            task.gateway_results = results;
-            task.fail("ToolCallRequested", "araç yürütmesi bu fazda yasaktır");
-            return Ok(());
+                granted_permissions: granted_permissions.clone(),
+                approval_id: None,
+                requested_risk_level: None,
+                raw_model_text: None,
+            };
+            let result = self.gateway.invoke_call(request, &exec_cancel).await;
+            watcher.abort();
+            gateway_results.push(result.gateway.clone());
+            {
+                let task = self.task_mut(task_id)?;
+                task.context
+                    .push_tool(&call.call_id, &call.tool_id, &result.tool_message());
+            }
+            let denied = result.status == ExecutionStatus::Denied;
+            let cancelled = result.status == ExecutionStatus::Cancelled;
+            execution_results.push(result);
+            if cancelled {
+                let task = self.task_mut(task_id)?;
+                task.gateway_results = gateway_results;
+                task.execution_results = execution_results;
+                task.cancel();
+                return Ok(ToolHandle::Stop);
+            }
+            if denied {
+                let reasons = gateway_results
+                    .iter()
+                    .map(|item| item.reason.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let task = self.task_mut(task_id)?;
+                task.gateway_results = gateway_results;
+                task.execution_results = execution_results;
+                task.fail(
+                    "ToolCallRequested",
+                    format!("araç çağrısı reddedildi: {reasons}"),
+                );
+                return Ok(ToolHandle::Stop);
+            }
         }
-        task.gateway_results = results.clone();
-        let all_prepared = results.iter().all(|item| item.status == "prepared");
-        if !all_prepared {
-            let reasons = results
-                .iter()
-                .map(|item| item.reason.clone())
-                .collect::<Vec<_>>()
-                .join(", ");
-            task.fail(
-                "ToolCallRequested",
-                format!("araç çağrısı reddedildi: {reasons}"),
-            );
-            return Ok(());
+
+        {
+            let task = self.task_mut(task_id)?;
+            task.gateway_results = gateway_results;
+            task.execution_results = execution_results;
+            task.verified_success = false;
+            task.transition(TaskStatus::Running)?;
         }
-        task.transition(TaskStatus::AwaitingToolExecution)?;
-        task.verified_success = false;
-        task.completion_claim = false;
-        Ok(())
+        Ok(ToolHandle::Continue)
     }
 
-    fn apply_verification(&mut self, task: &mut Task) {
+    fn watch_execution_cancel(
+        &self,
+        task_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(ExecutionCancel, tokio::task::JoinHandle<()>), CoreError> {
+        let task = self.task_ref(task_id)?;
+        let exec = MaratonCore::bind_execution_cancel(cancellation, &task.cancel_token);
+        let watch = exec.clone();
+        let request = cancellation.clone();
+        let task_cancel = task.cancel_token.clone();
+        let handle = tokio::spawn(async move {
+            tokio::select! {
+                _ = request.cancelled() => watch.cancel(),
+                _ = task_cancel.cancelled() => watch.cancel(),
+            }
+        });
+        Ok((exec, handle))
+    }
+
+    fn apply_verification(&mut self, task_id: &str) {
+        let Some(task) = self.tasks.get(task_id) else {
+            return;
+        };
         let request = maraton_verification::VerificationRequest {
             task_id: task.id.clone(),
             expected_result: task.goal.clone(),
@@ -369,10 +499,13 @@ impl MaratonCore {
             rules: task.verification_rules.clone(),
         };
         let result = self.verifier.verify(&request);
-        task.verification_status = Some(result.status);
-        task.verification_reason = Some(result.reason);
-        task.verified_success = result.status == maraton_verification::VerificationStatus::Verified
-            && result.verified_success;
+        if let Some(task) = self.tasks.get_mut(task_id) {
+            task.verification_status = Some(result.status);
+            task.verification_reason = Some(result.reason);
+            task.verified_success = result.status
+                == maraton_verification::VerificationStatus::Verified
+                && result.verified_success;
+        }
     }
 
     fn task_deadline_exceeded(&self, task: &Task) -> bool {
@@ -381,7 +514,13 @@ impl MaratonCore {
         })
     }
 
-    fn repeated_decision_exceeded(&self, task: &mut Task, decision: &ModelDecision) -> bool {
+    fn repeated_decision_exceeded(
+        &mut self,
+        task_id: &str,
+        decision: &ModelDecision,
+    ) -> Result<bool, CoreError> {
+        let max_repeated = self.agent_limits.max_repeated_decisions;
+        let task = self.task_mut(task_id)?;
         let fingerprint = decision.fingerprint();
         if task.last_fingerprint.as_deref() == Some(fingerprint.as_str()) {
             task.repeated_decisions += 1;
@@ -389,14 +528,31 @@ impl MaratonCore {
             task.repeated_decisions = 1;
             task.last_fingerprint = Some(fingerprint);
         }
-        matches!(decision, ModelDecision::ContinuePlanning { .. })
-            && task.repeated_decisions >= self.agent_limits.max_repeated_decisions
+        Ok(matches!(decision, ModelDecision::ContinuePlanning { .. })
+            && task.repeated_decisions >= max_repeated)
+    }
+
+    fn task_ref(&self, task_id: &str) -> Result<&Task, CoreError> {
+        self.tasks
+            .get(task_id)
+            .ok_or_else(|| CoreError::Task(format!("görev bulunamadı: {task_id}")))
+    }
+
+    fn task_mut(&mut self, task_id: &str) -> Result<&mut Task, CoreError> {
+        self.tasks
+            .get_mut(task_id)
+            .ok_or_else(|| CoreError::Task(format!("görev bulunamadı: {task_id}")))
     }
 }
 
 enum LoopStopOrContinue {
     Continue,
     Done,
+}
+
+enum ToolHandle {
+    Continue,
+    Stop,
 }
 
 fn remaining_ms(started: Option<Instant>, timeout_ms: u64) -> u64 {

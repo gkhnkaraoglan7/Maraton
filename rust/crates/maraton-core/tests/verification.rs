@@ -93,7 +93,7 @@ async fn completion_claim_does_not_set_verified_success() {
         task.verification_status,
         Some(VerificationStatus::InsufficientEvidence)
     );
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[tokio::test]
@@ -127,7 +127,7 @@ async fn verified_file_hash_sets_verified_success() {
     assert!(task.completion_claim);
     assert_eq!(task.verification_status, Some(VerificationStatus::Verified));
     assert!(task.verified_success);
-    assert!(!core.execution_enabled());
+    assert!(core.execution_enabled());
 }
 
 #[tokio::test]
