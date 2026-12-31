@@ -1,0 +1,23 @@
+# MARATON uygulama yapılandırması.
+# Bu dosya Faz 3 iskeletidir. Hiçbir süreç bu dosyayı henüz okuyup çalıştırmaz.
+
+[app]
+name = "MARATON"
+version = "0.1.0"
+mode = "skeleton"
+log_level = "INFO"
+
+[api]
+host = "127.0.0.1"
+port = 8741
+# Localhost tek başına güvenlik sınırı değildir.
+# Kimlik doğrulama, istek doğrulama, yetki ve onay ileride zorunludur.
+auth_required = true
+
+[model]
+endpoint = "http://127.0.0.1:8080/v1"
+context_length = 4096
+
+[runtime]
+host_control = "disabled"
+external_agents = "disabled"

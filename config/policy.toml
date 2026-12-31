@@ -1,0 +1,59 @@
+# Merkezi güvenlik politikası.
+# Her araç çağrısı, ileride, yürütülmeden önce bu politikaya göre değerlendirilecektir.
+# Bu fazda Policy Engine çalışmaz. Değerler varsayılan sözleşmedir.
+
+[defaults]
+unknown_tools = "deny"
+unregistered_tools = "deny"
+disabled_tools = "deny"
+schema_validation_required = true
+direct_model_command_execution = false
+bypass_paths_allowed = false
+host_control = "disabled"
+external_agents = "disabled"
+
+[risk.observation]
+id = 1
+name = "observation"
+approval_required = false
+enabled_by_default = true
+
+[risk.project_change]
+id = 2
+name = "project_change"
+approval_required = false
+preview_required = true
+enabled_by_default = true
+
+[risk.system_change]
+id = 3
+name = "system_change"
+approval_required = true
+enabled_by_default = false
+
+[risk.host_control]
+id = 4
+name = "host_control"
+approval_required = true
+enabled_by_default = false
+
+[risk.external_effect]
+id = 5
+name = "external_effect"
+approval_required = true
+enabled_by_default = false
+
+[risk.destructive]
+id = 6
+name = "destructive"
+approval_required = true
+preview_required = true
+enabled_by_default = false
+
+[approval]
+timeout_means = "deny"
+scope = "exact_tool_and_arguments"
+host_control_requires_approval = true
+system_change_requires_approval = true
+external_effect_requires_approval = true
+destructive_requires_approval = true

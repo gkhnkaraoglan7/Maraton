@@ -1,0 +1,28 @@
+# Model sağlayıcı yapılandırması.
+# Bu fazda model bağlantısı kurulmaz, model indirilmez, sunucu başlatılmaz.
+
+[provider]
+kind = "openai-compatible"
+name = "local-openai-compatible"
+
+[endpoint]
+base_url = "http://127.0.0.1:8080/v1"
+health_path = "/health"
+chat_completions_path = "/chat/completions"
+
+[model]
+# Gerçek model adı kurulumdan sonra doldurulacaktır.
+name = ""
+context_limit = 4096
+
+[timeouts]
+connect_seconds = 10
+generate_seconds = 120
+
+[retry]
+# Yeniden deneme yalnızca bağlantı/taşıma hataları içindir.
+# Araç yan etkisi belirsizse otomatik tekrar yoktur.
+max_attempts = 2
+backoff_seconds = 1
+retry_on_timeout = false
+retry_tool_side_effects = false

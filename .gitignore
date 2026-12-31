@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime outputs
+var/logs/*
+!var/logs/.gitkeep
+var/browser-profile/*
+!var/browser-profile/.gitkeep
+
+# Local databases and model files stay out of the skeleton repo
+*.db
+*.sqlite
+*.sqlite3
+*.gguf
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key

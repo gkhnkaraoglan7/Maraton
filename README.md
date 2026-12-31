@@ -1,0 +1,64 @@
+# MARATON
+
+MARATON, kullanıcının bilgisayarında çalışan, tek karar merkezine sahip yerel bir dijital ajan projesidir.
+
+Bu depo sıfırdan oluşturulmaktadır. Önceki projelerden kod, mimari veya veri taşınmaz.
+
+## Amaç
+
+Kullanıcının hedefini anlamak, plan oluşturmak, kayıtlı araçları seçmek, her araç çağrısını güvenlik politikasından geçirmek, sonucu bağımsız doğrulamak ve deneyimlerden öğrenmek.
+
+Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik politikasını geçersiz kılamaz. Harici ajanlar, ileride kullanılırsa, yalnızca kendilerine verilen sınırlı işi yapar.
+
+## Bu fazın durumu
+
+Bu depo **Faz 3 iskeletidir**.
+
+| Özellik | Durum |
+| --- | --- |
+| Dizin ve paket iskeleti | implemented |
+| Yapılandırma dosyaları | implemented |
+| Mimari dokümanlar | implemented |
+| Çalışan karar döngüsü | not_implemented |
+| Policy Engine yürütmesi | not_implemented |
+| Tool Registry yürütmesi | not_implemented |
+| Bellek motoru | not_implemented |
+| Model bağlantısı | not_implemented |
+| Bağımsız doğrulama motoru | not_implemented |
+| Yerel API sunucusu | not_implemented |
+| Host kontrolü | not_implemented |
+| Harici ajanlar | not_implemented |
+
+`implemented` bu fazda yalnızca dosya ve dizin iskeletinin var olduğunu belirtir. Ajan davranışı yoktur.
+
+## Varsayılan güvenlik duruşu
+
+- API adresi: `127.0.0.1:8741` (sunucu henüz yok)
+- Model uç noktası: `http://127.0.0.1:8080/v1` (bağlantı henüz yok)
+- Host kontrolü: kapalı
+- Harici ajanlar: kapalı
+- Sistem değişikliği, dış etki ve yıkıcı işlemler: onay gerekir
+- Bilinmeyen araçlar: reddedilir
+
+Localhost tek başına güvenlik sınırı kabul edilmez.
+
+## Dizinler
+
+- `config/` yapılandırma
+- `docs/` mimari sözleşme
+- `src/maraton/` Python paketi
+- `data/` bellek, görev, denetim, kanıt ve beceri verisi
+- `var/` günlük ve tarayıcı profili
+- `tests/` birim, bütünleşme ve güvenlik testleri
+
+## Çalıştırma
+
+Bu fazda çalıştırılacak bir ajan yoktur. `python -m maraton` bir sunucu veya model başlatmaz.
+
+## Belgeler
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/SECURITY.md](docs/SECURITY.md)
+- [docs/MEMORY_DESIGN.md](docs/MEMORY_DESIGN.md)
+- [docs/TOOL_SYSTEM.md](docs/TOOL_SYSTEM.md)
+- [docs/VERIFICATION.md](docs/VERIFICATION.md)
