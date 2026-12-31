@@ -1,4 +1,5 @@
 use crate::error::ModelError;
+use reqwest::Url;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -199,17 +200,52 @@ pub fn load_model_config(
     })
 }
 
-fn require_loopback_endpoint(base_url: &str) -> Result<(), ModelError> {
-    let lowered = base_url.to_ascii_lowercase();
-    let loopback = lowered.starts_with("http://127.0.0.1:")
-        || lowered.starts_with("http://localhost:")
-        || lowered.starts_with("http://[::1]:");
-    if !loopback {
+pub(crate) fn parse_loopback_base_url(base_url: &str) -> Result<Url, ModelError> {
+    let parsed = Url::parse(base_url)
+        .map_err(|_| ModelError::Invalid("model uç noktası ayrıştırılamadı".into()))?;
+    if parsed.scheme() != "http" {
         return Err(ModelError::Invalid(
-            "model uç noktası yalnızca yerel loopback olabilir".into(),
+            "model uç noktası yalnızca http olabilir".into(),
         ));
     }
-    Ok(())
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ModelError::Invalid(
+            "model uç noktası kullanıcı bilgisi içeremez".into(),
+        ));
+    }
+    match parsed.host_str() {
+        // url crate IPv6 host_str değerini köşeli parantezle döndürebilir.
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]") => {}
+        _ => {
+            return Err(ModelError::Invalid(
+                "model uç noktası yalnızca yerel loopback olabilir".into(),
+            ));
+        }
+    }
+    match parsed.port() {
+        Some(port) if (1..=65535).contains(&port) => {}
+        _ => {
+            return Err(ModelError::Invalid(
+                "model uç noktası geçerli bir porta sahip olmalıdır".into(),
+            ));
+        }
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ModelError::Invalid(
+            "model uç noktası beklenen yapıda olmalıdır".into(),
+        ));
+    }
+    let path = parsed.path();
+    if path != "/v1" && path != "/v1/" {
+        return Err(ModelError::Invalid(
+            "model uç noktası /v1 yolunu kullanmalıdır".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn require_loopback_endpoint(base_url: &str) -> Result<(), ModelError> {
+    parse_loopback_base_url(base_url).map(|_| ())
 }
 
 fn table<'a>(

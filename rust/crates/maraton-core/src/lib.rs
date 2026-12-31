@@ -4,9 +4,10 @@
 use maraton_memory::MemoryEngine;
 use maraton_model::{
     load_model_config, reject_unknown_parameters, validate_tool_call, ChatRequest, ChatResponse,
-    ConversationContext, DisconnectedModelClient, ModelClient, ModelError, OpenAiCompatibleClient,
-    ValidatedToolCall,
+    ConversationContext, ModelClient, ModelError, OpenAiCompatibleClient, ValidatedToolCall,
 };
+#[cfg(feature = "test-support")]
+use maraton_model::DisconnectedModelClient;
 use maraton_policy::{load_policy_config, PolicyEngine};
 use maraton_tools::{GatewayResult, ToolGateway, ToolRegistry};
 use maraton_verification::{UnimplementedVerifier, Verifier};
@@ -33,12 +34,13 @@ pub struct MaratonCore {
     model: Box<dyn ModelClient>,
     context: ConversationContext,
     verifier: UnimplementedVerifier,
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     production_locked: bool,
 }
 
 impl MaratonCore {
     pub fn open(memory_root: &Path) -> Result<Self, CoreError> {
-        Self::open_disconnected(memory_root)
+        Self::open_configured(memory_root)
     }
 
     pub fn open_configured(memory_root: &Path) -> Result<Self, CoreError> {
@@ -58,7 +60,8 @@ impl MaratonCore {
         )
     }
 
-    /// Test ve dependency injection içindir. Üretim yolu değildir.
+    /// Test ve dependency injection içindir. Yalnızca `test-support` özelliğiyle derlenir.
+    #[cfg(feature = "test-support")]
     pub fn open_with_model(
         memory_root: &Path,
         model: Box<dyn ModelClient>,
@@ -67,6 +70,8 @@ impl MaratonCore {
         Self::assemble(memory_root, model, context_limit, false)
     }
 
+    /// Bağlantısız istemci. Yalnızca test veya geliştirme kullanımı içindir.
+    #[cfg(feature = "test-support")]
     pub fn open_disconnected(memory_root: &Path) -> Result<Self, CoreError> {
         Self::open_with_model(memory_root, Box::new(DisconnectedModelClient), 4096)
     }
@@ -101,6 +106,8 @@ impl MaratonCore {
         Rc::ptr_eq(&self.policy, &self.gateway.shared_policy())
     }
 
+    /// Model değişimi üretim API'sinde yoktur. Test-support yalnızca enjekte Core için izin verir.
+    #[cfg(feature = "test-support")]
     pub fn set_model(&mut self, model: Box<dyn ModelClient>) -> Result<(), CoreError> {
         if self.production_locked {
             return Err(CoreError::Model(

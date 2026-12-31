@@ -129,6 +129,8 @@ Rust Core, model kataloğunu aynı Gateway keşfinden üretir. Modelin gönderdi
 - Tek ana model `Qwen3.5-9B` `Q4_K_M`'dir. Fallback ve bulut yasaktır.
 - İstek gövdesi yapılandırmadan farklı bir model adı taşıyamaz.
 - Üretim Core çalışma sırasında başka bir `ModelClient` ile değiştirilemez.
+- Test model enjeksiyonu varsayılan üretim API'sinde yoktur. `test-support` özelliği kapalıyken `open_with_model`, `set_model` ve `DisconnectedModelClient` görünmez.
+- Loopback kontrolü URL parser ile yapılır. `http://localhost:8080@evil.example/v1` gibi userinfo bypass'ları reddedilir.
 - Ollama 4B veya başka model yedek olarak kullanılmaz.
 - Sağlık kontrolü model kimliğinin yerine geçmez. Yanlış model hazır sayılmaz.
 - Qwen XML parser yalnızca çağrı adayı üretir. Araç çalıştırmaz.

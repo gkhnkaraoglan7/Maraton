@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "MARATON Core coordination without becoming the default runtime"
 
+[features]
+default = []
+test-support = ["maraton-model/test-support"]
+
 [dependencies]
 maraton-memory = { path = "../maraton-memory" }
 maraton-model = { path = "../maraton-model" }
@@ -23,3 +27,5 @@ path = "src/bin/maraton_parity.rs"
 
 [dev-dependencies]
 tokio.workspace = true
+maraton-core = { path = ".", features = ["test-support"] }
+maraton-model = { path = "../maraton-model", features = ["test-support"] }

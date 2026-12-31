@@ -1,5 +1,5 @@
 use crate::cancel::CancellationToken;
-use crate::config::ModelConfig;
+use crate::config::{parse_loopback_base_url, ModelConfig};
 use crate::error::ModelError;
 use crate::provider::{ModelProvider, ProviderStatus};
 use crate::sse::{parse_chat_response, split_sse_events, StreamAssembler};
@@ -29,13 +29,15 @@ impl std::fmt::Debug for OpenAiCompatibleClient {
 
 impl OpenAiCompatibleClient {
     pub fn new(config: ModelConfig) -> Result<Self, ModelError> {
-        let base = Url::parse(&config.base_url)
-            .map_err(|_| ModelError::InvalidResponse("geçersiz endpoint".into()))?;
+        let base = if config.allow_cloud {
+            Url::parse(&config.base_url)
+                .map_err(|_| ModelError::InvalidResponse("geçersiz endpoint".into()))?
+        } else {
+            parse_loopback_base_url(&config.base_url)
+                .map_err(|_| ModelError::Invalid("model uç noktası yalnızca yerel loopback olabilir".into()))?
+        };
         if base.scheme() != "http" && base.scheme() != "https" {
             return Err(ModelError::InvalidResponse("geçersiz endpoint".into()));
-        }
-        if !config.allow_cloud {
-            require_loopback_url(&base)?;
         }
         if config.allow_fallback {
             return Err(ModelError::Invalid("fallback yasaktır".into()));
@@ -338,15 +340,6 @@ fn join_under_base(base: &Url, path: &str) -> Result<Url, ModelError> {
     }
     base.join(trimmed)
         .map_err(|_| ModelError::InvalidResponse("geçersiz endpoint".into()))
-}
-
-fn require_loopback_url(base: &Url) -> Result<(), ModelError> {
-    match base.host_str() {
-        Some("127.0.0.1" | "localhost" | "::1") => Ok(()),
-        _ => Err(ModelError::Invalid(
-            "model uç noktası yalnızca yerel loopback olabilir".into(),
-        )),
-    }
 }
 
 fn join_health(base: &Url, path: &str) -> Result<Url, ModelError> {

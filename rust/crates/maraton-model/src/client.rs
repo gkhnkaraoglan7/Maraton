@@ -57,8 +57,10 @@ impl<T: ModelProvider> ModelClient for T {
     }
 }
 
+#[cfg(feature = "test-support")]
 pub struct DisconnectedModelClient;
 
+#[cfg(feature = "test-support")]
 #[async_trait]
 impl ModelProvider for DisconnectedModelClient {
     fn status(&self) -> ProviderStatus {

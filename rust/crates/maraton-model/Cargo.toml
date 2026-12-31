@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "MARATON OpenAI-compatible model client"
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 async-trait.workspace = true
 futures-util.workspace = true
@@ -18,3 +22,4 @@ toml.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+maraton-model = { path = ".", features = ["test-support"] }

@@ -30,7 +30,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 
 | Modül | Python | Rust crate | Rust durum |
 | --- | --- | --- | --- |
-| Core | not_implemented | `maraton-core` | implemented (koordinasyon, ModelClient DI; karar döngüsü yok) |
+| Core | not_implemented | `maraton-core` | implemented (koordinasyon; üretim Qwen istemcisi; test DI yalnızca `test-support`; karar döngüsü yok) |
 | Policy | verified | `maraton-policy` | implemented |
 | Tools / Gateway | verified | `maraton-tools` | implemented |
 | Memory | verified | `maraton-memory` | implemented |
@@ -67,7 +67,7 @@ Gerekçe:
 
 Yanıt alanları: `content`, `tool_calls`, `finish_reason`, `usage`, `model`, `request_id`.
 
-`MaratonCore::open` hâlâ bağlantısız istemci kullanır. `open_configured` yapılandırmadan yerel llama.cpp istemcisi oluşturur ve üretim kilidi uygular. `open_with_model` yalnızca test enjeksiyonudur. Üretim Core içinde model değiştirilemez. `ask_model` önce `verify_ready` çağırır. Bu bir karar döngüsü değildir.
+`MaratonCore::open` ve `open_configured` üretim API'sidir. İkisi de yalnızca `config/models.toml` üzerinden yerel `Qwen3.5-9B` llama.cpp istemcisi oluşturur. `open_with_model`, `open_disconnected`, `set_model` ve `DisconnectedModelClient` üretim derlemesinde yoktur. Bunlar yalnızca varsayılan olmayan `test-support` özelliğiyle açılır. Üretim Core örneğinde model değişimi public API üzerinden yapılamaz. `ask_model` önce `verify_ready` çağırır. Bu bir karar döngüsü değildir.
 
 ## Tek model
 
@@ -75,7 +75,7 @@ Ana model `Qwen3.5-9B` `Q4_K_M`'dir. Çalıştırma yeri yerel llama.cpp `llama-
 
 Bulut API'si, OpenAI bulutu, Ollama `qwen3.5:4b` ve başka sağlayıcı yedek değildir. Model yoksa `ModelUnavailable` döner. Başka modele geçilmez. Her HTTP isteği yalnızca `self.config.model` gönderir. `request.model` doluysa ve yapılandırmadan farklıysa istek reddedilir; HTTP çıkmaz.
 
-`config/models.toml` içinde `allow_fallback = false` ve `allow_cloud = false` zorunludur. Uç nokta yalnızca loopback olabilir.
+`config/models.toml` içinde `allow_fallback = false` ve `allow_cloud = false` zorunludur. Uç nokta URL parser ile ayrıştırılır. Yalnızca `http` şeması ve `127.0.0.1`, `localhost` veya `::1` hostname kabul edilir. Kullanıcı bilgisi, uzak hostname, geçersiz port ve `/v1` dışı yapı reddedilir. Metin başlangıcına güvenilmez.
 
 ## Provider interface
 

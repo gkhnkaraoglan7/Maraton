@@ -11,7 +11,7 @@ async fn core_opens_without_execution_or_model() {
             .unwrap()
             .as_nanos()
     ));
-    let core = MaratonCore::open(&root).unwrap();
+    let core = MaratonCore::open_disconnected(&root).unwrap();
     assert!(!core.execution_enabled());
     let err = maraton_model::ModelClient::chat(
         core.model(),
@@ -114,7 +114,7 @@ fn core_and_gateway_share_one_policy_engine() {
 #[test]
 fn core_validates_tool_calls_and_does_not_execute() {
     let root = std::env::temp_dir().join("maraton-core-tools");
-    let mut core = MaratonCore::open(&root).unwrap();
+    let mut core = MaratonCore::open_disconnected(&root).unwrap();
     core.gateway
         .registry_mut()
         .register(
@@ -177,7 +177,7 @@ fn core_validates_tool_calls_and_does_not_execute() {
 #[tokio::test]
 async fn core_ask_model_uses_context_without_execution() {
     let root = std::env::temp_dir().join("maraton-core-ask");
-    let mut core = MaratonCore::open(&root).unwrap();
+    let mut core = MaratonCore::open_disconnected(&root).unwrap();
     core.context_mut().set_system("hedef");
     core.context_mut().push_user("selam");
     let err = core

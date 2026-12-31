@@ -173,7 +173,13 @@ async fn invalid_endpoint_rejected() {
     let mut config = test_config("not-a-url");
     config.base_url = "://bad".into();
     let err = OpenAiCompatibleClient::new(config).unwrap_err();
-    assert!(matches!(err, ModelError::InvalidResponse(_) | ModelError::HttpError { .. } | ModelError::ModelUnavailable(_)));
+    assert!(matches!(
+        err,
+        ModelError::Invalid(_)
+            | ModelError::InvalidResponse(_)
+            | ModelError::HttpError { .. }
+            | ModelError::ModelUnavailable(_)
+    ));
 }
 
 #[tokio::test]
