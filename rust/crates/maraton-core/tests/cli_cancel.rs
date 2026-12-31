@@ -11,6 +11,32 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static PORT_LOCK: Mutex<()> = Mutex::new(());
 
+struct ProcessPortLock {
+    path: PathBuf,
+}
+
+impl ProcessPortLock {
+    fn acquire() -> Self {
+        let path = std::env::temp_dir().join("maraton-cli-8080.lockdir");
+        let started = Instant::now();
+        loop {
+            match fs::create_dir(&path) {
+                Ok(()) => return Self { path },
+                Err(_) if started.elapsed() < Duration::from_secs(30) => {
+                    thread::sleep(Duration::from_millis(40));
+                }
+                Err(err) => panic!("8080 kilidi alınamadı: {err}"),
+            }
+        }
+    }
+}
+
+impl Drop for ProcessPortLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+
 struct MockModel {
     chat_hits: Arc<AtomicUsize>,
     chat_started: Arc<AtomicBool>,
@@ -263,6 +289,7 @@ fn parse_report(stdout: &str) -> Value {
 
 fn run_signal_case(name: &str, signal: &str) {
     let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(
         8_000,
         text_chat("bu yanıt iptalden sonra gelmemeli"),
@@ -307,6 +334,7 @@ fn cli_sigterm_cancels_running_task() {
 #[test]
 fn cli_cancel_during_model_request_stops_next_turn() {
     let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(
         8_000,
         text_chat(
@@ -333,6 +361,7 @@ fn cli_cancel_during_model_request_stops_next_turn() {
 #[test]
 fn cli_cancel_during_tool_execution_reports_handler_behavior() {
     let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(0, tool_chat(), text_chat("ikinci tur olmamalı"));
     let project = temp_root("tool-project");
     let memory = temp_root("tool-memory");
@@ -368,6 +397,7 @@ fn cli_cancel_during_tool_execution_reports_handler_behavior() {
 #[test]
 fn cli_task_timeout_stops_without_new_calls() {
     let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(
         5_000,
         text_chat("zaman aşımından sonra gelmemeli"),

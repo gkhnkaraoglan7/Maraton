@@ -93,7 +93,7 @@ Kayıtlar EvidenceStore içindedir. Model bunları değiştiremez.
 
 1. Model final answer üretir.
 2. Core `completion_claim=true` kaydeder.
-3. Core `VerificationRequest` oluşturur. Kurallar görev üzerinde Core tarafından tutulur.
+3. Core `VerificationRequest` oluşturur. Kurallar görev üzerinde Core tarafından tutulur. Üretim CLI kuralları yalnızca kullanıcının `--verify-file` / `--verify-sha256` çiftiyle verir. Model kural üretemez. Core dosya kanıtı, dosya araçlarıyla aynı proje kökünden toplanır.
 4. Engine kanıtları değerlendirir.
 5. Sonuç Core'a döner.
 6. `verified_success` yalnızca `Verified` ise true olur.

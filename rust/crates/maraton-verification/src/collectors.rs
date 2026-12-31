@@ -174,6 +174,19 @@ pub fn resolve_in_scope(
             "path traversal reddedildi".into(),
         ));
     }
+    let mut walked = scope_root.to_path_buf();
+    for component in candidate.components() {
+        if let Component::Normal(name) = component {
+            walked.push(name);
+            if walked
+                .symlink_metadata()
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(VerificationError::Security("symlink reddedildi".into()));
+            }
+        }
+    }
     let joined = scope_root.join(candidate);
     let scope = scope_root
         .canonicalize()

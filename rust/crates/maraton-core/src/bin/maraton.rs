@@ -1,5 +1,6 @@
 use maraton_core::{default_memory_root, default_project_root, MaratonCore, TaskStatus};
 use maraton_model::CancellationToken;
+use maraton_verification::VerificationRule;
 use serde_json::json;
 use std::collections::HashSet;
 use std::env;
@@ -23,6 +24,8 @@ async fn run() -> Result<ExitCode, String> {
     let mut memory = default_memory_root();
     let mut goal = None;
     let mut permissions = HashSet::new();
+    let mut verify_rules = Vec::new();
+    let mut pending_verify_file = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--project" => {
@@ -37,9 +40,22 @@ async fn run() -> Result<ExitCode, String> {
             "--permission" => {
                 permissions.insert(args.next().ok_or("--permission değeri gerekli")?);
             }
+            "--verify-file" => {
+                if pending_verify_file.is_some() {
+                    return Err("--verify-file ve --verify-sha256 birlikte verilmelidir".into());
+                }
+                pending_verify_file = Some(args.next().ok_or("--verify-file değeri gerekli")?);
+            }
+            "--verify-sha256" => {
+                let Some(relative_path) = pending_verify_file.take() else {
+                    return Err("--verify-file ve --verify-sha256 birlikte verilmelidir".into());
+                };
+                let digest = args.next().ok_or("--verify-sha256 değeri gerekli")?;
+                verify_rules.push(parse_file_verify_rule(&relative_path, &digest)?);
+            }
             "--help" | "-h" => {
                 println!(
-                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe]"
+                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--verify-file <göreli-yol> --verify-sha256 <sha256>]..."
                 );
                 return Ok(ExitCode::SUCCESS);
             }
@@ -48,6 +64,9 @@ async fn run() -> Result<ExitCode, String> {
             }
             other => return Err(format!("bilinmeyen argüman: {other}")),
         }
+    }
+    if pending_verify_file.is_some() {
+        return Err("--verify-file ve --verify-sha256 birlikte verilmelidir".into());
     }
     let Some(goal) = goal.filter(|value| !value.trim().is_empty()) else {
         println!(
@@ -64,6 +83,10 @@ async fn run() -> Result<ExitCode, String> {
     let cancellation = CancellationToken::new();
     spawn_signal_cancel(cancellation.clone());
     let task_id = core.create_task(goal).map_err(|err| err.to_string())?;
+    if !verify_rules.is_empty() {
+        core.set_task_verification_rules(&task_id, verify_rules)
+            .map_err(|err| err.to_string())?;
+    }
     let task = match core.run_task(&task_id, permissions, &cancellation).await {
         Ok(task) => task,
         Err(err) => {
@@ -145,6 +168,31 @@ async fn run() -> Result<ExitCode, String> {
     } else {
         Ok(ExitCode::SUCCESS)
     }
+}
+
+fn parse_file_verify_rule(relative_path: &str, digest: &str) -> Result<VerificationRule, String> {
+    let digest = digest.trim();
+    if digest.len() != 64 || !digest.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("SHA-256 değeri 64 hex karakter olmalıdır".into());
+    }
+    if relative_path.trim().is_empty() {
+        return Err("doğrulama dosya yolu boş olamaz".into());
+    }
+    let path = PathBuf::from(relative_path);
+    if path.is_absolute() {
+        return Err("mutlak dosya yolu reddedildi".into());
+    }
+    if path
+        .components()
+        .any(|item| matches!(item, std::path::Component::ParentDir))
+    {
+        return Err("path traversal reddedildi".into());
+    }
+    Ok(VerificationRule::FileHash {
+        relative_path: relative_path.replace('\\', "/"),
+        expected_sha256: digest.to_ascii_lowercase(),
+        expected_content: None,
+    })
 }
 
 fn apply_cli_limits(core: &mut MaratonCore) -> Result<(), String> {

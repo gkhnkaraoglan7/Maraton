@@ -26,16 +26,33 @@ pub struct VerificationEngine {
 
 impl VerificationEngine {
     pub fn open(root: &Path) -> Result<Self, VerificationError> {
-        let workspace = root.join("workspace");
-        std::fs::create_dir_all(&workspace)
+        Self::open_with_file_scope(root, &root.join("workspace"))
+    }
+
+    pub fn open_with_file_scope(root: &Path, file_scope: &Path) -> Result<Self, VerificationError> {
+        std::fs::create_dir_all(file_scope)
             .map_err(|err| VerificationError::Storage(err.to_string()))?;
         Ok(Self {
             store: EvidenceStore::open(root)?,
-            file_collector: FileEvidenceCollector::new(workspace),
+            file_collector: FileEvidenceCollector::new(file_scope.to_path_buf()),
             command_collector: CommandEvidenceCollector,
             browser_collector: BrowserEvidenceCollector,
             gui_collector: GuiEvidenceCollector,
         })
+    }
+
+    pub fn file_scope_root(&self) -> &Path {
+        self.file_collector.scope_root()
+    }
+
+    pub fn validate_file_hash_rule(
+        &self,
+        relative_path: &str,
+        expected_sha256: &str,
+    ) -> Result<(), VerificationError> {
+        validate_sha256_hex(expected_sha256)?;
+        let _ = resolve_in_scope(self.file_collector.scope_root(), relative_path)?;
+        Ok(())
     }
 
     pub fn collect_file(
@@ -596,8 +613,18 @@ impl VerificationEngine {
     }
 
     pub fn file_scope(&self) -> PathBuf {
-        PathBuf::from("workspace")
+        self.file_collector.scope_root().to_path_buf()
     }
+}
+
+fn validate_sha256_hex(value: &str) -> Result<(), VerificationError> {
+    let digest = value.trim();
+    if digest.len() != 64 || !digest.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(VerificationError::Invalid(
+            "SHA-256 değeri 64 hex karakter olmalıdır".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub trait Verifier {

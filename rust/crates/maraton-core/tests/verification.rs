@@ -67,7 +67,7 @@ fn temp_root(name: &str) -> PathBuf {
             .unwrap()
             .as_nanos()
     ));
-    fs::create_dir_all(root.join("workspace")).unwrap();
+    fs::create_dir_all(&root).unwrap();
     root
 }
 
@@ -100,7 +100,7 @@ async fn completion_claim_does_not_set_verified_success() {
 #[tokio::test]
 async fn verified_file_hash_sets_verified_success() {
     let root = temp_root("file-ok");
-    fs::write(root.join("workspace").join("out.txt"), "hazır").unwrap();
+    fs::write(root.join("out.txt"), "hazır").unwrap();
     let mut core = MaratonCore::open_with_model(
         &root,
         Box::new(FixedModel {

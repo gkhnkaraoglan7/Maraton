@@ -127,7 +127,7 @@ impl MaratonCore {
             MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?,
         ));
         install_memory_search(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
-        let verifier = VerificationEngine::open(project_root)
+        let verifier = VerificationEngine::open_with_file_scope(project_root, project_root)
             .map_err(|err| CoreError::Verification(err.to_string()))?;
         Ok(Self {
             policy,
@@ -222,11 +222,60 @@ impl MaratonCore {
         task_id: &str,
         rules: Vec<VerificationRule>,
     ) -> Result<(), CoreError> {
+        if !self.tasks.contains_key(task_id) {
+            return Err(CoreError::Task(format!("görev bulunamadı: {task_id}")));
+        }
+        for rule in &rules {
+            match rule {
+                VerificationRule::FileHash {
+                    relative_path,
+                    expected_sha256,
+                    ..
+                } => {
+                    self.verifier
+                        .validate_file_hash_rule(relative_path, expected_sha256)
+                        .map_err(|err| CoreError::Verification(err.to_string()))?;
+                }
+                VerificationRule::CommandOutput { .. }
+                | VerificationRule::BrowserSnapshot { .. }
+                | VerificationRule::GuiState { .. } => {
+                    return Err(CoreError::Verification(
+                        "yalnızca açık dosya doğrulama kuralı kabul edilir".into(),
+                    ));
+                }
+            }
+        }
         let task = self
             .tasks
             .get_mut(task_id)
             .ok_or_else(|| CoreError::Task(format!("görev bulunamadı: {task_id}")))?;
-        task.verification_rules = rules;
+        task.verification_rules = rules
+            .into_iter()
+            .map(|rule| match rule {
+                VerificationRule::FileHash {
+                    relative_path,
+                    expected_sha256,
+                    expected_content,
+                } => VerificationRule::FileHash {
+                    relative_path,
+                    expected_sha256: expected_sha256.trim().to_ascii_lowercase(),
+                    expected_content,
+                },
+                VerificationRule::CommandOutput {
+                    expected_exit_code,
+                    stdout_contains,
+                } => VerificationRule::CommandOutput {
+                    expected_exit_code,
+                    stdout_contains,
+                },
+                VerificationRule::BrowserSnapshot { expected_url } => {
+                    VerificationRule::BrowserSnapshot { expected_url }
+                }
+                VerificationRule::GuiState { expected_window } => {
+                    VerificationRule::GuiState { expected_window }
+                }
+            })
+            .collect();
         task.verified_success = false;
         Ok(())
     }
