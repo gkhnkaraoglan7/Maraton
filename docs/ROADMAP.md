@@ -62,7 +62,7 @@ MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 
 Bu fazda canlı collector durumu:
 - File Evidence Collector: geliştirme kapsamında dosya varlığı, okuma, boyut, SHA-256 ve path scope kontrolü.
-- Process/Command: arayüz ve önceden saklanmış çıktı değerlendirmesi; shell komutu çalıştırılmaz.
+- Process/Command: arayüz vardır; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz.
 - Browser: arayüz ve kanıt modeli; Firefox açılmaz; canlı collector tamamlanmış değildir.
 - GUI: arayüz ve kanıt modeli; mouse/klavye/ekran kontrolü yoktur; canlı collector tamamlanmış değildir.
 
@@ -71,7 +71,7 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - `completion_claim` true olsa bile kanıt veya kural yoksa `verified_success` false kalır.
 - Doğru dosya hash'i `Verified`, yanlış hash veya olmayan dosya `Failed` üretir.
 - Kanıtsız görev `InsufficientEvidence`, desteklenmeyen canlı collector `NotImplemented`, collector/IO hatası `Error` üretir.
-- Sahte kaynak, bozuk hash, path traversal, mükerrer ve çelişkili kanıt `Verified` üretmez.
+- Sahte kaynak, taklit collector kimliği, bozuk hash, path traversal, mükerrer ve çelişkili kanıt `Verified` üretmez.
 - Model `verified_success` değerini doğrudan değiştiremez.
 - Gerçek araç yürütmesi, terminal, browser ve GUI kontrolü bu fazda kapalı kalır.
 

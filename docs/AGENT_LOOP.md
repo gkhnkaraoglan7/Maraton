@@ -1,20 +1,20 @@
 # MARATON Agent Loop
 
-Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`.
+Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir.
+Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir. Güncel geliştirme fazı Faz 8'dir; Faz 8 tamamlanmış sayılmaz.
 
-Canlı Qwen3.5-9B bağlantısı bu fazda doğrulanmamıştır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
+Kod, test ve canlı doğrulama ayrı durumlardır. Canlı Qwen3.5-9B bağlantısı doğrulanmamıştır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
 
 ## Sorumluluk ayrımı
 
 | Bileşen | Sorumluluk | Durum |
 | --- | --- | --- |
 | Qwen3.5-9B | Hedefi analiz eder, plan veya karar üretir | implemented (istemci); live_verified değil |
-| MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | implemented, tested |
+| MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | kod/test: implemented, tested; canlı Qwen: bekliyor |
 | Policy Engine | Araç izni ve risk kararı | implemented |
 | Tool Gateway | Çağrıyı hazırlar, çalıştırmaz | implemented |
-| Verification Engine | Bağımsız kanıt | implemented, tested |
+| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; kod ve testler gelişiyor; canlı doğrulama yok; faz tamamlanmış değil |
 | Araç yürütme | Terminal, dosya, tarayıcı, host | not_implemented |
 
 Python sabit görev rotaları karar merkezi değildir.
@@ -97,6 +97,6 @@ Model risk veya izin belirleyemez. Gateway atlanamaz. `execution_performed` fals
 
 Deterministik testler `test-support` ve scripted `ModelClient` kullanır. Gerçek ağ, model, terminal veya host işlemi yoktur.
 
-Durum: `tested`.
+Agent Loop kod/test durumu: `tested`. Canlı Qwen Agent Loop: `not_implemented` / yapılmadı. `live_verified` değildir.
 
-Canlı Qwen testi: `not_implemented` / yapılmadı. `live_verified` değildir.
+Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Browser, GUI ve canlı Process collector tamamlanmış değildir.

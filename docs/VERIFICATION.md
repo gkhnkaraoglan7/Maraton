@@ -48,21 +48,18 @@ Kanıt türleri: `file`, `command_output`, `browser_snapshot`, `gui_state`.
 
 Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanında, ikili dosya `content_ref` ile scope içindeki yolda saklanır. Mükerrer kayıt `(task_id, evidence_type, content_hash, source)` ile reddedilir. Hash uyuşmazlığı bütünlüğü bozar. Hassas içerik loglanmaz.
 
-Güvenilir collector kimlikleri:
+Collector kimliği string olarak yazılmak güven sınırı değildir. Güven, crate içindeki provenance mührüne bağlıdır. Dış çağıran `Evidence` üreterek veya `collector_id` alanını doldurarak güvenilir köken oluşturamaz. `Evidence::trusted` public API değildir.
 
-- `file-evidence-collector`
-- `stored-command-evidence`
-- `stored-browser-evidence`
-- `stored-gui-evidence`
+Kalıcı kayıtta `provenance` saklanır. Eski veya dış kaynaklı kayıt `untrusted` kalır ve `Verified` üretemez.
 
-`model`, `llm` ve `assistant` kaynakları collector kimliği güvenilir olsa bile reddedilir.
+`model`, `llm` ve `assistant` kaynakları collector kimliği güvenilir görünse bile reddedilir.
 
 ## Collector durumu
 
 | Collector | Mevcut kod | Durum |
 | --- | --- | --- |
 | File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; Faz 8 kapanışı yok |
-| Process/Command Evidence | Arayüz vardır; yalnızca önceden saklanmış çıktı değerlendirilir; shell yok | arayüz `implemented`; canlı collector `not_implemented` |
+| Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok | arayüz `implemented`; canlı collector `not_implemented` |
 | Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır; Firefox açılmaz | arayüz `implemented`; canlı collector `not_implemented` |
 | GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
 
@@ -84,7 +81,7 @@ Kanıtlar Memory SQLite dosyasına yazılmaz. Ayrı depo:
 
 Migration tablosu vardır. Memory şema sürümü 1 ve mevcut `memories` tabloları değişmez. Memory Engine `maraton_memory.sqlite3` için tek yazıcı kalır. Evidence yazıcısı yalnızca `EvidenceStore`'dur.
 
-Şema migration'ı tek transaction içindedir. Restart sonrası kayıtlar okunabilir. Bu depo Faz 8 geliştirmesinin parçasıdır; faz tamamlanmış sayılmaz.
+Şema migration'ı tek transaction içindedir. Evidence şema sürümü 2 `provenance` sütununu ekler. Restart sonrası kayıtlar okunabilir. Bu depo Faz 8 geliştirmesinin parçasıdır; faz tamamlanmış sayılmaz.
 
 ## Audit
 

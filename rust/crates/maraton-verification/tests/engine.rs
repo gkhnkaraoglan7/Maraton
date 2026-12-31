@@ -1,5 +1,5 @@
 use maraton_verification::{
-    sha256_hex, Evidence, EvidenceType, IntegrityStatus, VerificationEngine, VerificationRequest,
+    sha256_hex, CommandEvidenceCollector, IntegrityStatus, VerificationEngine, VerificationRequest,
     VerificationRule, VerificationStatus,
 };
 use std::fs;
@@ -170,18 +170,14 @@ fn evidence_from_other_task_is_not_mixed() {
 }
 
 #[test]
-fn stored_command_evidence_can_be_evaluated_without_execution() {
+fn stored_command_evidence_cannot_be_minted_by_external_caller() {
     let root = temp_root("command");
     let mut engine = VerificationEngine::open(&root).unwrap();
     let payload = r#"{"exit_code":0,"stdout":"ok","stderr":""}"#;
-    let evidence = Evidence::trusted(
-        "task-cmd",
-        EvidenceType::CommandOutput,
-        "stored-command-output",
-        "stored-command-evidence",
-        payload,
-    );
-    engine.ingest_evidence(evidence).unwrap();
+    let collector = CommandEvidenceCollector;
+    assert!(collector
+        .ingest_stored("task-cmd", "stored-command-output", payload)
+        .is_err());
     let result = engine.verify(&VerificationRequest {
         task_id: "task-cmd".into(),
         expected_result: "komut çıktısı".into(),
@@ -192,7 +188,8 @@ fn stored_command_evidence_can_be_evaluated_without_execution() {
             stdout_contains: Some("ok".into()),
         }],
     });
-    assert_eq!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert!(!result.verified_success);
 }
 
 #[test]

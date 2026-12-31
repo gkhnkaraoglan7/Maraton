@@ -51,6 +51,7 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Bağımsız doğrulama motoru | Faz 8 geliştirme aşamasında; faz tamamlanmış değil |
 | File Evidence Collector | geliştirme kapsamında; canlı faz kapanışı yok |
 | Process/Browser/GUI Evidence arayüzleri | arayüz hazır; canlı collector not_implemented |
+| Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
 | Canlı browser/GUI/komut doğrulaması | not_implemented |
 | Yerel API sunucusu | not_implemented |
 | Host kontrolü | not_implemented |

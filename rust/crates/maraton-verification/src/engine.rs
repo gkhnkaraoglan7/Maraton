@@ -5,6 +5,7 @@ use crate::collectors::{
 };
 use crate::error::VerificationError;
 use crate::hash::sha256_hex;
+use crate::provenance::EvidenceProvenance;
 use crate::store::EvidenceStore;
 use crate::types::{
     trusted_collector, untrusted_source, Evidence, EvidenceType, IntegrityStatus,
@@ -121,11 +122,36 @@ impl VerificationEngine {
                 );
             }
             let _ = self.audit(&request.task_id, "hash_checked", "intact");
-            if !trusted_collector(&item.collector_id) || untrusted_source(&item.source) {
+            if !item.provenance().is_trusted()
+                || !item.provenance_matches_collector()
+                || !trusted_collector(&item.collector_id)
+                || untrusted_source(&item.source)
+            {
                 let _ = self.audit(&request.task_id, "evidence_rejected", "sahte kaynak");
                 return VerificationResult::new(
                     VerificationStatus::Failed,
                     "güvenilir olmayan kanıt kaynağı",
+                    Vec::new(),
+                );
+            }
+            if item.provenance() == EvidenceProvenance::FileCollector {
+                if let Err(error) = self.revalidate_file_evidence(item) {
+                    let _ = self.audit(&request.task_id, "evidence_rejected", &error.to_string());
+                    return VerificationResult::new(
+                        VerificationStatus::Failed,
+                        error.to_string(),
+                        Vec::new(),
+                    );
+                }
+            } else if item.provenance() != EvidenceProvenance::StoredCommandCollector {
+                let _ = self.audit(
+                    &request.task_id,
+                    "evidence_rejected",
+                    "canlı collector kökeni yok",
+                );
+                return VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "doğrulanmamış collector kökeni",
                     Vec::new(),
                 );
             }
@@ -339,12 +365,16 @@ impl VerificationEngine {
         let _ = self.command_collector.live_collection_supported();
         let stored: Vec<&Evidence> = evidence
             .iter()
-            .filter(|item| item.evidence_type == crate::types::EvidenceType::CommandOutput)
+            .filter(|item| {
+                item.evidence_type == crate::types::EvidenceType::CommandOutput
+                    && item.provenance() == EvidenceProvenance::StoredCommandCollector
+                    && item.provenance_matches_collector()
+            })
             .collect();
         if stored.is_empty() {
             return Err(VerificationResult::new(
                 VerificationStatus::NotImplemented,
-                "canlı komut çalıştırma yok; saklanmış komut kanıtı da yok",
+                "canlı komut çalıştırma yok; doğrulanmış saklanmış komut kanıtı da yok",
                 Vec::new(),
             ));
         }
@@ -394,15 +424,52 @@ impl VerificationEngine {
         if evidence.task_id.trim().is_empty() {
             return Err(VerificationError::Invalid("task_id zorunludur".into()));
         }
-        if !trusted_collector(&evidence.collector_id) || untrusted_source(&evidence.source) {
+        if !evidence.provenance().is_trusted()
+            || !evidence.provenance_matches_collector()
+            || !trusted_collector(&evidence.collector_id)
+            || untrusted_source(&evidence.source)
+        {
             return Err(VerificationError::Rejected(
                 "sahte veya güvenilir olmayan kanıt kaynağı".into(),
+            ));
+        }
+        if evidence.provenance() != EvidenceProvenance::FileCollector {
+            return Err(VerificationError::Rejected(
+                "doğrulanmamış collector kökeni kabul edilmez".into(),
             ));
         }
         if !evidence.has_payload() {
             return Err(VerificationError::Rejected("boş kanıt reddedildi".into()));
         }
         self.ensure_integrity(evidence)?;
+        self.revalidate_file_evidence(evidence)?;
+        Ok(())
+    }
+
+    fn revalidate_file_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {
+        if evidence.evidence_type != EvidenceType::File {
+            return Err(VerificationError::Rejected(
+                "dosya kökeni dosya kanıtı gerektirir".into(),
+            ));
+        }
+        let relative = evidence
+            .metadata
+            .get("relative_path")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                evidence
+                    .source
+                    .strip_prefix("workspace/")
+                    .map(ToOwned::to_owned)
+            })
+            .ok_or_else(|| VerificationError::Rejected("dosya kanıtında scope yolu yok".into()))?;
+        let observed = self.file_collector.collect(&evidence.task_id, &relative)?;
+        if observed.content_hash != evidence.content_hash {
+            return Err(VerificationError::Rejected(
+                "dosya kanıtı diskteki içerikle uyuşmuyor".into(),
+            ));
+        }
         Ok(())
     }
 

@@ -5,6 +5,7 @@ mod collectors;
 mod engine;
 mod error;
 mod hash;
+mod provenance;
 mod store;
 mod types;
 

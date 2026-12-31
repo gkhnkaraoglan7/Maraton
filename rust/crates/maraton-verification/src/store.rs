@@ -1,12 +1,13 @@
 use crate::audit::VerificationAuditRecord;
 use crate::error::VerificationError;
+use crate::provenance::EvidenceProvenance;
 use crate::types::{now_rfc3339, Evidence, EvidenceType, IntegrityStatus};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const EVIDENCE_SCHEMA_VERSION: i64 = 1;
+pub const EVIDENCE_SCHEMA_VERSION: i64 = 2;
 
 pub struct EvidenceStore {
     pub db_path: PathBuf,
@@ -27,7 +28,7 @@ impl EvidenceStore {
         })
     }
 
-    pub fn insert_evidence(&mut self, evidence: &Evidence) -> Result<(), VerificationError> {
+    pub(crate) fn insert_evidence(&mut self, evidence: &Evidence) -> Result<(), VerificationError> {
         let tx = self
             .connection
             .transaction()
@@ -54,8 +55,8 @@ impl EvidenceStore {
         tx.execute(
             "INSERT INTO evidence (
                 evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
-                content_hash, metadata_json, collector_id, integrity_status
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                content_hash, metadata_json, collector_id, integrity_status, provenance
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 evidence.evidence_id,
                 evidence.task_id,
@@ -67,7 +68,8 @@ impl EvidenceStore {
                 evidence.content_hash,
                 evidence.metadata.to_string(),
                 evidence.collector_id,
-                evidence.integrity_status.as_str()
+                evidence.integrity_status.as_str(),
+                evidence.provenance.as_str()
             ],
         )
         .map_err(|err| VerificationError::Storage(err.to_string()))?;
@@ -80,7 +82,7 @@ impl EvidenceStore {
         self.connection
             .query_row(
                 "SELECT evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
-                        content_hash, metadata_json, collector_id, integrity_status
+                        content_hash, metadata_json, collector_id, integrity_status, provenance
                  FROM evidence WHERE evidence_id = ?1",
                 params![evidence_id],
                 row_to_evidence,
@@ -95,7 +97,7 @@ impl EvidenceStore {
             .connection
             .prepare(
                 "SELECT evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
-                        content_hash, metadata_json, collector_id, integrity_status
+                        content_hash, metadata_json, collector_id, integrity_status, provenance
                  FROM evidence WHERE task_id = ?1 ORDER BY collected_at ASC",
             )
             .map_err(|err| VerificationError::Storage(err.to_string()))?;
@@ -109,7 +111,7 @@ impl EvidenceStore {
         Ok(items)
     }
 
-    pub fn write_audit(
+    pub(crate) fn write_audit(
         &mut self,
         record: &VerificationAuditRecord,
     ) -> Result<(), VerificationError> {
@@ -203,6 +205,17 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), VerificationError
         )
         .map_err(|err| VerificationError::Storage(err.to_string()))?;
     }
+    if current < 2 {
+        tx.execute_batch(
+            "ALTER TABLE evidence ADD COLUMN provenance TEXT NOT NULL DEFAULT 'untrusted';",
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+            params![2, now_rfc3339()],
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    }
     tx.commit()
         .map_err(|err| VerificationError::Storage(err.to_string()))?;
     Ok(())
@@ -231,5 +244,6 @@ fn row_to_evidence(row: &rusqlite::Row<'_>) -> rusqlite::Result<Evidence> {
         metadata,
         collector_id: row.get(9)?,
         integrity_status: IntegrityStatus::parse(&row.get::<_, String>(10)?),
+        provenance: EvidenceProvenance::parse(&row.get::<_, String>(11)?),
     })
 }

@@ -1,5 +1,6 @@
 use crate::error::VerificationError;
 use crate::hash::sha256_hex;
+use crate::provenance::EvidenceProvenance;
 use crate::types::{Evidence, EvidenceType};
 use serde_json::json;
 use std::fs;
@@ -40,12 +41,13 @@ impl FileEvidenceCollector {
             Ok(text) => (Some(text), None),
             Err(_) => (None, Some(relative_path.replace('\\', "/"))),
         };
-        let mut evidence = Evidence::trusted(
+        let mut evidence = Evidence::issue(
             task_id,
             EvidenceType::File,
             format!("workspace/{}", relative_path.replace('\\', "/")),
             self.collector_id(),
             content.clone().unwrap_or_default(),
+            EvidenceProvenance::FileCollector,
         );
         evidence.content = content;
         evidence.content_ref = content_ref;
@@ -78,16 +80,13 @@ impl CommandEvidenceCollector {
 
     pub fn ingest_stored(
         &self,
-        task_id: &str,
-        source: &str,
-        payload: &str,
+        _task_id: &str,
+        _source: &str,
+        _payload: &str,
     ) -> Result<Evidence, VerificationError> {
-        Ok(Evidence::trusted(
-            task_id,
-            EvidenceType::CommandOutput,
-            source,
-            self.collector_id(),
-            payload,
+        let _ = self.collector_id();
+        Err(VerificationError::Rejected(
+            "doğrulanmamış komut çıktısı güvenilir kanıt olarak kabul edilmez".into(),
         ))
     }
 }

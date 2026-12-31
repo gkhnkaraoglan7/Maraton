@@ -1,5 +1,6 @@
 use crate::error::VerificationError;
 use crate::hash::sha256_hex;
+use crate::provenance::EvidenceProvenance;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -93,15 +94,18 @@ pub struct Evidence {
     pub metadata: Value,
     pub collector_id: String,
     pub integrity_status: IntegrityStatus,
+    #[serde(skip, default)]
+    pub(crate) provenance: EvidenceProvenance,
 }
 
 impl Evidence {
-    pub fn trusted(
+    pub(crate) fn issue(
         task_id: impl Into<String>,
         evidence_type: EvidenceType,
         source: impl Into<String>,
         collector_id: impl Into<String>,
         content: impl Into<String>,
+        provenance: EvidenceProvenance,
     ) -> Self {
         let content = content.into();
         Self {
@@ -116,7 +120,18 @@ impl Evidence {
             metadata: json!({}),
             collector_id: collector_id.into(),
             integrity_status: IntegrityStatus::Intact,
+            provenance,
         }
+    }
+
+    pub(crate) fn provenance(&self) -> EvidenceProvenance {
+        self.provenance
+    }
+
+    pub(crate) fn provenance_matches_collector(&self) -> bool {
+        self.provenance
+            .expected_collector_id()
+            .is_some_and(|expected| expected == self.collector_id)
     }
 
     pub fn payload_bytes(&self) -> Result<Vec<u8>, VerificationError> {

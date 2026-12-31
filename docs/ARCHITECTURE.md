@@ -209,7 +209,7 @@ Canlı Qwen3.5-9B ile Agent Loop doğrulaması yapılmamıştır. Mock testler `
 
 Verification Engine: Faz 8 geliştirme aşamasında.
 
-Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, File Evidence Collector, Process/Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi.
+Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Process/Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Collector kimliği string'i tek başına güven vermez.
 
 Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 - Canlı process/command collector ve shell çalıştırma
