@@ -88,6 +88,29 @@ Durum: `verified`.
 
 Gerçek araç yürütmesi: `not_implemented`.
 
+## Model araç keşfi
+
+Modelin gördüğü katalog `ToolGateway.list_tools_for_model` ile üretilir. Bu liste Registry'nin ham etkin araç listesi değildir.
+
+Keşif ve Gateway aynı Policy Engine kararını kullanır. Ayrı bir izin kuralı yoktur.
+
+Listeden gizlenenler:
+
+- kayıtlı olmayan araç
+- devre dışı araç
+- geçersiz risk sınıfı
+- eksik izin
+- Policy Engine'in `deny` verdiği araç
+- `host_control`, `system_change`, `external_effect`, `destructive`
+
+Onay gerektiren bir araç, onay mekanizması var diye otomatik kullanılabilir sayılmaz. Keşif sırasında onay kimliği verilmez.
+
+Model yalnızca `tool_id`, `name`, `description` ve `input_schema` görür. Risk, izin, onay gerekliliği ve `enabled` model tarafından değiştirilemez.
+
+**Araç listesini görmek yürütme izni değildir.** Gateway, çağrı anında Policy Engine kararını yeniden uygular. Listede olmayan bir araç çağrılırsa yine reddedilir.
+
+Durum: `verified`.
+
 ## API güvenliği
 
 API ileride yalnızca `127.0.0.1` üzerinde dinleyecektir. Yapılandırma: `implemented`. Sunucu: `not_implemented`.

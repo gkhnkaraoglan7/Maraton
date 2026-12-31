@@ -12,7 +12,8 @@ from maraton.policy.approval import (
 )
 from maraton.policy.audit import AuditSink, InMemoryAuditSink, build_audit_record
 from maraton.policy.engine import PolicyEngine
-from maraton.policy.models import CallContext, Decision
+from maraton.policy.models import CallContext, Decision, RiskLevel
+from maraton.tools.discovery import ModelToolView, discover_tools_for_model
 from maraton.tools.models import GatewayResult
 from maraton.tools.registry import ToolRegistry
 from maraton.tools.schema_validator import SchemaError, validate_instance
@@ -70,6 +71,20 @@ class ToolGateway:
             )
         )
         return result
+
+    def list_tools_for_model(
+        self,
+        *,
+        granted_permissions: frozenset[str] | set[str] | tuple[str, ...] = (),
+        policy_scope: frozenset[RiskLevel] | None = None,
+    ) -> tuple[ModelToolView, ...]:
+        """Model kataloğu. Aynı Policy Engine kullanılır. Yürütme yapılmaz."""
+        return discover_tools_for_model(
+            registry=self._registry,
+            policy=self._policy,
+            granted_permissions=granted_permissions,
+            policy_scope=policy_scope,
+        )
 
     def execute(self, *_args: object, **_kwargs: object) -> None:
         raise RuntimeError("bu fazda araç yürütme yolu yoktur")

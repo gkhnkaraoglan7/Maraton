@@ -24,12 +24,13 @@ Bütün araçlar merkezi Tool Registry üzerinden yönetilir. Registry: `verifie
 
 ## Seçim kuralları
 
-- Model yalnızca kayıtlı ve etkin araçları görebilir. Durum: `verified`.
+- Model yalnızca Policy Engine süzgecinden geçen araçları görebilir. Durum: `verified`.
 - Kayıtta olmayan araç çağrılamaz. Durum: `verified`.
 - Yeni araç varsayılan olarak `enabled = false` kalır. Durum: `verified`.
 - Test araçları açıkça etkinleştirilebilir. Durum: `verified`.
 - Aynı `tool_id` ikinci kez kaydedilemez. Durum: `verified`.
 - Dönen tanımlar kopyadır; model tanımı değiştiremez. Durum: `verified`.
+- Model araç listesine sahte kayıt ekleyemez. Durum: `verified`.
 - Yeni araç eklemek merkezi politikayı değiştirmez. Durum: `implemented`.
 
 ## Şema doğrulama
@@ -51,6 +52,8 @@ Tek giriş noktası `ToolGateway.prepare_call`dır.
 
 Gateway bu fazda araç fonksiyonunu çağırmaz. `execute` yolu yoktur; çağrılırsa hata verir. Alternatif doğrudan çağrı yolu yoktur.
 
+Gateway, keşif listesine bakarak izin vermez. Her çağrıda Policy Engine kararını yeniden kontrol eder.
+
 Sonuç alanları: `status`, `tool_id`, `decision`, `reason`, `validated_arguments`, `approval_id`, `execution_performed`.
 
 Hat durumu: `verified` (karar ve hazırlık). Gerçek yürütme: `not_implemented`.
@@ -63,7 +66,24 @@ Tanım alanları kayıtta tutulur. Zaman aşımına uğrayan aracın yeniden ça
 
 ## Keşif
 
-Etkin araç listesi Registry'den alınabilir. Core'un görev tavanına göre süzmesi: `not_implemented`.
+`list_enabled_for_model` yalnızca etkin kayıtları döndürür. Bu, model kataloğu değildir.
+
+Model kataloğu `ToolGateway.list_tools_for_model` veya `discover_tools_for_model` ile üretilir. Süzgeç Policy Engine'dir:
+
+- Registry'de yoksa gösterilmez.
+- Devre dışıysa gösterilmez.
+- Risk geçersizse gösterilmez.
+- İzin eksikse gösterilmez.
+- Policy Engine `deny` verirse gösterilmez.
+- Kapalı risk sınıfları gösterilmez.
+
+Modele sunulan alanlar: `tool_id`, `name`, `description`, `input_schema`.
+
+**Keşif yürütme izni değildir.** Listelenen araç Gateway'de yeniden değerlendirilir. Listelenmeyen araç da Gateway'de reddedilir.
+
+Durum: `verified`.
+
+Core'un görev tavanına göre ek süzmesi: `not_implemented`.
 
 ## Bağdaştırıcılar
 

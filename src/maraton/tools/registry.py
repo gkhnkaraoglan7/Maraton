@@ -107,10 +107,20 @@ class ToolRegistry:
         tool = self._tools.get(tool_id)
         return None if tool is None else tool.public_copy()
 
+    def registered_ids(self) -> tuple[str, ...]:
+        return tuple(self._tools)
+
     def list_enabled_for_model(self) -> tuple[ToolDefinition, ...]:
+        """Yalnızca etkin kayıtları döndürür. Model kataloğu değildir.
+
+        Modelin göreceği liste Policy Engine süzgecinden geçmelidir.
+        """
         return tuple(
             tool.public_copy() for tool in self._tools.values() if tool.enabled
         )
 
     def replace_from_model(self, *_args: object, **_kwargs: object) -> None:
         raise ToolDefinitionError("model araç tanımını değiştiremez")
+
+    def add_from_model(self, *_args: object, **_kwargs: object) -> None:
+        raise ToolDefinitionError("model araç listesine kayıt ekleyemez")
