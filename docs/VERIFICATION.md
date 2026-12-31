@@ -1,10 +1,12 @@
 # MARATON Doğrulama
 
-Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`.
+Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
 Bir işlem, model tamamlandığını söyledi diye başarılı kabul edilmez. Sonucu ayrı Verification Engine doğrular.
 
-Rust `maraton-verification`: `implemented`, `tested`. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil.
+Faz 8 Independent Verification & Evidence Engine geliştirme aşamasındadır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 tamamlanmış değildir. Kodda bulunmayan özellik `implemented` yazılmaz.
+
+Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil.
 
 ## Temel ayrım
 
@@ -13,7 +15,7 @@ Rust `maraton-verification`: `implemented`, `tested`. Python `src/maraton/verify
 | `completion_claim` | Model görevin tamamlandığını iddia etti |
 | `verified_success` | Verification Engine yeterli bağımsız kanıtla başarıyı doğruladı |
 
-Model cevabı `verified_success` değerini değiştiremez. Kanıt yoksa `Verified` üretilmez.
+Bu iki alan aynı şey değildir. Model cevabı `verified_success` değerini değiştiremez. Kanıt yoksa `Verified` üretilmez.
 
 ## Durumlar
 
@@ -21,17 +23,30 @@ Model cevabı `verified_success` değerini değiştiremez. Kanıt yoksa `Verifie
 | --- | --- |
 | `Verified` | Kurallar ve bütünlüğü sağlam kanıtlar yeterli |
 | `Failed` | Kanıt var ama beklenen koşul sağlanmadı; dosya yok veya hash yanlış |
-| `InsufficientEvidence` | İddia var, doğrulama kuralı veya kanıt yok |
-| `NotImplemented` | İlgili canlı collector bu fazda yok |
+| `InsufficientEvidence` | İddia var, doğrulama kuralı veya yeterli kanıt yok |
+| `NotImplemented` | İlgili canlı collector veya kural değerlendirmesi bu aşamada yok |
 | `Error` | Kontrol sırasında sistem/IO hatası |
 
-Bu durumlar birbirinin yerine kullanılmaz. `Error` başarı sayılmaz.
+Bu durumlar birbirinin yerine kullanılmaz. `Error`, `Failed`, `InsufficientEvidence` ve `NotImplemented` başarı sayılmaz.
 
 ## Evidence modeli
 
-Her kayıt: `evidence_id`, `task_id`, `evidence_type`, `source`, `collected_at`, `content` veya `content_ref`, `content_hash`, `metadata`, `collector_id`, `integrity_status`.
+Her kayıt şu alanları taşır:
 
-Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanında, ikili dosya `content_ref` ile scope içindeki yolda saklanır. Mükerrer kayıt `(task_id, evidence_type, content_hash, source)` ile reddedilir. Hassas içerik loglanmaz.
+- `evidence_id`
+- `task_id`
+- `evidence_type`
+- `source`
+- `collected_at`
+- `content` veya `content_ref`
+- `content_hash`
+- `metadata`
+- `collector_id`
+- `integrity_status`
+
+Kanıt türleri: `file`, `command_output`, `browser_snapshot`, `gui_state`.
+
+Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanında, ikili dosya `content_ref` ile scope içindeki yolda saklanır. Mükerrer kayıt `(task_id, evidence_type, content_hash, source)` ile reddedilir. Hash uyuşmazlığı bütünlüğü bozar. Hassas içerik loglanmaz.
 
 Güvenilir collector kimlikleri:
 
@@ -44,18 +59,22 @@ Güvenilir collector kimlikleri:
 
 ## Collector durumu
 
-| Collector | Bu faz | Durum |
+| Collector | Mevcut kod | Durum |
 | --- | --- | --- |
-| File Evidence Collector | Scope içi dosya okur, hash üretir | implemented, tested |
-| Command/Process | Yalnızca önceden saklanmış çıktıyı değerlendirir; shell yok | implemented (interface + stored evidence), tested |
-| Browser | Model ve interface hazır; Firefox açılmaz | not_implemented (canlı) |
-| GUI | Screenshot/window/UI modelleri hazır; girdi kontrolü yok | not_implemented (canlı) |
+| File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; Faz 8 kapanışı yok |
+| Process/Command Evidence | Arayüz vardır; yalnızca önceden saklanmış çıktı değerlendirilir; shell yok | arayüz `implemented`; canlı collector `not_implemented` |
+| Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır; Firefox açılmaz | arayüz `implemented`; canlı collector `not_implemented` |
+| GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
 
-Desteklenmeyen canlı collector `Verified` döndürmez. `NotImplemented` döner.
+Browser kuralı mevcut kodda her durumda `NotImplemented` döner. GUI kuralı `NotImplemented` döner. Process kuralı saklanmış komut kanıtı yoksa `NotImplemented` döner. Desteklenmeyen canlı collector `Verified` döndürmez.
+
+Kod test sonuçlarının, terminal işlemlerinin, tarayıcı ve GUI işlemlerinin canlı doğrulanması bu belgede tamamlanmış gösterilmez.
 
 ## Kurallar
 
-Core, doğrulama kuralını model metninden almaz. `VerificationRule` beklenen hash, içerik, exit code veya URL gibi açık koşullar taşır. Çelişkili kanıt `Verified` olmaz.
+Core, doğrulama kuralını model metninden almaz. `VerificationRule` beklenen hash, içerik, exit code veya URL gibi açık koşullar taşır. Modelin "başarılı" demesi kural değildir. Çelişkili kanıt `Verified` olmaz. Yetersiz kanıt `Verified` olmaz.
+
+Mevcut kural türleri: `FileHash`, `CommandOutput`, `BrowserSnapshot`, `GuiState`.
 
 ## Kalıcı saklama
 
@@ -63,13 +82,13 @@ Kanıtlar Memory SQLite dosyasına yazılmaz. Ayrı depo:
 
 `{root}/evidence/index/maraton_evidence.sqlite3`
 
-Migration tablosu vardır. Memory şema sürümü 1 ve mevcut `memories` tabloları değişmez. Böylece Memory Engine tek yazıcı kalır. Evidence yazıcısı yalnızca EvidenceStore'dur.
+Migration tablosu vardır. Memory şema sürümü 1 ve mevcut `memories` tabloları değişmez. Memory Engine `maraton_memory.sqlite3` için tek yazıcı kalır. Evidence yazıcısı yalnızca `EvidenceStore`'dur.
 
-Şema migration'ı tek transaction içindedir. Restart sonrası kayıtlar okunabilir. Durum: `implemented`, `tested`.
+Şema migration'ı tek transaction içindedir. Restart sonrası kayıtlar okunabilir. Bu depo Faz 8 geliştirmesinin parçasıdır; faz tamamlanmış sayılmaz.
 
 ## Audit
 
-Verification audit olayları: başlatıldı, kanıt toplandı, kanıt reddedildi, hash kontrolü, başarılı, başarısız, yetersiz kanıt, hata.
+Verification audit olayları mevcut kodda şunları içerir: `verification_started`, `evidence_collected`, `evidence_rejected`, `hash_checked`, `verification_succeeded`, `verification_failed`, `insufficient_evidence`, `verification_error`, `verification_not_implemented`.
 
 Kayıtlar EvidenceStore içindedir. Model bunları değiştiremez.
 
@@ -82,7 +101,7 @@ Kayıtlar EvidenceStore içindedir. Model bunları değiştiremez.
 5. Sonuç Core'a döner.
 6. `verified_success` yalnızca `Verified` ise true olur.
 
-Kanıtsız Agent Loop görevi `Completed` kalır; bu model cevabıdır, doğrulanmış başarı değildir.
+Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğrulanmış başarı değildir. `Failed`, `Error`, `InsufficientEvidence` ve `NotImplemented` başarılı görev üretmez.
 
 ## Bilinçli olarak yok
 
@@ -92,3 +111,6 @@ Kanıtsız Agent Loop görevi `Completed` kalır; bu model cevabıdır, doğrula
 - GUI kontrolü
 - Kanıtsız `Verified`
 - Sahte collector başarısı
+- Cloud model veya fallback
+- Qwen3.5-9B dışı model
+- Faz 8'in tamamlandığı iddiası

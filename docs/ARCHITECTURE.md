@@ -1,8 +1,8 @@
 # MARATON Mimarisi
 
-Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir.
+Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir. Kod, test ve canlı doğrulama ayrı durumlardır.
 
-Bu belge Faz 8 Verification Engine durumunu yansıtır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama motoru kanıt olmadan başarı üretmez. Gerçek araç yürütmesi yoktur. Canlı Qwen doğrulaması yapılmamıştır.
+Bu belge güncel geliştirme fazı olan Faz 8 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. Gerçek araç yürütmesi Faz 9 öncesinde kapalıdır. Canlı Qwen doğrulaması yapılmamıştır.
 
 Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
@@ -34,8 +34,8 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | Policy | verified | `maraton-policy` | implemented |
 | Tools / Gateway | verified | `maraton-tools` | implemented |
 | Memory | verified | `maraton-memory` | implemented |
-| Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; gerçek bağlantı test edilmedi) |
-| Verification | not_implemented | `maraton-verification` | implemented, tested (bağımsız motor, dosya kanıtı, ayrı SQLite deposu; canlı browser/GUI/komut yok) |
+| Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; kod tamamlandı; canlı bağlantı doğrulanmadı) |
+| Verification | not_implemented | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, dosya collector ve depo üzerinde çalışılıyor; canlı browser/GUI/process collector yok; faz tamamlanmış değil) |
 | API | not_implemented | `maraton-api` | implemented (sunucu yok) |
 | Adapters | not_implemented | yok | not_implemented |
 | Learn | not_implemented | bellek skill yaşam döngüsü | implemented (kod çalıştıran skill yok) |
@@ -188,15 +188,40 @@ Gerçek araç yürütmesi Gateway'in arkasına sonra eklenecektir. Bugün Gatewa
 
 ## Karar döngüsü
 
-Core Agent Loop: `implemented`, `tested`. Ayrıntı: [AGENT_LOOP.md](AGENT_LOOP.md).
+Core Agent Loop ile Verification Engine ayrı bileşenlerdir.
+
+| Bileşen | Kod | Test | Canlı doğrulama | Faz durumu |
+| --- | --- | --- | --- | --- |
+| Agent Loop | tamamlandı | mock/scripted testler geçti | bekliyor | Faz 7 kod/test tamam; `live_verified` değil |
+| Verification Engine | geliştirme aşamasında | mevcut birim/güvenlik testleri var | yapılmadı | Faz 8 tamamlanmış değil |
+
+Ayrıntı: [AGENT_LOOP.md](AGENT_LOOP.md).
 
 Akış: kullanıcı hedefi → görev → model kararı → sınıflandırma → gerekirse plan veya Gateway hazırlığı → `Completed`, `AwaitingToolExecution`, `NeedsUserInput`, `Failed` veya `Cancelled`.
 
-`completion_claim` modelin nihai cevabıdır. `verified_success` yalnızca Verification Engine `Verified` döndürürse true olur. Kanıt yoksa true olamaz. Ayrıntı: [VERIFICATION.md](VERIFICATION.md).
+`completion_claim` modelin nihai cevabıdır. `verified_success` yalnızca Verification Engine `Verified` döndürürse true olur. Kanıt yoksa true olamaz. Model `verified_success` değerini değiştiremez. Ayrıntı: [VERIFICATION.md](VERIFICATION.md).
 
 Gateway içindeki güvenlik sırası Python'da `verified`, Rust'ta `implemented`. Policy Engine atlanamaz.
 
 Canlı Qwen3.5-9B ile Agent Loop doğrulaması yapılmamıştır. Mock testler `live_verified` sayılmaz.
+
+## Doğrulama motoru
+
+Verification Engine: Faz 8 geliştirme aşamasında.
+
+Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, File Evidence Collector, Process/Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi.
+
+Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
+- Canlı process/command collector ve shell çalıştırma
+- Canlı browser collector ve Firefox açma
+- Canlı GUI collector, screenshot alma ve girdi kontrolü
+- Kod test sonuçlarının canlı doğrulanması
+- Gerçek araç çıktısıyla `live_verified` doğrulama
+- Python `src/maraton/verify` uygulaması
+
+Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Process kuralı saklanmış çıktı yoksa `NotImplemented` üretir.
+
+Gerçek araç yürütmesi: `not_implemented`. `execution_enabled()` false kalır. Faz 9 öncesinde yürütme açılamaz.
 
 ## Host ve dış sistem
 

@@ -1,17 +1,26 @@
 MARATON – Nihai Ana Geliştirme Yol Haritası
+
+Durum ayrımı: kodun yazılması, testlerin geçmesi ve canlı sistemde doğrulanması ayrı durumlardır. Mock veya birim testinin geçmesi `live_verified` sayılmaz. Tamamlanmamış bir yetenek tamamlanmış gösterilmez.
+
 BÖLÜM 1 – Temel mimari ve altyapı
-Faz	İçerik	Durum
-0	Sistem ve donanım envanteri	✅
-1	Teknoloji araştırması ve proje gereksinimleri	✅
-2	MARATON genel mimarisinin tasarımı	✅
-3	Rust proje iskeleti, modüler yapı ve temel sözleşmeler	✅
-4	Policy Engine, Approval ve Tool Registry	✅
-4.1	Modelin araçları keşfetmesi ve araç kataloğu	✅
-5	Memory Engine: SQLite, FTS5, yedi hafıza kategorisi, sürümleme	✅
-5.5	Python altyapısının Rust'a taşınması	✅
-6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	Kod tamamlandı; canlı doğrulama bekliyor
+Faz	İçerik	Kod	Test	Canlı doğrulama	Durum
+0	Sistem ve donanım envanteri	tamamlandı	tamamlandı	uygulandı	tamamlandı
+1	Teknoloji araştırması ve proje gereksinimleri	tamamlandı	tamamlandı	uygulandı	tamamlandı
+2	MARATON genel mimarisinin tasarımı	tamamlandı	tamamlandı	uygulandı	tamamlandı
+3	Rust proje iskeleti, modüler yapı ve temel sözleşmeler	tamamlandı	tamamlandı	uygulandı	tamamlandı
+4	Policy Engine, Approval ve Tool Registry	tamamlandı	tamamlandı	uygulandı	tamamlandı
+4.1	Modelin araçları keşfetmesi ve araç kataloğu	tamamlandı	tamamlandı	uygulandı	tamamlandı
+5	Memory Engine: SQLite, FTS5, yedi hafıza kategorisi, sürümleme	tamamlandı	tamamlandı	uygulandı	tamamlandı
+5.5	Python altyapısının Rust'a taşınması	tamamlandı	tamamlandı	uygulandı	tamamlandı
+6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	tamamlandı	mock/birim testleri geçti	bekliyor	kod tamamlandı; canlı Qwen doğrulaması bekliyor
+
+Faz 6 kabul kriteri: istemci yalnızca yerel `Qwen3.5-9B` `Q4_K_M` kullanır; cloud ve fallback reddedilir. Canlı `llama-server` kimlik, streaming ve tool-call doğrulaması yapılmadan faz `live_verified` olmaz.
+
 BÖLÜM 2 – MARATON'un merkezi beyni
 Faz 7 – Autonomous Core & Agent Loop
+Durum: kod ve testler tamamlandı; canlı Qwen Agent Loop doğrulaması bekliyor.
+Kod: tamamlandı. Test: mock/scripted `ModelClient` ile geçti. Canlı doğrulama: bekliyor. `live_verified` değildir.
+
 MARATON'un bütün sistemi yöneten merkezi karar mekanizması.
 - Qwen'in merkezi akıl yürütme motoru olması.
 - Doğal dilde hedef anlama.
@@ -25,9 +34,22 @@ MARATON'un bütün sistemi yöneten merkezi karar mekanizması.
 - Görev iptali, zaman aşımı ve kaynak yönetimi.
 - Uzun görevlerin durumunu koruma.
 Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağımlı olmadan Qwen'in kararlarıyla plan oluşturabilmeli.
+Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir; `execution_enabled()` false kalır. Canlı kabul: aynı döngü gerçek yerel Qwen3.5-9B ile doğrulanmadan faz kapanmaz.
+
 Faz 8 – Independent Verification & Evidence Engine
+Durum: geliştirme aşamasında. Faz tamamlanmış değildir.
+Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Canlı doğrulama: yapılmadı. Canlı browser, GUI ve process collector tamamlanmış sayılmaz.
+
 MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
-- Bağımsız doğrulama motoru.
+- Independent Verification Engine.
+- Evidence modeli.
+- Evidence integrity ve SHA-256 hash kontrolü.
+- File Evidence Collector.
+- Browser, GUI ve Process Evidence arayüzleri.
+- Verification Rules.
+- Persistent Evidence Store.
+- Audit entegrasyonu.
+- Core Agent Loop entegrasyonu.
 - Beklenen sonuç ve gerçek sonuç karşılaştırması.
 - Dosya doğrulama ve SHA-256.
 - Kod test sonuçlarının doğrulanması.
@@ -37,8 +59,24 @@ MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 - Başarısız, belirsiz ve eksik sonuçların ayrılması.
 - Kanıtsız başarı bildiriminin engellenmesi.
 - Doğrulama geçmişinin tutulması.
+
+Bu fazda canlı collector durumu:
+- File Evidence Collector: geliştirme kapsamında dosya varlığı, okuma, boyut, SHA-256 ve path scope kontrolü.
+- Process/Command: arayüz ve önceden saklanmış çıktı değerlendirmesi; shell komutu çalıştırılmaz.
+- Browser: arayüz ve kanıt modeli; Firefox açılmaz; canlı collector tamamlanmış değildir.
+- GUI: arayüz ve kanıt modeli; mouse/klavye/ekran kontrolü yoktur; canlı collector tamamlanmış değildir.
+
 Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağımsız kanıt olmadan başarılı saymamalı.
+Ölçülebilir kabul:
+- `completion_claim` true olsa bile kanıt veya kural yoksa `verified_success` false kalır.
+- Doğru dosya hash'i `Verified`, yanlış hash veya olmayan dosya `Failed` üretir.
+- Kanıtsız görev `InsufficientEvidence`, desteklenmeyen canlı collector `NotImplemented`, collector/IO hatası `Error` üretir.
+- Sahte kaynak, bozuk hash, path traversal, mükerrer ve çelişkili kanıt `Verified` üretmez.
+- Model `verified_success` değerini doğrudan değiştiremez.
+- Gerçek araç yürütmesi, terminal, browser ve GUI kontrolü bu fazda kapalı kalır.
+
 Faz 9 – Real Tool Execution Engine
+Durum: planlandı.
 Mevcut karar veren Gateway'in gerçek araç çalıştırma altyapısına dönüştürülmesi.
 - Tool Executor.
 - Araç yaşam döngüsü.
@@ -52,8 +90,10 @@ Mevcut karar veren Gateway'in gerçek araç çalıştırma altyapısına dönü�
 - Kritik işlemlerde onay.
 - Araçların izole çalıştırılması.
 Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli biçimde çalıştırabilmeli ve sonucu tekrar modele aktarabilmeli.
+
 BÖLÜM 3 – Bilgisayar ve internet kullanımı
 Faz 10 – Terminal & Operating System Intelligence
+Durum: planlandı.
 - Terminal komutları.
 - Dosya ve klasör yönetimi.
 - İşlem ve servis yönetimi.
@@ -63,6 +103,7 @@ Faz 10 – Terminal & Operating System Intelligence
 - Ortam değişkenleri ve bağımlılık yönetimi.
 - Sistem hatalarını araştırma ve çözme.
 Faz 11 – Browser Intelligence
+Durum: planlandı.
 - Firefox kontrolü.
 - Sekme ve sayfa yönetimi.
 - DOM ve erişilebilirlik ağacı okuma.
@@ -74,6 +115,7 @@ Faz 11 – Browser Intelligence
 - Dinamik sayfalarla çalışma.
 - Görsel ve yapısal tarayıcı kontrolü.
 Faz 12 – Computer Use & GUI Intelligence
+Durum: planlandı.
 - Ekran görüntüsü alma.
 - Görsel arayüzü anlama.
 - Fare ve klavye kontrolü.
@@ -87,6 +129,7 @@ Faz 12 – Computer Use & GUI Intelligence
 Bu üç fazın ortak hedefi: MARATON'un yalnızca özel API'lerle değil, gerçek bir bilgisayar kullanıcısı gibi uygulamalarla çalışabilmesi.
 BÖLÜM 4 – Hafıza ve öğrenme zekâsı
 Faz 13 – Advanced Memory Architecture
+Durum: planlandı.
 Letta'nın hafıza mimarisinin güçlü yönlerini MARATON'a kazandıracağız.
 - Kısa süreli hafıza.
 - Uzun süreli hafıza.
@@ -106,6 +149,7 @@ Letta'nın hafıza mimarisinin güçlü yönlerini MARATON'a kazandıracağız.
 - Dreaming benzeri arka plan hafıza iyileştirmesi.
 Kabul kriteri: MARATON önceki deneyimlerinden gerçekten yararlanmalı ve kullanıcı bilgisiyle makineye özel bilgileri birbirine karıştırmamalı.
 Faz 14 – Skill Creator & Skill Intelligence
+Durum: planlandı.
 Hermes'in beceri oluşturma yaklaşımının MARATON'a kazandırılması.
 - Eksik becerileri tespit etme.
 - Yeni skill oluşturma.
@@ -121,6 +165,7 @@ Hermes'in beceri oluşturma yaklaşımının MARATON'a kazandırılması.
 - Kullanım geçmişinden beceri iyileştirme.
 Kabul kriteri: MARATON bilmediği bir prosedürü öğrenip test ederek tekrar kullanılabilir bir beceriye dönüştürebilmeli.
 Faz 15 – Tool Creator & Tool Intelligence
+Durum: planlandı.
 - Yeni araç tasarlama.
 - Rust/Python araç kodu oluşturma.
 - API adaptörleri geliştirme.
@@ -135,6 +180,7 @@ Faz 15 – Tool Creator & Tool Intelligence
 - Araç sürümleme ve geri alma.
 Kabul kriteri: MARATON yeni bir araç geliştirebilmeli, test edebilmeli ve başarılı olduğunda kullanıma alabilmeli.
 Faz 16 – Research & Knowledge Acquisition
+Durum: planlandı.
 - İnternet araştırması.
 - Dokümantasyon okuma.
 - Yeni yazılım ve uygulamaları öğrenme.
@@ -147,6 +193,7 @@ Faz 16 – Research & Knowledge Acquisition
 - Bilgi eksikliklerini tespit etme.
 Kabul kriteri: Daha önce bilmediği bir teknolojiyi araştırıp öğrenerek yeni bir görevde kullanabilmeli.
 Faz 17 – Experience Learning & Continuous Improvement
+Durum: planlandı.
 - Başarılı görevlerden öğrenme.
 - Başarısız görevlerden öğrenme.
 - Hataların nedenlerini analiz etme.
@@ -160,6 +207,7 @@ Faz 17 – Experience Learning & Continuous Improvement
 Kabul kriteri: Aynı görev tekrarlandığında önceki deneyim sayesinde daha başarılı veya verimli olmalı.
 BÖLÜM 5 – Kendi kendini geliştiren sistem
 Faz 18 – Self-Analysis Engine
+Durum: planlandı.
 MARATON'un kendisini analiz etmesi.
 - Kendi mimarisini inceleme.
 - Kaynak kodunu analiz etme.
@@ -170,6 +218,7 @@ MARATON'un kendisini analiz etmesi.
 - Geliştirme önerileri üretme.
 - Önceliklendirme.
 Faz 19 – Self-Development & Code Improvement Engine
+Durum: planlandı.
 - Kendi kodunu iyileştirme.
 - Yeni modüller geliştirme.
 - Eksik özellikleri uygulama.
@@ -184,6 +233,7 @@ Faz 19 – Self-Development & Code Improvement Engine
 Kabul kriteri: MARATON kendi kodunda bir iyileştirme yapabilmeli ve bu değişikliğin gerçekten işe yaradığını kanıtlayabilmeli.
 BÖLÜM 6 – Sürekli çalışan dijital işçi
 Faz 20 – Persistent Worker & Autonomous Task Management
+Durum: planlandı.
 - Sürekli görev takibi.
 - Uzun süreli projeler.
 - Arka plan görevleri.
@@ -199,6 +249,7 @@ Faz 20 – Persistent Worker & Autonomous Task Management
 - Kendi gelişim hedeflerini takip etme.
 MARATON yalnızca kullanıcı mesajı geldiğinde çalışan bir sistem olmayacak. Olaylara, zamanlamalara ve devam eden görevlere göre çalışabilecek.
 Faz 21 – Multi-Agent & Delegation Intelligence
+Durum: planlandı.
 Agent Zero'nun alt ajan yaklaşımını daha kontrollü bir mimariyle geliştireceğiz.
 - Alt görev oluşturma.
 - Uzmanlaşmış yardımcı ajanlar.
@@ -212,6 +263,7 @@ Agent Zero'nun alt ajan yaklaşımını daha kontrollü bir mimariyle geliştire
 - Kaynak ve süre yönetimi.
 Önemli: Çok sayıda bağımsız ajan oluşturmak yerine, merkezi MARATON Core'un yönettiği kontrollü bir delegasyon sistemi olacak.
 Faz 22 – Multimodal Intelligence
+Durum: planlandı.
 - Görsel anlama.
 - Ekran görüntüsü analizi.
 - Sesli komut.
@@ -223,6 +275,7 @@ Faz 22 – Multimodal Intelligence
 Ana karar mekanizması yine MARATON Core olacak.
 BÖLÜM 7 – Birleştirme, performans ve üstünlük
 Faz 23 – Full System Integration
+Durum: planlandı.
 Bütün sistemleri tek bir mimaride birleştirme.
 - Core.
 - ModelClient.
@@ -243,6 +296,7 @@ Bütün sistemleri tek bir mimaride birleştirme.
 - Multi-Agent sistemi.
 Bütün bileşenler aynı görev ve hafıza mimarisini kullanacak.
 Faz 24 – Performance & Reliability Engineering
+Durum: planlandı.
 - CPU ve RAM optimizasyonu.
 - GPU ve VRAM optimizasyonu.
 - Model çıkarım performansı.
@@ -255,6 +309,7 @@ Faz 24 – Performance & Reliability Engineering
 - Ölçeklenebilirlik.
 - Hata toleransı.
 Faz 25 – Comparative Benchmark & Superiority Validation
+Durum: planlandı.
 Agent Zero, Letta ve Hermes ile karşılaştırmalı testler.
 - Aynı görevlerde başarı oranı.
 - Firefox görevleri.
@@ -271,15 +326,20 @@ Agent Zero, Letta ve Hermes ile karşılaştırmalı testler.
 - Kaynak tüketimi.
 - Güvenilirlik ve güvenlik.
 Kabul kriteri: MARATON'un hangi alanlarda üstün, hangi alanlarda geride olduğunu gerçek ölçümlerle gösterebilmeliyiz. Test etmeden üstünlük iddiasında bulunmayacağız.
+
 Nihai faz tablosu
-Bölüm	Fazlar	Ana hedef
-Temel altyapı	0–6	Core, Rust, hafıza, politika, model
-Merkezi beyin	7–9	Planlama, doğrulama, araç yürütme
-Bilgisayar kullanımı	10–12	Terminal, Firefox, GUI
-Hafıza ve öğrenme	13–17	Gelişen hafıza, skill, tool, araştırma, deneyim
-Öz gelişim	18–19	Kendini analiz etme ve geliştirme
-Sürekli çalışma	20–22	Kalıcı görevler, alt ajanlar, multimodal
-Nihai sistem	23–25	Entegrasyon, optimizasyon, karşılaştırmalı test
+Bölüm	Fazlar	Ana hedef	Durum
+Temel altyapı	0–5.5	Core, Rust, hafıza, politika	tamamlandı
+Temel altyapı	6	Yerel Qwen ModelClient	kod tamamlandı; canlı Qwen doğrulaması bekliyor
+Merkezi beyin	7	Planlama ve Agent Loop	kod ve testler tamamlandı; canlı Qwen Agent Loop doğrulaması bekliyor
+Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında
+Merkezi beyin	9	Gerçek araç yürütme	planlandı
+Bilgisayar kullanımı	10–12	Terminal, Firefox, GUI	planlandı
+Hafıza ve öğrenme	13–17	Gelişen hafıza, skill, tool, araştırma, deneyim	planlandı
+Öz gelişim	18–19	Kendini analiz etme ve geliştirme	planlandı
+Sürekli çalışma	20–22	Kalıcı görevler, alt ajanlar, multimodal	planlandı
+Nihai sistem	23–25	Entegrasyon, optimizasyon, karşılaştırmalı test	planlandı
+
 MARATON'un nihai mimari hedefi
 Üç projenin özelliklerini bağımsız modüller olarak yan yana koymayacağız.
 - Agent Zero'dan: Otonom görev yürütme, bilgisayar kullanımı, araçlar ve delegasyon.
