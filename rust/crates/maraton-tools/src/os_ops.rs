@@ -1,8 +1,10 @@
-use crate::os_scope::{looks_binary, redact_secrets, ProjectScope};
+use crate::os_scope::{
+    atomic_write, copy_path, list_dir_entries, looks_binary, mkdir_path, read_file_bytes,
+    redact_secrets, rename_path, unlink_path, NodeEntry, ProjectScope,
+};
 use crate::terminal::{TerminalRuntime, TRUSTED_BIN_DIRS};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 const READ_LIMIT: usize = 64 * 1024;
@@ -11,39 +13,31 @@ const PROCESS_LIMIT: usize = 200;
 const APP_LIMIT: usize = 100;
 
 pub fn list_directory(scope: &ProjectScope, path: &str) -> Result<Value, String> {
-    let resolved = scope.resolve_existing(path)?;
-    if !resolved.is_dir() {
-        return Err("not_a_directory".into());
-    }
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    for entry in fs::read_dir(&resolved).map_err(|err| err.to_string())? {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let meta = fs::symlink_metadata(entry.path()).map_err(|err| err.to_string())?;
-        entries.push(json!({
-            "name": entry.file_name().to_string_lossy(),
-            "is_dir": meta.is_dir(),
-            "is_symlink": meta.file_type().is_symlink(),
-            "size": meta.len(),
-        }));
-        if entries.len() >= SEARCH_LIMIT {
-            truncated = true;
-            break;
-        }
-    }
-    Ok(json!({"ok": true, "path": resolved, "entries": entries, "truncated": truncated}))
+    let dir = scope.open_dir(path)?;
+    let display = if path.trim().is_empty() || path == "." {
+        scope.root().to_path_buf()
+    } else {
+        scope.display_path(&scope.relative_components(path)?)
+    };
+    let (entries, truncated) = list_dir_entries(&dir, SEARCH_LIMIT)?;
+    let listed: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "is_dir": entry.stat.is_dir,
+                "is_symlink": entry.stat.is_symlink,
+                "size": entry.stat.size,
+            })
+        })
+        .collect();
+    Ok(json!({"ok": true, "path": display, "entries": listed, "truncated": truncated}))
 }
 
 pub fn read_file(scope: &ProjectScope, path: &str, max_bytes: usize) -> Result<Value, String> {
-    let resolved = scope.resolve_existing(path)?;
-    if !resolved.is_file() {
-        return Err("not_a_file".into());
-    }
+    let (mut file, resolved, stat) = scope.open_file(path)?;
     let limit = max_bytes.clamp(1, READ_LIMIT);
-    let mut file = fs::File::open(&resolved).map_err(|err| err.to_string())?;
-    let mut bytes = vec![0u8; limit + 1];
-    let read = file.read(&mut bytes).map_err(|err| err.to_string())?;
-    bytes.truncate(read);
+    let mut bytes = read_file_bytes(&mut file, limit)?;
     if looks_binary(&bytes) {
         return Ok(json!({
             "ok": false,
@@ -58,30 +52,27 @@ pub fn read_file(scope: &ProjectScope, path: &str, max_bytes: usize) -> Result<V
     if truncated {
         bytes.truncate(limit);
     }
-    let size = fs::metadata(&resolved)
-        .map(|meta| meta.len())
-        .unwrap_or(read as u64);
     let content = redact_secrets(&String::from_utf8_lossy(&bytes));
     Ok(json!({
         "ok": true,
         "path": resolved,
         "binary": false,
         "content": content,
-        "truncated": truncated || size as usize > bytes.len(),
-        "size": size,
+        "truncated": truncated || stat.size as usize > bytes.len(),
+        "size": stat.size,
     }))
 }
 
 pub fn file_metadata(scope: &ProjectScope, path: &str) -> Result<Value, String> {
-    let resolved = scope.resolve_existing(path)?;
-    let meta = fs::symlink_metadata(&resolved).map_err(|err| err.to_string())?;
+    let (resolved, stat) = scope.stat_path(path)?;
     Ok(json!({
         "ok": true,
         "path": resolved,
-        "is_dir": meta.is_dir(),
-        "is_file": meta.is_file(),
-        "size": meta.len(),
-        "readonly": meta.permissions().readonly(),
+        "is_dir": stat.is_dir,
+        "is_file": stat.is_file,
+        "is_symlink": stat.is_symlink,
+        "size": stat.size,
+        "readonly": stat.readonly,
     }))
 }
 
@@ -90,21 +81,15 @@ pub fn search_files(scope: &ProjectScope, query: &str, limit: usize) -> Result<V
         return Err("query_required".into());
     }
     let mut hits = Vec::new();
-    walk(
-        scope.root(),
-        scope,
-        query,
-        limit.clamp(1, SEARCH_LIMIT),
-        &mut hits,
-    )?;
+    walk(scope, &[], query, limit.clamp(1, SEARCH_LIMIT), &mut hits)?;
     Ok(
         json!({"ok": true, "query": query, "hits": hits, "truncated": hits.len() >= limit.clamp(1, SEARCH_LIMIT)}),
     )
 }
 
 fn walk(
-    dir: &Path,
     scope: &ProjectScope,
+    parts: &[String],
     query: &str,
     limit: usize,
     hits: &mut Vec<Value>,
@@ -112,27 +97,23 @@ fn walk(
     if hits.len() >= limit {
         return Ok(());
     }
-    for entry in fs::read_dir(dir).map_err(|err| err.to_string())? {
+    let dir = scope.walk_dirs(parts, false)?;
+    let (entries, _) = list_dir_entries(&dir, SEARCH_LIMIT)?;
+    for NodeEntry { name, stat } in entries {
         if hits.len() >= limit {
             break;
         }
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path).map_err(|err| err.to_string())?;
-        if meta.file_type().is_symlink() {
-            let Some(text) = path.to_str() else {
-                continue;
-            };
-            if scope.resolve_existing(text).is_err() {
-                continue;
-            }
+        if stat.is_symlink {
+            continue;
         }
-        let name = entry.file_name().to_string_lossy().to_string();
+        let mut child = parts.to_vec();
+        child.push(name.clone());
+        let path = scope.display_path(&child);
         if name.contains(query) {
             hits.push(json!({"path": path, "name": name}));
         }
-        if meta.is_dir() && !meta.file_type().is_symlink() {
-            walk(&path, scope, query, limit, hits)?;
+        if stat.is_dir {
+            walk(scope, &child, query, limit, hits)?;
         }
     }
     Ok(())
@@ -143,17 +124,16 @@ pub fn preview_write(scope: &ProjectScope, path: &str, content: &str) -> Result<
         return Err("content_too_large".into());
     }
     let resolved = scope.resolve_for_write(path)?;
-    let previous = if resolved.exists() {
-        let mut file = fs::File::open(&resolved).map_err(|err| err.to_string())?;
-        let mut bytes = vec![0u8; READ_LIMIT + 1];
-        let read = file.read(&mut bytes).map_err(|err| err.to_string())?;
-        bytes.truncate(read.min(READ_LIMIT));
-        if looks_binary(&bytes) {
-            return Err("binary_file".into());
+    let previous = match scope.open_file(path) {
+        Ok((mut file, _, _)) => {
+            let bytes = read_file_bytes(&mut file, READ_LIMIT)?;
+            if looks_binary(&bytes) {
+                return Err("binary_file".into());
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
         }
-        String::from_utf8_lossy(&bytes).into_owned()
-    } else {
-        String::new()
+        Err(reason) if reason == "path_not_found" => String::new(),
+        Err(reason) => return Err(reason),
     };
     Ok(json!({
         "ok": true,
@@ -168,56 +148,28 @@ pub fn write_file(scope: &ProjectScope, path: &str, content: &str) -> Result<Val
     if content.len() > READ_LIMIT {
         return Err("content_too_large".into());
     }
-    let resolved = scope.resolve_for_write(path)?;
-    if let Some(parent) = resolved.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        let parent_text = parent.to_str().ok_or_else(|| "invalid_path".to_string())?;
-        if parent == scope.root() {
-            // proje kökü
-        } else {
-            scope.resolve_existing(parent_text)?;
-        }
-    }
-    fs::write(&resolved, content).map_err(|err| err.to_string())?;
-    let canonical = fs::canonicalize(&resolved).map_err(|err| err.to_string())?;
-    if canonical != scope.root() && !canonical.starts_with(scope.root()) {
-        let _ = fs::remove_file(&canonical);
-        return Err("path_outside_project".into());
-    }
-    Ok(json!({"ok": true, "preview": false, "path": canonical, "bytes": content.len()}))
+    let (parent, name, resolved) = scope.ensure_parent_dir(path)?;
+    atomic_write(&parent, &name, content.as_bytes())?;
+    Ok(json!({"ok": true, "preview": false, "path": resolved, "bytes": content.len()}))
 }
 
 pub fn create_directory(scope: &ProjectScope, path: &str) -> Result<Value, String> {
-    let resolved = scope.resolve_for_write(path)?;
-    fs::create_dir_all(&resolved).map_err(|err| err.to_string())?;
-    let canonical = fs::canonicalize(&resolved).map_err(|err| err.to_string())?;
-    if canonical != scope.root() && !canonical.starts_with(scope.root()) {
-        return Err("path_outside_project".into());
-    }
-    Ok(json!({"ok": true, "path": canonical}))
+    let resolved = mkdir_path(scope, path)?;
+    Ok(json!({"ok": true, "path": resolved}))
 }
 
 pub fn copy_file(scope: &ProjectScope, from: &str, to: &str) -> Result<Value, String> {
-    let src = scope.resolve_existing(from)?;
-    let dst = scope.resolve_for_write(to)?;
-    fs::copy(&src, &dst).map_err(|err| err.to_string())?;
+    let (src, dst) = copy_path(scope, from, to)?;
     Ok(json!({"ok": true, "from": src, "to": dst}))
 }
 
 pub fn move_file(scope: &ProjectScope, from: &str, to: &str) -> Result<Value, String> {
-    let src = scope.resolve_existing(from)?;
-    let dst = scope.resolve_for_write(to)?;
-    fs::rename(&src, &dst).map_err(|err| err.to_string())?;
+    let (src, dst) = rename_path(scope, from, to)?;
     Ok(json!({"ok": true, "from": src, "to": dst}))
 }
 
 pub fn delete_file(scope: &ProjectScope, path: &str) -> Result<Value, String> {
-    let resolved = scope.resolve_existing(path)?;
-    if resolved.is_dir() {
-        fs::remove_dir(&resolved).map_err(|err| err.to_string())?;
-    } else {
-        fs::remove_file(&resolved).map_err(|err| err.to_string())?;
-    }
+    let resolved = unlink_path(scope, path)?;
     Ok(json!({"ok": true, "path": resolved}))
 }
 
@@ -455,4 +407,47 @@ fn simple_diff(before: &str, after: &str) -> String {
         return "no changes".into();
     }
     format!("--- before\n+++ after\n-{before}\n+{after}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "maraton-ops-{name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn delete_symlink_does_not_remove_outside_target() {
+        let root = temp_root("delete-link");
+        let outside = temp_root("delete-out");
+        fs::write(outside.join("secret.txt"), "dokunma").unwrap();
+        symlink(outside.join("secret.txt"), root.join("escape")).unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        delete_file(&scope, "escape").unwrap();
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "dokunma"
+        );
+        assert!(!root.join("escape").exists());
+    }
+
+    #[test]
+    fn lost_handle_write_fails_closed() {
+        let root = temp_root("lost-write");
+        let scope = ProjectScope::new(&root).unwrap();
+        scope.invalidate_root_handle_for_tests();
+        let err = write_file(&scope, "out.txt", "x").unwrap_err();
+        assert_eq!(err, "directory_handle_invalid");
+        assert!(!root.join("out.txt").exists());
+    }
 }

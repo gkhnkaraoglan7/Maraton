@@ -63,7 +63,9 @@ Güvenli varsayılanlar:
 - Onay gerektiren ve sınıfı açık işlemde onay yoksa: `requires_approval`
 - Onay doğrulanamıyorsa: `deny`
 
-`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, canonical path ve symlink kaçışı reddedilir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı doğrulama yok.
+`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dirfd açılır; `openat2` `RESOLVE_BENEATH` ve `RESOLVE_NO_SYMLINKS` ile ilerlenir; yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı doğrulama yok.
+
+Kalan sınır: terminal komutları doğrulanmış yol metnini child sürece verir. Proje içindeki hard link ile dış inode'a bağlanma ayrıca ele alınmamıştır.
 
 ## Onay
 

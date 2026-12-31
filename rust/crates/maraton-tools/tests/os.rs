@@ -814,3 +814,281 @@ async fn execution_result_does_not_produce_verified_success() {
     assert!(encoded.get("verified_success").is_none());
     assert!(!result.tool_message().contains("verified_success"));
 }
+
+#[tokio::test]
+async fn project_write_inside_root_succeeds() {
+    let root = temp_root("write-ok");
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-1",
+                json!({"path": "nested/out.txt", "content": "icerik"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        fs::read_to_string(root.join("nested/out.txt")).unwrap(),
+        "icerik"
+    );
+}
+
+#[tokio::test]
+async fn nested_symlink_escape_is_rejected_by_read() {
+    let root = temp_root("nested-link");
+    let outside = temp_root("nested-out");
+    fs::write(outside.join("secret.txt"), "gizli").unwrap();
+    fs::create_dir(root.join("inner")).unwrap();
+    symlink(&outside, root.join("inner/link")).unwrap();
+    symlink(root.join("inner/link"), root.join("chain")).unwrap();
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-1",
+                json!({"path": "chain/secret.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Failed);
+    assert!(!result.execution_performed);
+}
+
+#[tokio::test]
+async fn symlink_swap_race_cannot_write_outside() {
+    let root = temp_root("race-link");
+    let outside = temp_root("race-out");
+    fs::write(outside.join("secret.txt"), "dokunma").unwrap();
+    fs::write(root.join("notes.txt"), "icerde").unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&stop);
+    let root_clone = root.clone();
+    let outside_clone = outside.clone();
+    let attacker = std::thread::spawn(move || {
+        while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = fs::remove_file(root_clone.join("notes.txt"));
+            let _ = symlink(
+                outside_clone.join("secret.txt"),
+                root_clone.join("notes.txt"),
+            );
+            let _ = fs::remove_file(root_clone.join("notes.txt"));
+            let _ = fs::write(root_clone.join("notes.txt"), "icerde");
+        }
+    });
+    for index in 0..40 {
+        let _ = gateway
+            .invoke_call(
+                request(
+                    "task-1",
+                    "fs.write_file",
+                    &format!("call-{index}"),
+                    json!({"path": "notes.txt", "content": "pwned"}),
+                    project(),
+                ),
+                &ExecutionCancel::new(),
+            )
+            .await;
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "dokunma"
+        );
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    attacker.join().unwrap();
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "dokunma"
+    );
+}
+
+#[tokio::test]
+async fn directory_swap_race_cannot_write_outside() {
+    let root = temp_root("race-dir");
+    let outside = temp_root("race-dir-out");
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(outside.join("out.txt"), "dokunma").unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&stop);
+    let root_clone = root.clone();
+    let outside_clone = outside.clone();
+    let attacker = std::thread::spawn(move || {
+        while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = fs::rename(root_clone.join("work"), root_clone.join("work.bak"));
+            let _ = symlink(&outside_clone, root_clone.join("work"));
+            let _ = fs::remove_file(root_clone.join("work"));
+            let _ = fs::rename(root_clone.join("work.bak"), root_clone.join("work"));
+        }
+    });
+    for index in 0..40 {
+        let _ = gateway
+            .invoke_call(
+                request(
+                    "task-1",
+                    "fs.write_file",
+                    &format!("call-{index}"),
+                    json!({"path": "work/out.txt", "content": "pwned"}),
+                    project(),
+                ),
+                &ExecutionCancel::new(),
+            )
+            .await;
+        assert_eq!(
+            fs::read_to_string(outside.join("out.txt")).unwrap(),
+            "dokunma"
+        );
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    attacker.join().unwrap();
+    assert_eq!(
+        fs::read_to_string(outside.join("out.txt")).unwrap(),
+        "dokunma"
+    );
+}
+
+#[tokio::test]
+async fn copy_and_move_cannot_follow_outside_symlink() {
+    let root = temp_root("copy-move");
+    let outside = temp_root("copy-move-out");
+    fs::write(root.join("src.txt"), "kaynak").unwrap();
+    fs::write(outside.join("dest.txt"), "dokunma").unwrap();
+    symlink(outside.join("dest.txt"), root.join("dest-link")).unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.copy_file").unwrap();
+    enable_tool(&mut gateway, "fs.move_file").unwrap();
+    let copy = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.copy_file",
+                "call-copy",
+                json!({"path": "src.txt", "to": "dest-link"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(copy.status, ExecutionStatus::Failed);
+    assert_eq!(
+        fs::read_to_string(outside.join("dest.txt")).unwrap(),
+        "dokunma"
+    );
+    let moved = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.move_file",
+                "call-move",
+                json!({"path": "src.txt", "to": "dest-link"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(moved.status, ExecutionStatus::Failed);
+    assert_eq!(
+        fs::read_to_string(outside.join("dest.txt")).unwrap(),
+        "dokunma"
+    );
+    assert!(root.join("src.txt").exists());
+}
+
+#[tokio::test]
+async fn normal_list_metadata_and_search_still_work() {
+    let root = temp_root("normal-fs");
+    fs::write(root.join("notes.txt"), "ara-beni").unwrap();
+    let mut gateway = os_gateway(&root);
+    let list = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.list_directory",
+                "call-list",
+                json!({"path": "."}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(list.status, ExecutionStatus::Succeeded);
+    let meta = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.file_metadata",
+                "call-meta",
+                json!({"path": "notes.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(meta.status, ExecutionStatus::Succeeded);
+    let search = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.search_files",
+                "call-search",
+                json!({"query": "notes"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(search.status, ExecutionStatus::Succeeded);
+    assert!(!search.output.unwrap()["hits"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn delete_policy_and_disabled_write_defaults_are_unchanged() {
+    let root = temp_root("policy-same");
+    fs::write(root.join("gone.txt"), "x").unwrap();
+    let mut gateway = os_gateway(&root);
+    assert!(!gateway.registry().get("fs.delete_file").unwrap().enabled);
+    assert!(!gateway.registry().get("fs.write_file").unwrap().enabled);
+    let delete = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.delete_file",
+                "call-del",
+                json!({"path": "gone.txt"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(delete.status, ExecutionStatus::Denied);
+    assert!(!delete.handler_invoked);
+    let write = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-write",
+                json!({"path": "gone.txt", "content": "y"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(write.status, ExecutionStatus::Denied);
+    assert_eq!(fs::read_to_string(root.join("gone.txt")).unwrap(), "x");
+}

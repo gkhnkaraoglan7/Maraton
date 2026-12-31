@@ -48,7 +48,9 @@ Executable yalnızca güvenilir sistem dizinlerinden çözülür. Canonical hede
 - `fs.copy_file`
 - `fs.delete_file`
 
-Kapsam Core bellek/proje köküdür. Traversal, canonical kaçış ve symlink ile kök dışına çıkış reddedilir. Binary dosya metin gibi okunmaz. Büyük dosya sınırlı okunur. `fs.write_file` `preview=true` ile diff üretir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur.
+Kapsam Core bellek/proje köküdür. Dosya araçları proje kökünü directory file descriptor olarak açar ve alt yolları `openat2` ile `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` üzerinden çözer. Kontrol ve gerçek işlem aynı dirfd zincirine bağlıdır. Traversal, symlink ve kök dışına çıkış reddedilir. Yazma geçici dosya + `renameat2` ile yapılır. Binary dosya metin gibi okunmaz. Büyük dosya sınırlı okunur. `fs.write_file` `preview=true` ile diff üretir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. `openat2` yoksa işlem güvenli olmayan yola düşmez; açık hata döner.
+
+Terminal komutları hâlâ doğrulanmış yol metnini child sürece verir. Bu, dosya araçlarındaki dirfd korumasının yerine geçmez.
 
 ## Süreç, uygulama, paket
 
@@ -73,7 +75,7 @@ Execution audit ve idempotency Faz 9 deposunu kullanır. Tool sonucu `verified_s
 | Alan | Kod | Test | Canlı doğrulama |
 | --- | --- | --- | --- |
 | Terminal Execution Engine | implemented | tested | yapılmadı |
-| Dosya scope güvenliği | implemented | tested | yapılmadı |
+| Dosya scope güvenliği | implemented (dirfd/`openat2`) | tested | yapılmadı |
 | Süreç gözlemi | implemented | tested | yapılmadı |
 | Uygulama keşfi | implemented | tested | yapılmadı |
 | Paket/yapılandırma preview | implemented | tested | yapılmadı |

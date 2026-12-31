@@ -119,7 +119,7 @@ Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçlar�
 Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, sudo/root, servis değiştirme, süreç sonlandırma, GUI uygulama açma, browser kontrolü.
 
 - Terminal komutları. Kod/test: yapılandırılmış executable + argv. Canlı: yapılmadı.
-- Dosya ve klasör yönetimi. Kod/test: proje kökü, traversal ve symlink koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
+- Dosya ve klasör yönetimi. Kod/test: proje kökü dirfd, `openat2` ve symlink koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
 - İşlem ve servis yönetimi. Kod/test: süreç gözlemi. Sonlandırma ve servis değişikliği kapalı.
 - Sistem bilgisi edinme. Kod/test: allowlist gözlem komutları.
 - Uygulama keşfi. Kod/test: PATH ve desktop entry. GUI açma Faz 12'dedir.
