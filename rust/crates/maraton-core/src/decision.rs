@@ -11,6 +11,7 @@ pub enum ModelDecision {
     NeedsUserInput { question: String },
     ModelError { message: String },
     IncompleteReasoning,
+    TruncatedOutput,
     InvalidDecision { reason: String },
 }
 
@@ -23,6 +24,7 @@ impl ModelDecision {
             Self::NeedsUserInput { .. } => "NeedsUserInput",
             Self::ModelError { .. } => "ModelError",
             Self::IncompleteReasoning => "IncompleteReasoning",
+            Self::TruncatedOutput => "TruncatedOutput",
             Self::InvalidDecision { .. } => "InvalidDecision",
         }
     }
@@ -43,6 +45,7 @@ impl ModelDecision {
             Self::NeedsUserInput { question } => format!("NeedsUserInput:{question}"),
             Self::ModelError { message } => format!("ModelError:{message}"),
             Self::IncompleteReasoning => "IncompleteReasoning".into(),
+            Self::TruncatedOutput => "TruncatedOutput".into(),
             Self::InvalidDecision { reason } => format!("InvalidDecision:{reason}"),
         }
     }
@@ -59,6 +62,9 @@ struct DecisionEnvelope {
 pub fn classify_model_response(response: &ChatResponse) -> ModelDecision {
     if !response.tool_calls.is_empty() {
         return ModelDecision::ToolCallRequested;
+    }
+    if response.finish_reason.as_deref() == Some("length") {
+        return ModelDecision::TruncatedOutput;
     }
     let Some(content) = response.visible_content() else {
         if response.is_reasoning_only() {

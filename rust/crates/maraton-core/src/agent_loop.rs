@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 const REASONING_CONTINUE_PROMPT: &str = "İç düşünce nihai cevap değildir. Kullanıcıya yönelik content veya yapılandırılmış tool_calls üret. Reasoning metnini tekrar etme.";
+const TRUNCATED_CONTINUE_PROMPT: &str = "Önceki model çıktısı token sınırında kesildi. Kesilmiş metin nihai cevap değildir. Görevi araç çağrısı veya kısa nihai cevapla sürdür.";
 
 impl MaratonCore {
     pub fn create_task(&mut self, goal: impl Into<String>) -> Result<String, CoreError> {
@@ -202,7 +203,9 @@ impl MaratonCore {
                     task.reasoning_continuations = 0;
                 } else if let Some(content) = response.visible_content() {
                     task.context.push_assistant(content);
-                    task.reasoning_continuations = 0;
+                    if response.finish_reason.as_deref() != Some("length") {
+                        task.reasoning_continuations = 0;
+                    }
                 }
             }
 
@@ -260,19 +263,39 @@ impl MaratonCore {
                         return Ok(());
                     }
                 }
-                ModelDecision::IncompleteReasoning => {
+                ModelDecision::IncompleteReasoning | ModelDecision::TruncatedOutput => {
+                    let truncated = matches!(decision, ModelDecision::TruncatedOutput);
                     let task = self.task_mut(task_id)?;
                     if task.reasoning_continuations >= 1 {
                         task.fail(
-                            "IncompleteReasoning",
-                            "reasoning-only yanıt sonrası sınırlı devam tükendi",
+                            if truncated {
+                                "TruncatedOutput"
+                            } else {
+                                "IncompleteReasoning"
+                            },
+                            if truncated {
+                                "kesilmiş model çıktısı sonrası sınırlı devam tükendi"
+                            } else {
+                                "reasoning-only yanıt sonrası sınırlı devam tükendi"
+                            },
                         );
                         return Ok(());
                     }
                     task.reasoning_continuations += 1;
-                    task.context.push_user(REASONING_CONTINUE_PROMPT);
+                    task.context.push_user(if truncated {
+                        TRUNCATED_CONTINUE_PROMPT
+                    } else {
+                        REASONING_CONTINUE_PROMPT
+                    });
                     if task.model_turns >= task.max_turns {
-                        task.fail("IncompleteReasoning", "maksimum model turu aşıldı");
+                        task.fail(
+                            if truncated {
+                                "TruncatedOutput"
+                            } else {
+                                "IncompleteReasoning"
+                            },
+                            "maksimum model turu aşıldı",
+                        );
                         return Ok(());
                     }
                 }

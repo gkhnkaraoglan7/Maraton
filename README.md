@@ -133,3 +133,4 @@ cd rust && cargo test --workspace
 - [docs/TERMINAL_OS.md](docs/TERMINAL_OS.md)
 - [docs/BROWSER_INTELLIGENCE.md](docs/BROWSER_INTELLIGENCE.md)
 - [docs/INVENTORY.md](docs/INVENTORY.md)
+- [docs/MODEL_CLIENT.md](docs/MODEL_CLIENT.md)

@@ -211,5 +211,27 @@ pub fn normalize_browser_url(raw: &str) -> String {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
     };
+    let path = if path.is_empty() && matches!(scheme.as_str(), "http" | "https") {
+        "/"
+    } else {
+        path
+    };
     format!("{scheme}://{}{path}", authority.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_browser_url;
+
+    #[test]
+    fn empty_http_path_matches_root_slash() {
+        assert_eq!(
+            normalize_browser_url("https://example.com"),
+            normalize_browser_url("https://example.com/")
+        );
+        assert_ne!(
+            normalize_browser_url("https://example.com/docs"),
+            normalize_browser_url("https://example.com/")
+        );
+    }
 }

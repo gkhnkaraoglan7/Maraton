@@ -1110,3 +1110,58 @@ async fn task_timeout_during_tool_stops_without_new_model_call() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(started_at.elapsed() < Duration::from_millis(400));
 }
+
+fn truncated_response(content: &str) -> ChatResponse {
+    let mut response = text_response(content);
+    response.finish_reason = Some("length".into());
+    response
+}
+
+#[tokio::test]
+async fn truncated_output_is_not_completion_claim() {
+    let mut core = open_scripted(
+        "truncated",
+        ScriptedModel::new(vec![
+            Ok(truncated_response(
+                "Dosyayı oluşturacağım, önce dizini kontrol edeyim",
+            )),
+            Ok(text_response("Yazma aracı kapalı; dosya oluşturulamadı.")),
+        ]),
+    );
+    let task_id = core.create_task("hello_live.txt oluştur").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(task.completion_claim);
+    assert!(!task.verified_success);
+    assert_eq!(
+        task.final_answer.as_deref(),
+        Some("Yazma aracı kapalı; dosya oluşturulamadı.")
+    );
+}
+
+#[tokio::test]
+async fn repeated_truncated_output_fails_closed() {
+    let mut core = open_scripted(
+        "truncated-twice",
+        ScriptedModel::new(vec![
+            Ok(truncated_response("kesik bir")),
+            Ok(truncated_response("kesik iki")),
+        ]),
+    );
+    let task_id = core.create_task("uzun plan").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(!task.completion_claim);
+    assert!(!task.verified_success);
+    assert!(task
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("kesilmiş model çıktısı"));
+}
