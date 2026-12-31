@@ -56,7 +56,7 @@ Gateway, keşif listesine bakarak izin vermez. Her çağrıda Policy Engine kara
 
 Sonuç alanları: `status`, `tool_id`, `decision`, `reason`, `validated_arguments`, `approval_id`, `execution_performed`.
 
-Hat durumu: karar ve hazırlık `verified`. Rust yürütme: `implemented`, `tested`. Canlı Qwen: `live_verified` değil.
+Hat durumu: karar ve hazırlık `verified`. Rust yürütme: `implemented`, `tested`. Canlı Qwen araç yürütmesi ve tool-result dönüşü denendi; `live_verified` kapanışı yapılmadı.
 
 Modelin ürettiği serbest metin komut olarak çalıştırılmaz. Durum: `verified`.
 
@@ -87,12 +87,12 @@ Core'un görev tavanına göre ek süzmesi: `not_implemented`.
 
 ## Bağdaştırıcılar
 
-Faz 10 terminal ve OS araçları ile Faz 11 browser araçları Registry + Gateway + Policy + Executor zincirindedir. Durum: kod/test `implemented`; canlı doğrulama yok.
+Faz 10 terminal ve OS araçları ile Faz 11 browser araçları Registry + Gateway + Policy + Executor zincirindedir. Durum: kod/test `implemented`. Canlı testte proje dosya araçları kullanıldı; bütün terminal/host komutları canlı doğrulanmadı. Gerçek Firefox + Qwen canlı denendi; üretim `localhost_blocked` duruyor. Faz 10 ve Faz 11 `live_verified` kapanışı yapılmadı.
 
 Gözlem araçları açıkça etkinleştirilir: `terminal.run`, `terminal.discover`, `fs.list_directory`, `fs.read_file`, `fs.file_metadata`, `fs.search_files`, `process.*` gözlemleri, `app.*`, `package.inspect`, `dependency.inspect`, `package.preview`, `config.preview`.
 
 Kapalı kalanlar: `fs.write_file`, `fs.create_directory`, `fs.move_file`, `fs.copy_file`, `fs.delete_file`, `process.kill`, `service.change`, `package.install`, `package.remove`, `config.apply`.
 
-Browser araçları: `browser.status`, `browser.launch`, `browser.close`, `browser.restart`, `browser.tabs`, `browser.new_tab`, `browser.switch_tab`, `browser.close_tab`, `browser.navigate`, `browser.back`, `browser.forward`, `browser.reload`, `browser.wait`, `browser.get_page`, `browser.get_dom`, `browser.get_accessibility_tree`, `browser.get_visible_text`, `browser.get_page_metadata`, `browser.get_screenshot`, `browser.click`, `browser.type`, `browser.select`, `browser.scroll`, `browser.press_key`, `browser.hover`, `browser.fill_form`. Upload/download kayıtlıdır ve varsayılan kapalıdır. GUI bağdaştırıcısı yoktur. Durum: browser kod/test `implemented`; GUI `not_implemented`. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
+Browser araçları: `browser.status`, `browser.launch`, `browser.close`, `browser.restart`, `browser.tabs`, `browser.new_tab`, `browser.switch_tab`, `browser.close_tab`, `browser.navigate`, `browser.back`, `browser.forward`, `browser.reload`, `browser.wait`, `browser.get_page`, `browser.get_dom`, `browser.get_accessibility_tree`, `browser.get_visible_text`, `browser.get_page_metadata`, `browser.get_screenshot`, `browser.click`, `browser.type`, `browser.select`, `browser.scroll`, `browser.press_key`, `browser.hover`, `browser.fill_form`. Upload/download kayıtlıdır ve varsayılan kapalıdır. GUI bağdaştırıcısı yoktur. Durum: browser kod/test `implemented`; gerçek Firefox + Qwen canlı denendi; `live_verified` değil; GUI `not_implemented`; Faz 12 henüz başlatılmadı. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 
 `project_change` dosya araçları proje kökü dışına çıkamaz. Yazma önizlemesi `preview=true` ile diff üretir. Silme `destructive` ve varsayılan kapalıdır. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).

@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 11 Browser Intelligence durumunu yansıtır. Kod, test ve canlı doğrulama ayrıdır. Faz 11 `live_verified` değildir. Faz 8 geliştirme aşamasındadır. Faz 12 GUI/Computer Use başlatılmadı.
+Bu belge Faz 11 Browser Intelligence durumunu yansıtır. Kod, test ve canlı doğrulama ayrıdır. Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Faz 11 `live_verified` kapanışı yapılmadı. Faz 8 geliştirme aşamasındadır. Faz 12 GUI/Computer Use henüz başlatılmadı.
 
 ## Mimari kural
 
@@ -117,7 +117,9 @@ Browser runtime Policy Engine ve Executor arkasındadır.
 Uygulanan kontroller:
 
 - Yalnızca `http`/`https`. `file:`, `javascript:`, `data:`, `about:`, `blob:`, `view-source:` reddedilir.
-- localhost, loopback, RFC1918, CGNAT, link-local, metadata ve IPv6 ULA/link-local varsayılan kapalıdır. Testler yerel sunucu için loopback açabilir.
+- localhost, loopback, RFC1918, CGNAT, link-local, metadata ve IPv6 ULA/link-local varsayılan kapalıdır. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor.
+- Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Bu özel test iznidir. Üretim localhost politikası gevşetilmedi; genel localhost erişimi açılmadı.
+- Test sunucusunun test sonunda SIGTERM ile kapatılması normal temizliktir.
 - URL userinfo reddedilir. DNS çözümü özel ağa düşerse gezinme durur.
 - Yönlendirme sonrası mevcut URL yeniden denetlenir. Yasaklı hedefte sayfa `about:blank` yapılır.
 - İzole profil; kullanıcı profili kullanılmaz.
@@ -149,13 +151,13 @@ Faz 8 provenance sınırı değiştirilmedi. Ayrıntı: [VERIFICATION.md](VERIFI
 
 | Alan | Kod | Test | Canlı doğrulama |
 | --- | --- | --- | --- |
-| Firefox/geckodriver runtime | implemented | tested (bu makinede gerçek Snap Firefox) | Qwen ile `live_verified` değil |
-| Browser araçları | implemented | tested | yapılmadı |
-| URL/SSRF/file/localhost politikası | implemented | tested | yapılmadı |
+| Firefox/geckodriver runtime | implemented | tested (bu makinede gerçek Snap Firefox) | gerçek Firefox + Qwen canlı denendi; `live_verified` değil |
+| Browser araçları | implemented | tested | canlı G senaryosunda launch/navigate/okuma çalıştı; `live_verified` değil |
+| URL/SSRF/file/localhost politikası | implemented | tested | üretim `localhost_blocked` duruyor; test harness loopback izni verdi |
 | Upload/download | implemented, varsayılan deny | tested | yapılmadı |
 | Prompt injection işareti | implemented (`untrusted`) | tested | yapılmadı |
 | Canlı browser evidence collector | not_implemented | NotImplemented testleri | yapılmadı |
-| Faz 11 genel | kod/test uygulandı | yerel sunucu + gerçek Firefox | `live_verified` değil |
-| Faz 12 GUI | not_implemented | — | yapılmadı |
+| Faz 11 genel | kod/test uygulandı | yerel sunucu + gerçek Firefox | gerçek Firefox + Qwen canlı döngü denendi; ilk deneme başarısız, ikinci başarılı; `live_verified` değil |
+| Faz 12 GUI | not_implemented | — | henüz başlatılmadı |
 
-Mock sonuç canlı Firefox testi diye raporlanmaz. Bu belgedeki Firefox testleri geckodriver ve gerçek Firefox süreci kullanır; üçüncü taraf siteye bağlanmaz.
+Mock sonuç canlı Firefox testi diye raporlanmaz. Bu belgedeki Firefox testleri geckodriver ve gerçek Firefox süreci kullanır; üçüncü taraf siteye bağlanmaz. Canlı G testi yerel test sunucusuna gittiği için `allow_browser_loopback_for_tests()` kullandı. Browser `Succeeded` sonucu bağımsız verification değildir; `completion_claim` `verified_success` değildir.

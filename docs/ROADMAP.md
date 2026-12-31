@@ -12,14 +12,14 @@ Faz	İçerik	Kod	Test	Canlı doğrulama	Durum
 4.1	Modelin araçları keşfetmesi ve araç kataloğu	tamamlandı	tamamlandı	uygulandı	tamamlandı
 5	Memory Engine: SQLite, FTS5, yedi hafıza kategorisi, sürümleme	tamamlandı	tamamlandı	uygulandı	tamamlandı
 5.5	Python altyapısının Rust'a taşınması	tamamlandı	tamamlandı	uygulandı	tamamlandı
-6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	tamamlandı	mock/birim testleri geçti	canlı bağlantı denendi	kod tamamlandı; faz `live_verified` kapanışı yapılmadı
+6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	tamamlandı	mock/birim testleri geçti	canlı bağlantı, streaming ve tool-call denendi	kod tamamlandı; faz `live_verified` kapanışı yapılmadı
 
-Faz 6 kabul kriteri: istemci yalnızca yerel `Qwen3.5-9B` `Q4_K_M` kullanır; cloud ve fallback reddedilir. Canlı `llama-server` kimlik, streaming ve tool-call doğrulaması yapılmadan faz `live_verified` olmaz.
+Faz 6 kabul kriteri: istemci yalnızca yerel `Qwen3.5-9B` `Q4_K_M` kullanır; cloud ve fallback reddedilir. Yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi. Canlı test çalıştırılması fazın `live_verified` kapanışı değildir.
 
 BÖLÜM 2 – MARATON'un merkezi beyni
 Faz 7 – Autonomous Core & Agent Loop
-Durum: kod ve testler tamamlandı; canlı Qwen Agent Loop senaryoları çalıştı. Faz `live_verified` kapanışı yapılmadı.
-Kod: tamamlandı. Test: mock/scripted `ModelClient` ile geçti. Canlı doğrulama: yerel Qwen ile denendi. `live_verified` değildir.
+Durum: kod ve testler tamamlandı; gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı. Faz `live_verified` kapanışı yapılmadı.
+Kod: tamamlandı. Test: mock/scripted `ModelClient` ile geçti. Canlı doğrulama: model kararları, tool-call geçmişi, tool-result geri dönüşü, hata sonrası alternatif deneme ve memory erişimi test edildi. `live_verified` değildir.
 
 MARATON'un bütün sistemi yöneten merkezi karar mekanizması.
 - Qwen'in merkezi akıl yürütme motoru olması.
@@ -34,11 +34,11 @@ MARATON'un bütün sistemi yöneten merkezi karar mekanizması.
 - Görev iptali, zaman aşımı ve kaynak yönetimi.
 - Uzun görevlerin durumunu koruma.
 Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağımlı olmadan Qwen'in kararlarıyla plan oluşturabilmeli.
-Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir. Faz 7 kapanışında gerçek yürütme kapalıydı. Faz 9 Executor `execution_enabled()` değerini açar. Canlı kabul: aynı döngü gerçek yerel Qwen3.5-9B ile doğrulanmadan faz kapanmaz.
+Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir. Faz 7 kapanışında gerçek yürütme kapalıydı. Faz 9 Executor `execution_enabled()` değerini açar. Canlı A–H senaryoları gerçek yerel Qwen3.5-9B ile çalıştırıldı. Canlı test çalıştırılması fazın `live_verified` kapanışı değildir.
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: geliştirme aşamasında. Faz tamamlanmış değildir.
-Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Canlı doğrulama: yapılmadı. Canlı browser, GUI ve process collector tamamlanmış sayılmaz.
+Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Browser/GUI/process collector eksikleri devam ediyor. Faz kapanışı yapılmadı.
 
 MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 - Independent Verification Engine.
@@ -76,8 +76,8 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - Gerçek araç yürütmesi, terminal, browser ve GUI kontrolü bu fazda kapalı kalır.
 
 Faz 9 – Real Tool Execution Engine
-Durum: kod ve test kabulü tamamlandı. Canlı Qwen doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır.
-Kod: Rust Core → Gateway → Policy → Executor → Tool Result zinciri vardır. Test: güvenli test handler'ları ile birim/güvenlik testleri geçti. Canlı doğrulama: yapılmadı.
+Durum: kod ve test kabulü tamamlandı. Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı. Faz 8 hâlâ geliştirme aşamasındadır.
+Kod: Rust Core → Gateway → Policy → Executor → Tool Result zinciri vardır. Test: güvenli test handler'ları ile birim/güvenlik testleri geçti. Canlı doğrulama: araç yürütme ve tool-result geri dönüşü denendi. `live_verified` değildir.
 
 Mevcut karar veren Gateway'in gerçek araç çalıştırma altyapısına dönüştürülmesi.
 - Tool Executor.
@@ -114,12 +114,12 @@ Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli b
 
 BÖLÜM 3 – Bilgisayar ve internet kullanımı
 Faz 10 – Terminal & Operating System Intelligence
-Durum: kod ve test uygulandı. Canlı Qwen/terminal doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 12 başlatılmadı.
-Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçları, süreç gözlemi, uygulama keşfi ve paket/yapılandırma önizlemesi Core → Gateway → Policy → Executor zincirine eklendi. Model serbest metni shell'e verilmez; `sh -c` / `bash -c` yoktur. Dosya scope dirfd/`openat2` üzerindedir; hard link okuması ve nested mount geçişi reddedilir. Test: kabul, TOCTOU, hard link ve mount testleri geçti. Canlı doğrulama: yapılmadı.
+Durum: kod ve test uygulandı. Canlı testte proje dosya araçları kullanıldı. Bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz `live_verified` kapanışı yapılmadı. Faz 8 hâlâ geliştirme aşamasındadır. Faz 12 başlatılmadı.
+Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçları, süreç gözlemi, uygulama keşfi ve paket/yapılandırma önizlemesi Core → Gateway → Policy → Executor zincirine eklendi. Model serbest metni shell'e verilmez; `sh -c` / `bash -c` yoktur. Dosya scope dirfd/`openat2` üzerindedir; hard link okuması ve nested mount geçişi reddedilir. Test: kabul, TOCTOU, hard link ve mount testleri geçti. Canlı doğrulama: proje dosya araçları canlı Qwen senaryolarında kullanıldı. Terminal/host komutlarının tamamı canlı doğrulanmış değildir.
 Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, sudo/root, servis değiştirme, süreç sonlandırma, GUI uygulama açma. Browser kontrolü Faz 11 kapsamındadır.
 
-- Terminal komutları. Kod/test: yapılandırılmış executable + argv. Canlı: yapılmadı.
-- Dosya ve klasör yönetimi. Kod/test: proje kökü dirfd, `openat2`, symlink, hard link ve nested mount koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
+- Terminal komutları. Kod/test: yapılandırılmış executable + argv. Canlı: bütün host komutları doğrulanmadı.
+- Dosya ve klasör yönetimi. Kod/test: proje kökü dirfd, `openat2`, symlink, hard link ve nested mount koruması. Canlı: proje dosya araçları Qwen senaryolarında kullanıldı. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
 - İşlem ve servis yönetimi. Kod/test: süreç gözlemi. Sonlandırma ve servis değişikliği kapalı.
 - Sistem bilgisi edinme. Kod/test: allowlist gözlem komutları.
 - Uygulama keşfi. Kod/test: PATH ve desktop entry. GUI açma Faz 12'dedir.
@@ -127,22 +127,22 @@ Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, su
 - Ortam değişkenleri ve bağımlılık yönetimi. Kod/test: PATH kullanıcı değerine güvenilmez; bağımlılık inspect vardır.
 - Sistem hatalarını araştırma ve çözme. Kod/test: yapılandırılmış hata kategorileri. Otomatik onarım yoktur.
 Faz 11 – Browser Intelligence
-Durum: kod ve test uygulandı. Canlı Qwen doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 12 başlatılmadı.
-Kod: Firefox Snap için geckodriver/WebDriver runtime, izole profil ve genel `browser.*` araçları Core → Gateway → Policy → Executor zincirine eklendi. Qwen karar verir; siteye özel çözücü yoktur. Test: yerel HTTP sunucusu ve bu makinedeki gerçek Firefox ile geçti. Mock sonuç canlı Firefox sayılmaz. Canlı Qwen: yapılmadı.
+Durum: kod ve test uygulandı. Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Faz `live_verified` kapanışı yapılmadı. Faz 8 hâlâ geliştirme aşamasındadır. Faz 12 başlatılmadı.
+Kod: Firefox Snap için geckodriver/WebDriver runtime, izole profil ve genel `browser.*` araçları Core → Gateway → Policy → Executor zincirine eklendi. Qwen karar verir; siteye özel çözücü yoktur. Test: yerel HTTP sunucusu ve bu makinedeki gerçek Firefox ile geçti. Mock sonuç canlı Firefox sayılmaz. Canlı Qwen: G senaryosu test harness içinde `allow_browser_loopback_for_tests()` ile çalıştı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor. Üretim localhost politikası gevşetilmedi. Test sunucusunun test sonunda SIGTERM ile kapatılması normal temizliktir.
 Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
-- Firefox kontrolü. Kod/test: izole Snap profili, launch/close/restart. Canlı Qwen: yapılmadı.
+- Firefox kontrolü. Kod/test: izole Snap profili, launch/close/restart. Canlı Qwen: gerçek Firefox ile denendi; `live_verified` değil.
 - Sekme ve sayfa yönetimi. Kod/test: tabs, new/switch/close tab, navigate/back/forward/reload/wait.
 - DOM ve erişilebilirlik ağacı okuma. Kod/test: DOM, görünür metin, yapısal ağaç; çıktı `untrusted`.
 - Buton ve bağlantı tanıma. Kod/test: genel selector etkileşimi. Siteye özel buton kodu yoktur.
 - Form doldurma. Kod/test: type/select/fill_form; fill göndermez.
 - Dosya yükleme ve indirme. Kod/test: araçlar kayıtlıdır; varsayılan Policy deny. Handler default politikada çalışmaz.
-- Web araştırması. Kod/test: genel gezinme ve okuma. Canlı Qwen araştırma döngüsü doğrulanmadı.
+- Web araştırması. Kod/test: genel gezinme ve okuma. Canlı Qwen yerel sayfa döngüsü denendi; genel web araştırması `live_verified` değildir.
 - Sayfa içeriğini karşılaştırma. Qwen araç çıktısını karşılaştırır; ayrı karşılaştırma motoru yoktur.
 - Dinamik sayfalarla çalışma. Kod/test: `browser.wait` selector/metin/URL koşulu, timeout ve iptal.
 - Görsel ve yapısal tarayıcı kontrolü. Kod/test: screenshot dosyası ve hash. Verification kanıtı değildir.
 Kabul: Browser sonucu `verified_success` üretmez. Canlı browser collector `NotImplemented` kalır.
 Faz 12 – Computer Use & GUI Intelligence
-Durum: planlandı.
+Durum: henüz başlatılmadı.
 - Ekran görüntüsü alma.
 - Görsel arayüzü anlama.
 - Fare ve klavye kontrolü.
@@ -357,13 +357,13 @@ Kabul kriteri: MARATON'un hangi alanlarda üstün, hangi alanlarda geride olduğ
 Nihai faz tablosu
 Bölüm	Fazlar	Ana hedef	Durum
 Temel altyapı	0–5.5	Core, Rust, hafıza, politika	tamamlandı
-Temel altyapı	6	Yerel Qwen ModelClient	kod tamamlandı; canlı Qwen doğrulaması bekliyor
-Merkezi beyin	7	Planlama ve Agent Loop	kod ve testler tamamlandı; canlı Qwen Agent Loop doğrulaması bekliyor
-Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında
-Merkezi beyin	9	Gerçek araç yürütme	kod/test kabulü tamam; canlı Qwen doğrulaması bekliyor
-Bilgisayar kullanımı	10	Terminal ve işletim sistemi	kod/test uygulandı; canlı doğrulama bekliyor
-Bilgisayar kullanımı	11	Firefox Browser Intelligence	kod/test uygulandı; canlı Qwen doğrulaması bekliyor
-Bilgisayar kullanımı	12	GUI / Computer Use	planlandı; tamamlanmış değil
+Temel altyapı	6	Yerel Qwen ModelClient	kod tamamlandı; canlı bağlantı denendi; `live_verified` kapanışı yok
+Merkezi beyin	7	Planlama ve Agent Loop	kod/test tamam; A–H canlı senaryolar çalıştı; `live_verified` kapanışı yok
+Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında; dosya hash `Verified` görüldü; collector eksikleri duruyor
+Merkezi beyin	9	Gerçek araç yürütme	kod/test kabulü tamam; canlı Qwen araç dönüşü denendi; `live_verified` kapanışı yok
+Bilgisayar kullanımı	10	Terminal ve işletim sistemi	kod/test uygulandı; canlıda proje dosya araçları kullanıldı; tüm host komutları doğrulanmadı
+Bilgisayar kullanımı	11	Firefox Browser Intelligence	kod/test uygulandı; gerçek Firefox + Qwen denendi; üretim `localhost_blocked` duruyor; `live_verified` kapanışı yok
+Bilgisayar kullanımı	12	GUI / Computer Use	planlandı; henüz başlatılmadı
 Hafıza ve öğrenme	13–17	Gelişen hafıza, skill, tool, araştırma, deneyim	planlandı
 Öz gelişim	18–19	Kendini analiz etme ve geliştirme	planlandı
 Sürekli çalışma	20–22	Kalıcı görevler, alt ajanlar, multimodal	planlandı

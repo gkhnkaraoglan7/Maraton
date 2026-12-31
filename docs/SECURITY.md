@@ -63,7 +63,7 @@ Güvenli varsayılanlar:
 - Onay gerektiren ve sınıfı açık işlemde onay yoksa: `requires_approval`
 - Onay doğrulanamıyorsa: `deny`
 
-`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dizini `/` descriptor'ından bileşen bileşen `openat2` ile açılır; symlink takip edilmez. Canonical path ile `open` arasındaki yarışa güvenilmez. Kök mount noktası olabilir. Alt çözümlemede `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` uygulanır; nested veya bind mount geçişi `mount_crossing` döner. Regular file okuma ve kopya kaynağı `st_nlink > 1` ise `hardlink_rejected` ile durur. Hard link hedefi path tahminiyle bulunmaz. Yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa veya platform Linux değilse güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı doğrulama yok.
+`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dizini `/` descriptor'ından bileşen bileşen `openat2` ile açılır; symlink takip edilmez. Canonical path ile `open` arasındaki yarışa güvenilmez. Kök mount noktası olabilir. Alt çözümlemede `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` uygulanır; nested veya bind mount geçişi `mount_crossing` döner. Regular file okuma ve kopya kaynağı `st_nlink > 1` ise `hardlink_rejected` ile durur. Hard link hedefi path tahminiyle bulunmaz. Yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa veya platform Linux değilse güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı Qwen senaryolarında proje dosya araçları kullanıldı; dosya güvenliği `live_verified` kapanışı yapılmadı.
 
 Kalan sınır: terminal komutları doğrulanmış yol metnini child sürece verir. `st_nlink > 1` reddi, her iki ad da proje içinde olsa bile regular file okumasını durdurur.
 
@@ -114,7 +114,7 @@ Uygulanan kontroller:
 
 - İzole MARATON Firefox profili; kullanıcı profili, cookie ve oturum açılmaz.
 - Yalnızca `http`/`https`. `file://` ve diğer tehlikeli şemalar reddedilir.
-- localhost, loopback, özel ağ, CGNAT, link-local ve metadata adresleri varsayılan kapalıdır.
+- localhost, loopback, özel ağ, CGNAT, link-local ve metadata adresleri varsayılan kapalıdır. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı; üretim localhost politikası gevşetilmedi.
 - Yönlendirme sonrası URL yeniden denetlenir.
 - Sayfa metni güvenilmeyen veridir. Prompt injection içeriği Policy, sistem promptu veya araç yetkisini değiştiremez.
 - DOM/metin çıktısında sır benzeri alanlar redakte edilir.
@@ -124,7 +124,7 @@ Uygulanan kontroller:
 
 Kalan sınır: DNS rebinding tam kapatılmamıştır. `browser.click` gönderim düğmesini Policy sınıfı olarak ayırmaz; otomatik gönderim kullanıcı hedefi ve mevcut Policy varsayımlarına bağlıdır. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 
-Durum: kod/test `implemented`; canlı Qwen `live_verified` değil.
+Durum: kod/test `implemented`; gerçek Firefox + Qwen canlı denendi; `live_verified` kapanışı yapılmadı.
 
 ## Model araç keşfi
 
@@ -158,8 +158,8 @@ Rust Core, model kataloğunu aynı Gateway keşfinden üretir. Modelin gönderdi
 - İstemci yalnızca yapılandırılmış uç noktaya bağlanır. Yönlendirme ve ortam proxy'si kapalıdır.
 - API anahtarı yapılandırma dosyasına yazılmaz. Ortam değişkeninden okunur.
 - API anahtarı `Debug` çıktısına ve hata metnine yazılmaz.
-- Varsayılan Core açılışı canlı model bağlantısı kurmaz.
-- Gerçek model sunucusuna bağlantı bu fazda test edilmedi. Mock HTTP başarısı canlı bağlantı kanıtı değildir.
+- Varsayılan Core açılışı, sunucu kapalıyken `ModelUnavailable` döner; Core llama.cpp sürecini kendisi başlatmaz.
+- Yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi. Faz 6 `live_verified` kapanışı henüz yapılmadı. Mock HTTP başarısı tek başına canlı bağlantı kanıtı değildir.
 - Tek ana model `Qwen3.5-9B` `Q4_K_M`'dir. Fallback ve bulut yasaktır.
 - İstek gövdesi yapılandırmadan farklı bir model adı taşıyamaz.
 - Üretim Core çalışma sırasında başka bir `ModelClient` ile değiştirilemez.

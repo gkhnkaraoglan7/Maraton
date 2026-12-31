@@ -6,7 +6,7 @@ Bir işlem, model tamamlandığını söyledi diye başarılı kabul edilmez. So
 
 Faz 8 Independent Verification & Evidence Engine geliştirme aşamasındadır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 tamamlanmış değildir. Kodda bulunmayan özellik `implemented` yazılmaz.
 
-Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil.
+Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Bu, Faz 8 kapanışı değildir. Browser/GUI/process collector eksikleri devam ediyor. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir.
 
 ## Temel ayrım
 
@@ -58,7 +58,7 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 
 | Collector | Mevcut kod | Durum |
 | --- | --- | --- |
-| File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; Faz 8 kapanışı yok |
+| File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok; canlı collector yoktur | arayüz `implemented`; canlı collector `not_implemented` |
 | Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır. Faz 11 Firefox runtime verification collector değildir | arayüz `implemented`; canlı collector `not_implemented` |
 | GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
@@ -112,4 +112,4 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Qwen3.5-9B dışı model
 - Faz 8'in tamamlandığı iddiası
 
-Faz 9 kod/test kabulü tamamlandı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; Faz 11 Firefox aracı çalıştırabilir; bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Process/Command Evidence Collector canlı değildir; `CommandOutput` kuralı `NotImplemented` döner. Browser Evidence Collector canlı değildir; `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı güvenilir collector ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir.
+Faz 9 kod/test kabulü tamamlandı ve canlı Qwen araç yürütmesi denendi; faz `live_verified` kapanışı yapılmadı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; canlı testte proje dosya araçları kullanıldı, bütün terminal/host komutları canlı doğrulanmadı. Faz 11 Firefox aracı çalıştırabilir; gerçek Firefox + Qwen canlı döngü denendi. Bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Process/Command Evidence Collector canlı değildir; `CommandOutput` kuralı `NotImplemented` döner. Browser Evidence Collector canlı değildir; `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı güvenilir collector ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir. Faz 12 henüz başlatılmadı.

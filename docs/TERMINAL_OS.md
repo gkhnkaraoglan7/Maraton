@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Faz 10 `live_verified` değildir. Faz 8 geliştirme aşamasındadır. Faz 11 Browser kod/test uygulandı; Faz 12 GUI başlatılmadı.
+Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Canlı testte proje dosya araçları kullanıldı. Bu rapor, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamıyor. Faz 10 `live_verified` kapanışı yapılmadı. Faz 8 geliştirme aşamasındadır. Faz 11 gerçek Firefox + Qwen döngüsü denendi; `live_verified` değildir. Faz 12 GUI henüz başlatılmadı.
 
 ## Amaç
 
@@ -74,10 +74,10 @@ Execution audit ve idempotency Faz 9 deposunu kullanır. Tool sonucu `verified_s
 
 | Alan | Kod | Test | Canlı doğrulama |
 | --- | --- | --- | --- |
-| Terminal Execution Engine | implemented | tested | yapılmadı |
-| Dosya scope güvenliği | implemented (dirfd/`openat2`, hard link, `RESOLVE_NO_XDEV`) | tested | yapılmadı |
+| Terminal Execution Engine | implemented | tested | bütün host komutları canlı doğrulanmadı |
+| Dosya scope güvenliği | implemented (dirfd/`openat2`, hard link, `RESOLVE_NO_XDEV`) | tested | canlı Qwen senaryolarında proje dosya araçları kullanıldı |
 | Süreç gözlemi | implemented | tested | yapılmadı |
 | Uygulama keşfi | implemented | tested | yapılmadı |
 | Paket/yapılandırma preview | implemented | tested | yapılmadı |
 | Paket kurulumu / servis / kill / GUI açma | not_implemented | — | yapılmadı |
-| Faz 10 genel | kod/test uygulandı | kabul, TOCTOU, hard link ve mount testleri | `live_verified` değil |
+| Faz 10 genel | kod/test uygulandı | kabul, TOCTOU, hard link ve mount testleri | canlıda proje dosya araçları kullanıldı; tüm terminal/host komutları doğrulanmadı; `live_verified` değil |

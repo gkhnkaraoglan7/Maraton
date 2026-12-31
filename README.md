@@ -12,11 +12,19 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Güncel geliştirme fazı **Faz 11 Browser Intelligence**'dır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 GUI başlatılmadı.
+Güncel geliştirme fazı **Faz 11 Browser Intelligence**'dır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 GUI henüz başlatılmadı.
 
-Faz 6–7 canlı kabul onarımları Agent Loop'u gerçek yerel Qwen3.5-9B ile çalıştırır. Faz kapanışı `live_verified` olarak işaretlenmedi; kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
+Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. Kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
 
-Üretim görev yürütmesi Rust Core üzerindedir. `python -m maraton` karar vermez, Rust CLI'yi başlatır. Python kodu silinmedi.
+- Faz 6: Yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi. `live_verified` kapanışı henüz yapılmadı.
+- Faz 7: Gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı. Model kararları, tool-call geçmişi, tool-result geri dönüşü, hata sonrası alternatif deneme ve memory erişimi test edildi. `live_verified` kapanışı henüz yapılmadı.
+- Faz 8: Geliştirme aşamasında. Gerçek dosya hash doğrulaması `Verified` üretebildi; browser/GUI/process collector eksikleri devam ediyor.
+- Faz 9: Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı.
+- Faz 10: Canlı testte proje dosya araçları kullanıldı. Bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz `live_verified` kapanışı yapılmadı.
+- Faz 11: Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor. Test sunucusunun test sonunda SIGTERM ile kapatılması normal temizliktir.
+- Faz 12: Henüz başlatılmadı.
+
+Üretim görev yürütmesi Rust Core CLI üzerindedir. `python -m maraton` karar vermez, derlenmiş Rust `maraton` CLI'yi başlatır. Python kodu silinmedi; bütün sistem tamamen Rust'a taşınmış değildir.
 
 | Özellik | Durum |
 | --- | --- |
@@ -40,19 +48,20 @@ Faz 6–7 canlı kabul onarımları Agent Loop'u gerçek yerel Qwen3.5-9B ile ç
 | Model streaming | implemented |
 | Model tool call doğrulama | implemented |
 | Konuşma bağlamı yönetimi | implemented |
-| Rust varsayılan runtime | not_implemented |
-| Gerçek araç yürütme | Rust kod/test uygulandı; canlı Qwen doğrulaması bekliyor |
-| Çalışan karar döngüsü | implemented, tested; canlı Qwen ile çalışır |
+| Üretim görev yürütmesi | Rust Core CLI; Python karar vermez |
+| Python paketi | referans katman duruyor; silinmedi |
+| Gerçek araç yürütme | Rust kod/test uygulandı; canlı Qwen senaryolarında denendi; `live_verified` değil |
+| Çalışan karar döngüsü | implemented, tested; canlı Qwen A–H senaryoları çalıştı |
 | Canlı Qwen Agent Loop doğrulaması | canlı senaryolar çalıştı; faz `live_verified` kapanışı yapılmadı |
-| Canlı Qwen ModelClient doğrulaması | yerel Qwen3.5-9B bağlantısı canlı denendi |
-| Gerçek model sunucusu bağlantısı | yerel llama.cpp; fallback yok |
+| Canlı Qwen ModelClient doğrulaması | yerel llama.cpp bağlantısı, streaming ve tool-call denendi; `live_verified` değil |
+| Gerçek model sunucusu bağlantısı | yerel llama.cpp üzerinde canlı bağlandı; fallback yok; `live_verified` kapanışı yok |
 | Bağımsız doğrulama motoru | Faz 8 geliştirme aşamasında; faz tamamlanmış değil |
-| Tool Executor | implemented, tested |
-| Terminal Execution Engine | kod/test uygulandı; canlı doğrulama bekliyor |
-| Proje dosya araçları | kod/test uygulandı; yazma varsayılan kapalı; silme kapalı |
+| Tool Executor | implemented, tested; canlı Qwen araç dönüşü denendi; `live_verified` değil |
+| Terminal Execution Engine | kod/test uygulandı; bütün terminal/host komutları canlı doğrulanmadı |
+| Proje dosya araçları | kod/test uygulandı; canlı Qwen senaryolarında kullanıldı; yazma varsayılan kapalı; silme kapalı |
 | Süreç gözlemi ve uygulama keşfi | kod/test uygulandı; kill/servis/GUI açma yok |
-| Browser Intelligence | kod/test uygulandı; Firefox izole profil; canlı Qwen yok |
-| File Evidence Collector | geliştirme kapsamında; canlı faz kapanışı yok |
+| Browser Intelligence | kod/test uygulandı; Firefox izole profil; gerçek Firefox + Qwen canlı denendi; üretim `localhost_blocked` duruyor; `live_verified` değil |
+| File Evidence Collector | geliştirme kapsamında; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Browser/GUI Evidence arayüzleri | arayüz hazır; canlı collector not_implemented |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
 | Canlı browser/GUI/komut doğrulaması | not_implemented; CommandOutput kuralı NotImplemented |
@@ -64,14 +73,14 @@ Gateway `prepare_call` karar üretir. Yürütme yalnızca Core → Gateway `invo
 
 Rust `maraton-model` yerel llama.cpp üzerindeki tek ana model `Qwen3.5-9B` `Q4_K_M` için istemciyi içerir. Model adı ve uç nokta `config/models.toml` dosyasından okunur. Fallback ve bulut bağlantısı kapalıdır. API anahtarı `MARATON_MODEL_API_KEY` ortam değişkeninden alınır.
 
-Faz 7 Agent Loop mock/scripted testlerle doğrulanmıştır; canlı Qwen3.5-9B Agent Loop doğrulaması yapılmamıştır. Faz 8 sürmektedir. Faz 9 kod/test kabulü tamamlandı. Faz 10 yapılandırılmış terminal ve OS araçları kod/test edildi; canlı Qwen veya host `live_verified` değildir. Faz 11 Firefox araçları kod/test edildi; canlı Qwen `live_verified` değildir. Faz 12 tamamlanmış değildir. Mock testlerin geçmesi gerçek Qwen3.5-9B bağlantısı, `live_verified` Agent Loop, tamamlanmış Faz 8, `live_verified` Faz 9/10/11 veya canlı araç çağırma başarısı anlamına gelmez. `completion_claim` ile `verified_success` aynı şey değildir. Modelin tamamlandı demesi `verified_success` üretmez. Kanıt olmadan `Verified` üretilemez. Tool sonucu bağımsız verification yerine geçmez.
+Faz 7 Agent Loop gerçek Qwen A–H senaryolarında çalıştı; faz `live_verified` kapanışı yapılmadı. Faz 8 sürmektedir. Faz 9 canlı Qwen araç yürütmesi denendi; `live_verified` değildir. Faz 10 canlı testte proje dosya araçları kullanıldı; bütün terminal/host komutları canlı doğrulanmış sayılmaz. Faz 11 gerçek Firefox + Qwen döngüsü denendi; üretim localhost politikası gevşetilmedi. Faz 12 henüz başlatılmadı. Mock testlerin geçmesi `live_verified` faz kapanışı anlamına gelmez. `completion_claim` ile `verified_success` aynı şey değildir. Modelin tamamlandı demesi `verified_success` üretmez. Kanıt olmadan `Verified` üretilemez. Tool sonucu bağımsız verification yerine geçmez. Gerçek araç sonucu bağımsız verification değildir.
 
 Bellek motoru SQLite ve FTS5 kullanır. Rutin hafıza işlemleri onay istemez.
 
 ## Varsayılan güvenlik duruşu
 
 - API adresi: `127.0.0.1:8741` (sunucu henüz yok)
-- Model uç noktası: `http://127.0.0.1:8080/v1` (Qwen3.5-9B; sunucu bu fazda başlatılmaz; gerçek bağlantı test edilmedi)
+- Model uç noktası: `http://127.0.0.1:8080/v1` (Qwen3.5-9B; Core sunucuyu kendisi başlatmaz; canlı bağlantı denendi; `live_verified` kapanışı yok)
 - Yedek model: yok
 - Host kontrolü: kapalı
 - Harici ajanlar: kapalı
@@ -84,8 +93,8 @@ Localhost tek başına güvenlik sınırı kabul edilmez.
 
 - `config/` yapılandırma
 - `docs/` mimari sözleşme
-- `src/maraton/` Python paketi (referans çalışma zamanı)
-- `rust/` Rust workspace (geçiş uygulaması)
+- `src/maraton/` Python paketi (referans katman; karar vermez)
+- `rust/` Rust workspace (üretim görev yürütmesi Core CLI)
 - `data/` bellek, görev, denetim, kanıt ve beceri verisi
 - `var/` günlük ve tarayıcı profili
 - `tests/` birim, bütünleşme ve güvenlik testleri

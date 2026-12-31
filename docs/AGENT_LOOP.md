@@ -2,7 +2,9 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir. Güncel geliştirme fazı Faz 11'dir. Faz 8 tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı. Faz 10 ve Faz 11 kod/test uygulandı; canlı doğrulama yok.
+Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir. Güncel geliştirme fazı Faz 11'dir. Faz 8 tamamlanmış sayılmaz. Faz 12 henüz başlatılmadı.
+
+Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. Gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı: model kararları, tool-call geçmişi, tool-result geri dönüşü, hata sonrası alternatif deneme ve memory erişimi test edildi. Faz 7 `live_verified` kapanışı henüz yapılmadı. Faz 9 canlı Qwen araç yürütmesi denendi; `live_verified` kapanışı yapılmadı. Faz 10 canlı testte proje dosya araçları kullanıldı; bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz 11 gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor. Test sunucusunun test sonunda SIGTERM ile kapatılması normal temizliktir.
 
 Kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live_verified` anlamına gelmez. İstek bütçesi system prompt, geçmiş, araç kataloğu, çıktı rezervi ve güvenlik payını birlikte sayar. Token tahmini yaklaşıktır; üretimde llama.cpp tokenizer kullanılabilir. `reasoning_content` nihai cevap değildir. Assistant `tool_calls` geçmişte saklanır. Deny ve araç hataları modele yapılandırılmış tool mesajı olarak döner.
 
@@ -10,15 +12,15 @@ Kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live
 
 | Bileşen | Sorumluluk | Durum |
 | --- | --- | --- |
-| Qwen3.5-9B | Hedefi analiz eder, plan veya karar üretir | implemented (istemci); live_verified değil |
-| MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | kod/test: implemented, tested; canlı Qwen: bekliyor |
+| Qwen3.5-9B | Hedefi analiz eder, plan veya karar üretir | implemented (istemci); canlı bağlantı denendi; live_verified değil |
+| MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | kod/test: implemented, tested; canlı Qwen A–H senaryoları çalıştı; `live_verified` kapanışı yok |
 | Policy Engine | Araç izni ve risk kararı | implemented |
 | Tool Gateway | Çağrıyı hazırlar; `invoke_call` ile Executor'a verir | implemented, tested |
-| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; kod ve testler gelişiyor; canlı doğrulama yok; faz tamamlanmış değil |
-| Tool Executor | İzinli handler'ı çalıştırır | implemented, tested; canlı Qwen yok |
-| Terminal / OS araçları | Yapılandırılmış komut ve proje dosya/süreç/uygulama gözlemi | Faz 10 kod/test; canlı doğrulama yok |
-| Browser araçları | Firefox gezinme, okuma ve etkileşim | Faz 11 kod/test; canlı Qwen yok |
-| GUI adaptörleri | Faz 12 | not_implemented |
+| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; dosya hash `Verified` görüldü; browser/GUI/process collector eksik; faz tamamlanmış değil |
+| Tool Executor | İzinli handler'ı çalıştırır | implemented, tested; canlı Qwen araç dönüşü denendi; `live_verified` değil |
+| Terminal / OS araçları | Yapılandırılmış komut ve proje dosya/süreç/uygulama gözlemi | Faz 10 kod/test; canlıda proje dosya araçları kullanıldı; tüm host komutları doğrulanmadı |
+| Browser araçları | Firefox gezinme, okuma ve etkileşim | Faz 11 kod/test; gerçek Firefox + Qwen denendi; üretim `localhost_blocked` duruyor; `live_verified` değil |
+| GUI adaptörleri | Faz 12 | not_implemented; henüz başlatılmadı |
 
 Python sabit görev rotaları karar merkezi değildir.
 
@@ -100,6 +102,10 @@ Model risk veya izin belirleyemez. Gateway atlanamaz. Executor handler öncesind
 
 Deterministik testler `test-support` ve scripted `ModelClient` kullanır. Faz 10 Agent Loop testi scripted model ile `terminal.run` çağırır. Faz 11 Agent Loop testi scripted model ile `browser.status` çağırır. Bunlar canlı Qwen `live_verified` sayılmaz.
 
-Agent Loop kod/test durumu: `tested`. Canlı Qwen Agent Loop: `not_implemented` / yapılmadı. `live_verified` değildir.
+Agent Loop kod/test durumu: `tested`. Canlı Qwen Agent Loop: A–H senaryoları gerçek Qwen ile çalıştı. `live_verified` kapanışı yapılmadı.
 
-Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Canlı Browser, GUI ve Process collector tamamlanmış değildir.
+Canlı G senaryosunda test harness `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli hâlâ `localhost_blocked`dır. Üretim localhost politikası gevşetilmedi; genel localhost erişimi açılmadı.
+
+`completion_claim` ile `verified_success` aynı şey değildir. Tool sonucu bağımsız verification yerine geçmez.
+
+Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Gerçek dosya hash doğrulaması `Verified` üretebildi. Canlı Browser, GUI ve Process collector tamamlanmış değildir. Faz 12 henüz başlatılmadı.
