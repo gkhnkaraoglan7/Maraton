@@ -379,6 +379,55 @@ async fn invalid_tool_arguments_return_to_model_and_can_recover() {
 }
 
 #[tokio::test]
+async fn broken_json_tool_arguments_return_to_model_and_can_recover() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let root = temp_root("broken-json");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("README.md"), "izinli-icerik").unwrap();
+    let model = RecordingModel::new(
+        vec![
+            tool(
+                "call-broken",
+                "fs.read_file",
+                json!("{\"path\": \"README.md\""),
+            ),
+            tool("call-ok", "fs.read_file", json!({"path": "README.md"})),
+            text(r#"{"decision":"final_answer","answer":"izinli-icerik"}"#),
+        ],
+        Arc::clone(&requests),
+    );
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core.create_task("dosya oku").unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(!task.verified_success);
+    assert!(task.execution_results.iter().any(|item| {
+        item.status == ExecutionStatus::Succeeded
+            && item
+                .output
+                .as_ref()
+                .is_some_and(|value| value.to_string().contains("izinli-icerik"))
+    }));
+    assert!(task
+        .execution_results
+        .iter()
+        .all(|item| item.call_id.as_deref() != Some("call-broken") || !item.handler_invoked));
+    let recorded = requests.lock().unwrap();
+    assert!(recorded.len() >= 2);
+    assert!(recorded[1].messages.iter().any(|item| {
+        item.role == "tool"
+            && item.tool_call_id.as_deref() == Some("call-broken")
+            && (item.content.contains("failed")
+                || item.content.contains("JSON")
+                || item.content.contains("bozuk")
+                || item.content.contains("geçersiz"))
+    }));
+}
+
+#[tokio::test]
 async fn catalog_overflow_fails_before_model_call() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let model = RecordingModel::new(vec![text("olmamalı")], Arc::clone(&requests));
@@ -469,4 +518,32 @@ async fn repeated_identical_tool_call_is_stopped_after_limit() {
             })
         })
     );
+}
+
+#[tokio::test]
+async fn continue_planning_asks_model_to_execute_instead_of_replanning() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let model = RecordingModel::new(
+        vec![
+            text(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"dosyayı yaz"}]}}"#,
+            ),
+            text(r#"{"decision":"final_answer","answer":"plan uygulandı"}"#),
+        ],
+        Arc::clone(&requests),
+    );
+    let mut core =
+        MaratonCore::open_with_model(&temp_root("plan-nudge"), Box::new(model), 16384).unwrap();
+    let task_id = core.create_task("planla ve uygula").unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    let recorded = requests.lock().unwrap();
+    assert!(recorded.len() >= 2);
+    assert!(recorded[1]
+        .messages
+        .iter()
+        .any(|item| { item.role == "user" && item.content.contains("Aynı planı tekrarlama") }));
 }

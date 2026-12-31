@@ -78,9 +78,38 @@ pub fn classify_model_response(response: &ChatResponse) -> ModelDecision {
     if stripped.starts_with('{') {
         return classify_json_decision(stripped);
     }
+    if let Some(question) = free_text_user_question(content) {
+        return ModelDecision::NeedsUserInput { question };
+    }
     ModelDecision::FinalAnswer {
         answer: content.to_string(),
     }
+}
+
+fn free_text_user_question(content: &str) -> Option<String> {
+    let text = content.trim();
+    if text.is_empty() || text.len() > 500 {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let asks_missing_info = [
+        "hangi",
+        "lütfen",
+        "belirt",
+        "söyle",
+        "bilmiyorum",
+        "eksik",
+        "dosya yolu",
+        "path",
+        "hangi dosya",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    let directed_at_user = text.contains('?')
+        || lower.contains("lütfen")
+        || lower.contains("belirt")
+        || lower.contains("bilmiyorum");
+    (asks_missing_info && directed_at_user).then(|| text.to_string())
 }
 
 fn classify_json_decision(content: &str) -> ModelDecision {
