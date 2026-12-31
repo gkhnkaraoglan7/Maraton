@@ -28,6 +28,8 @@ pub struct ToolGateway {
     executor: ToolExecutor,
     execution_audit: Option<Box<dyn ExecutionAuditStore>>,
     os_runtime: Option<std::sync::Arc<std::sync::Mutex<crate::terminal::TerminalRuntime>>>,
+    browser_runtime:
+        Option<std::sync::Arc<tokio::sync::Mutex<crate::browser_runtime::BrowserRuntime>>>,
 }
 
 pub trait ApprovalProviderMut: ApprovalProvider {
@@ -60,6 +62,7 @@ impl ToolGateway {
             executor: ToolExecutor::new(),
             execution_audit: None,
             os_runtime: None,
+            browser_runtime: None,
         }
     }
 
@@ -87,6 +90,62 @@ impl ToolGateway {
         runtime: std::sync::Arc<std::sync::Mutex<crate::terminal::TerminalRuntime>>,
     ) {
         self.os_runtime = Some(runtime);
+    }
+
+    pub fn set_browser_runtime(
+        &mut self,
+        runtime: std::sync::Arc<tokio::sync::Mutex<crate::browser_runtime::BrowserRuntime>>,
+    ) {
+        self.browser_runtime = Some(runtime);
+    }
+
+    pub fn allow_browser_loopback_for_tests(&self) -> Result<(), String> {
+        let Some(runtime) = &self.browser_runtime else {
+            return Err("browser runtime yok".into());
+        };
+        runtime
+            .try_lock()
+            .map_err(|_| "browser runtime kilitli")?
+            .allow_loopback_for_tests();
+        Ok(())
+    }
+
+    pub fn configure_browser_for_tests(
+        &self,
+        headless: bool,
+        geckodriver: Option<std::path::PathBuf>,
+        firefox: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let Some(runtime) = &self.browser_runtime else {
+            return Err("browser runtime yok".into());
+        };
+        let mut guard = runtime.try_lock().map_err(|_| "browser runtime kilitli")?;
+        guard.set_headless_for_tests(headless);
+        if let Some(driver) = geckodriver {
+            guard.set_binaries_for_tests(driver, firefox);
+        }
+        Ok(())
+    }
+
+    pub fn browser_firefox_pid_for_tests(&self) -> Result<Option<u32>, String> {
+        let Some(runtime) = &self.browser_runtime else {
+            return Err("browser runtime yok".into());
+        };
+        Ok(runtime
+            .try_lock()
+            .map_err(|_| "browser runtime kilitli")?
+            .firefox_pid_for_tests())
+    }
+
+    pub fn browser_profile_dir_for_tests(&self) -> Result<std::path::PathBuf, String> {
+        let Some(runtime) = &self.browser_runtime else {
+            return Err("browser runtime yok".into());
+        };
+        Ok(runtime
+            .try_lock()
+            .map_err(|_| "browser runtime kilitli")?
+            .profile_dir()
+            .to_path_buf())
     }
 
     pub fn allow_test_executable(

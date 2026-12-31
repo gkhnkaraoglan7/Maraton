@@ -19,6 +19,9 @@ var/logs/*
 !var/logs/.gitkeep
 var/browser-profile/*
 !var/browser-profile/.gitkeep
+var/browser-runtime/
+var/browser-downloads/
+var/browser-screenshots/
 
 # Local databases and model files stay out of the skeleton repo
 *.db

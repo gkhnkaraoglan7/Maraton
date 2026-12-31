@@ -1,0 +1,161 @@
+# MARATON Browser Intelligence
+
+Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
+
+Bu belge Faz 11 Browser Intelligence durumunu yansıtır. Kod, test ve canlı doğrulama ayrıdır. Faz 11 `live_verified` değildir. Faz 8 geliştirme aşamasındadır. Faz 12 GUI/Computer Use başlatılmadı.
+
+## Mimari kural
+
+Model Intelligence, Core Execution.
+
+Qwen3.5-9B web hedefini anlar, planlar, araç seçer, sayfa/DOM/erişilebilirlik çıktısını yorumlar, sonucu değerlendirir ve gerekirse alternatif dener. Rust Core tarayıcı yaşam döngüsünü, şemayı, Policy kararını, kaynak sınırını, audit, timeout, iptal ve hata yönetimini sağlar.
+
+Rust veya Python içine siteye özel if/else, sabit buton, quiz çözücü veya Qwen yerine geçen workflow yazılmaz. Amaç, daha önce görülmemiş sayfalarda genel model akıl yürütmesidir.
+
+Akış:
+
+Qwen → Core → Gateway → Policy Engine → Executor → Firefox runtime → yapılandırılmış sonuç → Qwen
+
+Model doğrudan geckodriver, Marionette veya Firefox sürecine bağlanmaz. Gateway atlanamaz. Executor modele açılmaz.
+
+## Firefox runtime
+
+Bu makinedeki gerçek ortam esas alındı:
+
+- Ubuntu 26.04
+- GNOME 50
+- Wayland
+- Firefox Snap
+- yerel Qwen3.5-9B / llama.cpp
+
+Seçilen yöntem: **geckodriver + WebDriver/Marionette**.
+
+Gerekçe:
+
+- Kurulu tarayıcı Firefox'tur. Chrome/Chromium varsayılan mimari değildir.
+- CDP Chromium merkezlidir; Firefox için varsayılan kontrol yolu değildir.
+- Ayrı bir uzantı, mevcut Snap kurulumu için zorunlu değildir.
+- `/snap/bin/firefox` ve `/usr/bin/firefox` WebDriver için geçerli ELF ikili değildir. Runtime gerçek yolu kullanır: `/snap/firefox/current/usr/lib/firefox/firefox`.
+- Snap Firefox `/tmp` profilini reddeder. İzole profil `~/snap/firefox/common/maraton-browser/{token}/` altındadır.
+
+Kullanıcının varsayılan Firefox profili, cookie deposu ve oturumu açılmaz. Runtime `-no-remote` ve ayrı `-profile` kullanır.
+
+Runtime yoksa sahte sayfa sonucu üretilmez. Yapılandırılmış hata döner: `browser_runtime_unavailable`, `browser_not_running`, `browser_process_exited`.
+
+Headless varsayılanı: `MARATON_BROWSER_HEADLESS=0` değilse ve görüntü yoksa headless. Testler headless çalışır.
+
+## Araçlar
+
+Tüm araçlar Registry kaydıdır: input/output schema, timeout, cancellation, hata kategorisi, risk, permission, audit, idempotency.
+
+Kayıt varsayılan kapalıdır. Düşük riskli okuma, gezinme ve etkileşim araçları açıkça etkinleştirilir. Model risk, izin, onay veya `enabled` değiştiremez.
+
+Canlı sayfa durumu değişebildiği için okuma ve etkileşim araçları `non_idempotent`tır. Aynı boş argümanla ikinci canlı okuma Faz 9 kuralıyla reddedilir. Yeniden okuma için artan `seq` verilir.
+
+### Yaşam döngüsü
+
+- `browser.status`
+- `browser.launch`
+- `browser.close`
+- `browser.restart`
+
+### Sekmeler
+
+- `browser.tabs`
+- `browser.new_tab`
+- `browser.switch_tab`
+- `browser.close_tab`
+
+### Gezinme
+
+- `browser.navigate`
+- `browser.back`
+- `browser.forward`
+- `browser.reload`
+- `browser.wait`
+
+### Sayfa anlama
+
+- `browser.get_page`
+- `browser.get_dom`
+- `browser.get_accessibility_tree`
+- `browser.get_visible_text`
+- `browser.get_page_metadata`
+- `browser.get_screenshot`
+
+Erişilebilirlik ağacı, sayfa içi yapısal bir özetdir. AT-SPI canlı collector değildir.
+
+### Etkileşim
+
+- `browser.click`
+- `browser.type`
+- `browser.select`
+- `browser.scroll`
+- `browser.press_key`
+- `browser.hover`
+- `browser.fill_form`
+
+`browser.fill_form` alanları doldurur, formu göndermez.
+
+### Dosya
+
+- `browser.upload_file`
+- `browser.download_file`
+
+Bu iki araç `external_effect` sınıfındadır, varsayılan kapalıdır ve Policy Engine `external_effect` kapalıyken handler çalıştırmaz. İndirilen veya yüklenen dosya çalıştırılmaz.
+
+## Genel web görevleri
+
+Araçlar araştırma, gezinme, okuma, karşılaştırma, dinamik bekleme, form doldurma ve web uygulaması kullanmayı destekler. Quiz veya test sayfasında soru ve seçenekleri Qwen okur, gerekirse araştırır, cevabı kendi akıl yürütmesiyle seçer ve genel etkileşim araçlarını kullanır. Siteye özel çözücü yoktur.
+
+Gönderim, satın alma, silme ve hesap değişikliği kullanıcı hedefi ve Policy Engine kararına bağlıdır. Rutin okuma ve düşük riskli etkileşim onay döngüsüne sokulmaz.
+
+## Güvenlik
+
+Browser runtime Policy Engine ve Executor arkasındadır.
+
+Uygulanan kontroller:
+
+- Yalnızca `http`/`https`. `file:`, `javascript:`, `data:`, `about:`, `blob:`, `view-source:` reddedilir.
+- localhost, loopback, RFC1918, CGNAT, link-local, metadata ve IPv6 ULA/link-local varsayılan kapalıdır. Testler yerel sunucu için loopback açabilir.
+- URL userinfo reddedilir. DNS çözümü özel ağa düşerse gezinme durur.
+- Yönlendirme sonrası mevcut URL yeniden denetlenir. Yasaklı hedefte sayfa `about:blank` yapılır.
+- İzole profil; kullanıcı profili kullanılmaz.
+- Sayfa metni, DOM ve ağaç `untrusted: true` taşır. Sır benzeri içerik redakte edilir.
+- Sayfa içeriği Policy Engine, sistem promptu veya Core kuralını değiştiremez.
+- Yükleme proje scope, hard link reddi ve çalıştırılabilir uzantı reddi kullanır.
+- İndirme izole dizine alınır; çalıştırılabilir dosya reddedilir.
+- Cookie ve profil kullanıcı oturumundan ayrıdır.
+
+Kalan sınırlar:
+
+- DNS rebinding: doğrulama anındaki çözüm ile Firefox'un sonraki çözümü aynı olmak zorunda değildir.
+- Tıklanan öğenin gönderim olup olmadığı Policy sınıfını değiştirmez. `browser.click` observation kalır. Otomatik gönderim yasağı prompt ve kullanıcı hedefi iledir; ayrı bir submit aracı yoktur.
+- Canlı cookie içeriği modele ham dökülmez; yine de sayfa oturumu izole profil içindedir.
+
+## Verification ayrımı
+
+Browser aracının `Succeeded` dönmesi görevin doğrulandığı anlamına gelmez.
+
+- Browser araçları `verified_success` üretmez.
+- Model kendi başarısını doğrulanmış işaretleyemez.
+- Canlı Browser Evidence Collector `NotImplemented` kalır.
+- Screenshot veya DOM, güvenilir collector ve provenance olmadan verification kanıtı değildir.
+- `ExecutionResult` ile `VerificationResult` ayrıdır.
+
+Faz 8 provenance sınırı değiştirilmedi. Ayrıntı: [VERIFICATION.md](VERIFICATION.md).
+
+## Durum
+
+| Alan | Kod | Test | Canlı doğrulama |
+| --- | --- | --- | --- |
+| Firefox/geckodriver runtime | implemented | tested (bu makinede gerçek Snap Firefox) | Qwen ile `live_verified` değil |
+| Browser araçları | implemented | tested | yapılmadı |
+| URL/SSRF/file/localhost politikası | implemented | tested | yapılmadı |
+| Upload/download | implemented, varsayılan deny | tested | yapılmadı |
+| Prompt injection işareti | implemented (`untrusted`) | tested | yapılmadı |
+| Canlı browser evidence collector | not_implemented | NotImplemented testleri | yapılmadı |
+| Faz 11 genel | kod/test uygulandı | yerel sunucu + gerçek Firefox | `live_verified` değil |
+| Faz 12 GUI | not_implemented | — | yapılmadı |
+
+Mock sonuç canlı Firefox testi diye raporlanmaz. Bu belgedeki Firefox testleri geckodriver ve gerçek Firefox süreci kullanır; üçüncü taraf siteye bağlanmaz.

@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir. Kod, test ve canlı doğrulama ayrı durumlardır.
 
-Bu belge güncel geliştirme fazı olan Faz 10 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı; canlı Qwen doğrulaması yapılmamıştır. Faz 10 kod/test uygulandı; canlı doğrulama yapılmamıştır. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. Browser ve GUI adaptörleri yoktur. Terminal komutları serbest shell metniyle çalışmaz.
+Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı; canlı Qwen doğrulaması yapılmamıştır. Faz 10 kod/test uygulandı; canlı doğrulama yapılmamıştır. Faz 11 kod/test uygulandı; canlı Qwen doğrulaması yapılmamıştır. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI adaptörü yoktur. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
 
 Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
@@ -32,7 +32,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | --- | --- | --- | --- |
 | Core | not_implemented | `maraton-core` | implemented, tested (Agent Loop; üretim Qwen istemcisi; test DI yalnızca `test-support`; canlı model doğrulaması yok) |
 | Policy | verified | `maraton-policy` | implemented |
-| Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor, terminal/OS araçları; canlı Qwen yok) |
+| Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor, terminal/OS ve browser araçları; canlı Qwen yok) |
 | Memory | verified | `maraton-memory` | implemented |
 | Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; kod tamamlandı; canlı bağlantı doğrulanmadı) |
 | Verification | not_implemented | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, dosya collector ve depo üzerinde çalışılıyor; canlı browser/GUI/process collector yok; faz tamamlanmış değil) |
@@ -161,7 +161,7 @@ Yeniden deneme sınırlıdır. Bağlantı hatası, HTTP 429 ve geçici 5xx kontr
 | --- | --- | --- |
 | MARATON ana süreci | Uygulama çalışınca | not_implemented |
 | Model sunucusu | Model gerektiğinde, tek örnek | not_implemented |
-| Tarayıcı | Tarayıcı görevinde, ayrı profil | not_implemented |
+| Tarayıcı | Tarayıcı görevinde, ayrı profil | implemented, tested (Firefox Snap + geckodriver; canlı Qwen yok) |
 | Harici ajan konteyneri | Açıkça izin verilirse | not_implemented |
 
 Gerçek model bağlantısı kurulmamıştır ve test edilmemiştir. Mock HTTP ve Qwen XML testlerinin geçmesi canlı Qwen3.5-9B bağlantısını veya gerçek araç çağırma başarısını kanıtlamaz.
@@ -186,7 +186,7 @@ Bellek motoru bağımsız çalışır. Konuşma bağlamı bellek kayıtlarından
 
 Rutin bellek işlemleri onay istemez. Yüksek etkili araç çağrıları Policy Engine üzerinden kalır.
 
-Gerçek araç yürütmesi Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`; Python Gateway hâlâ hazırlık kapısıdır. Terminal/OS araçları Faz 10 kod/test kapsamındadır. Browser ve GUI adaptörleri `not_implemented`.
+Gerçek araç yürütmesi Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`; Python Gateway hâlâ hazırlık kapısıdır. Terminal/OS araçları Faz 10 kod/test kapsamındadır. Browser araçları Faz 11 kod/test kapsamındadır. GUI adaptörü `not_implemented`. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 
 ## Karar döngüsü
 
@@ -215,7 +215,7 @@ Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SH
 
 Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 - Canlı process/command collector ve shell çalıştırma
-- Canlı browser collector ve Firefox açma
+- Canlı browser collector (Firefox açmak verification collector değildir)
 - Canlı GUI collector, screenshot alma ve girdi kontrolü
 - Kod test sonuçlarının canlı doğrulanması
 - Gerçek araç çıktısıyla `live_verified` doğrulama
@@ -223,7 +223,7 @@ Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 
 Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Command collector henüz canlı değildir; `CommandOutput` kuralı saklanmış çıktı olsun olmasın `NotImplemented` üretir. Kalıcı command provenance `Verified` üretemez.
 
-Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç çağrısı `live_verified` değildir. Faz 10 terminal sonucu ExecutionResult üretir; VerificationResult ayrı kalır. Command collector canlı olmadığı için `CommandOutput` kuralı `NotImplemented` döner. Tool sonucu `verified_success` üretmez.
+Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç çağrısı `live_verified` değildir. Faz 10 terminal sonucu ve Faz 11 browser sonucu ExecutionResult üretir; VerificationResult ayrı kalır. Command collector canlı olmadığı için `CommandOutput` kuralı `NotImplemented` döner. Browser collector canlı olmadığı için `BrowserSnapshot` kuralı `NotImplemented` döner. Tool sonucu `verified_success` üretmez.
 
 ## Araç yürütme
 
@@ -245,3 +245,5 @@ Idempotency anahtarı handler öncesinde `BEGIN IMMEDIATE` transaction ve `PRIMA
 Host kontrolü varsayılan kapalıdır ve Policy Engine tarafından reddedilir. Durum: `verified`.
 
 Host bağdaştırıcıları: süreç sonlandırma, servis değiştirme, sudo/root ve paket kurulumu `not_implemented` / kapalı. Gözlem amaçlı süreç, uygulama ve paket inspect araçları Faz 10 kod/test kapsamındadır. Proje dosya araçları dirfd ve `openat2` ile köke bağlıdır; hard link okuması `st_nlink` ile, nested mount geçişi `RESOLVE_NO_XDEV` ile reddedilir. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).
+
+Browser bağdaştırıcısı: Firefox için ayrı geckodriver süreci ve izole profil. Model runtime'a doğrudan erişmez. GUI/Computer Use Faz 12'dedir. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).

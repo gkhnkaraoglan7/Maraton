@@ -25,7 +25,8 @@ use maraton_model::{
 };
 use maraton_policy::{load_policy_config, PolicyEngine};
 use maraton_tools::{
-    install_os_catalog, ExecutionCancel, GatewayResult, ToolGateway, ToolHandler, ToolRegistry,
+    install_browser_catalog, install_os_catalog, ExecutionCancel, GatewayResult, ToolGateway,
+    ToolHandler, ToolRegistry,
 };
 use maraton_verification::{VerificationEngine, VerificationRule};
 use serde_json::{json, Value};
@@ -100,6 +101,7 @@ impl MaratonCore {
             .open_execution_audit(memory_root)
             .map_err(CoreError::Task)?;
         install_os_catalog(&mut gateway, memory_root).map_err(CoreError::Task)?;
+        install_browser_catalog(&mut gateway, memory_root).map_err(CoreError::Task)?;
         let memory =
             MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
         let verifier = VerificationEngine::open(memory_root)

@@ -87,12 +87,12 @@ Core'un görev tavanına göre ek süzmesi: `not_implemented`.
 
 ## Bağdaştırıcılar
 
-Faz 10 terminal ve OS araçları Registry + Gateway + Policy + Executor zincirindedir. Durum: kod/test `implemented`; canlı doğrulama yok.
+Faz 10 terminal ve OS araçları ile Faz 11 browser araçları Registry + Gateway + Policy + Executor zincirindedir. Durum: kod/test `implemented`; canlı doğrulama yok.
 
 Gözlem araçları açıkça etkinleştirilir: `terminal.run`, `terminal.discover`, `fs.list_directory`, `fs.read_file`, `fs.file_metadata`, `fs.search_files`, `process.*` gözlemleri, `app.*`, `package.inspect`, `dependency.inspect`, `package.preview`, `config.preview`.
 
 Kapalı kalanlar: `fs.write_file`, `fs.create_directory`, `fs.move_file`, `fs.copy_file`, `fs.delete_file`, `process.kill`, `service.change`, `package.install`, `package.remove`, `config.apply`.
 
-Browser ve GUI bağdaştırıcıları yoktur. Durum: `not_implemented`.
+Browser araçları: `browser.status`, `browser.launch`, `browser.close`, `browser.restart`, `browser.tabs`, `browser.new_tab`, `browser.switch_tab`, `browser.close_tab`, `browser.navigate`, `browser.back`, `browser.forward`, `browser.reload`, `browser.wait`, `browser.get_page`, `browser.get_dom`, `browser.get_accessibility_tree`, `browser.get_visible_text`, `browser.get_page_metadata`, `browser.get_screenshot`, `browser.click`, `browser.type`, `browser.select`, `browser.scroll`, `browser.press_key`, `browser.hover`, `browser.fill_form`. Upload/download kayıtlıdır ve varsayılan kapalıdır. GUI bağdaştırıcısı yoktur. Durum: browser kod/test `implemented`; GUI `not_implemented`. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 
 `project_change` dosya araçları proje kökü dışına çıkamaz. Yazma önizlemesi `preview=true` ile diff üretir. Silme `destructive` ve varsayılan kapalıdır. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).

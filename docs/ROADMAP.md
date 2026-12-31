@@ -114,9 +114,9 @@ Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli b
 
 BÖLÜM 3 – Bilgisayar ve internet kullanımı
 Faz 10 – Terminal & Operating System Intelligence
-Durum: kod ve test uygulandı. Canlı Qwen/terminal doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 11 ve Faz 12 başlatılmadı.
+Durum: kod ve test uygulandı. Canlı Qwen/terminal doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 12 başlatılmadı.
 Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçları, süreç gözlemi, uygulama keşfi ve paket/yapılandırma önizlemesi Core → Gateway → Policy → Executor zincirine eklendi. Model serbest metni shell'e verilmez; `sh -c` / `bash -c` yoktur. Dosya scope dirfd/`openat2` üzerindedir; hard link okuması ve nested mount geçişi reddedilir. Test: kabul, TOCTOU, hard link ve mount testleri geçti. Canlı doğrulama: yapılmadı.
-Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, sudo/root, servis değiştirme, süreç sonlandırma, GUI uygulama açma, browser kontrolü.
+Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, sudo/root, servis değiştirme, süreç sonlandırma, GUI uygulama açma. Browser kontrolü Faz 11 kapsamındadır.
 
 - Terminal komutları. Kod/test: yapılandırılmış executable + argv. Canlı: yapılmadı.
 - Dosya ve klasör yönetimi. Kod/test: proje kökü dirfd, `openat2`, symlink, hard link ve nested mount koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
@@ -127,17 +127,20 @@ Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, su
 - Ortam değişkenleri ve bağımlılık yönetimi. Kod/test: PATH kullanıcı değerine güvenilmez; bağımlılık inspect vardır.
 - Sistem hatalarını araştırma ve çözme. Kod/test: yapılandırılmış hata kategorileri. Otomatik onarım yoktur.
 Faz 11 – Browser Intelligence
-Durum: planlandı.
-- Firefox kontrolü.
-- Sekme ve sayfa yönetimi.
-- DOM ve erişilebilirlik ağacı okuma.
-- Buton ve bağlantı tanıma.
-- Form doldurma.
-- Dosya yükleme ve indirme.
-- Web araştırması.
-- Sayfa içeriğini karşılaştırma.
-- Dinamik sayfalarla çalışma.
-- Görsel ve yapısal tarayıcı kontrolü.
+Durum: kod ve test uygulandı. Canlı Qwen doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 12 başlatılmadı.
+Kod: Firefox Snap için geckodriver/WebDriver runtime, izole profil ve genel `browser.*` araçları Core → Gateway → Policy → Executor zincirine eklendi. Qwen karar verir; siteye özel çözücü yoktur. Test: yerel HTTP sunucusu ve bu makinedeki gerçek Firefox ile geçti. Mock sonuç canlı Firefox sayılmaz. Canlı Qwen: yapılmadı.
+Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
+- Firefox kontrolü. Kod/test: izole Snap profili, launch/close/restart. Canlı Qwen: yapılmadı.
+- Sekme ve sayfa yönetimi. Kod/test: tabs, new/switch/close tab, navigate/back/forward/reload/wait.
+- DOM ve erişilebilirlik ağacı okuma. Kod/test: DOM, görünür metin, yapısal ağaç; çıktı `untrusted`.
+- Buton ve bağlantı tanıma. Kod/test: genel selector etkileşimi. Siteye özel buton kodu yoktur.
+- Form doldurma. Kod/test: type/select/fill_form; fill göndermez.
+- Dosya yükleme ve indirme. Kod/test: araçlar kayıtlıdır; varsayılan Policy deny. Handler default politikada çalışmaz.
+- Web araştırması. Kod/test: genel gezinme ve okuma. Canlı Qwen araştırma döngüsü doğrulanmadı.
+- Sayfa içeriğini karşılaştırma. Qwen araç çıktısını karşılaştırır; ayrı karşılaştırma motoru yoktur.
+- Dinamik sayfalarla çalışma. Kod/test: `browser.wait` selector/metin/URL koşulu, timeout ve iptal.
+- Görsel ve yapısal tarayıcı kontrolü. Kod/test: screenshot dosyası ve hash. Verification kanıtı değildir.
+Kabul: Browser sonucu `verified_success` üretmez. Canlı browser collector `NotImplemented` kalır.
 Faz 12 – Computer Use & GUI Intelligence
 Durum: planlandı.
 - Ekran görüntüsü alma.
@@ -359,7 +362,8 @@ Merkezi beyin	7	Planlama ve Agent Loop	kod ve testler tamamlandı; canlı Qwen A
 Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında
 Merkezi beyin	9	Gerçek araç yürütme	kod/test kabulü tamam; canlı Qwen doğrulaması bekliyor
 Bilgisayar kullanımı	10	Terminal ve işletim sistemi	kod/test uygulandı; canlı doğrulama bekliyor
-Bilgisayar kullanımı	11–12	Firefox, GUI	planlandı; tamamlanmış değil
+Bilgisayar kullanımı	11	Firefox Browser Intelligence	kod/test uygulandı; canlı Qwen doğrulaması bekliyor
+Bilgisayar kullanımı	12	GUI / Computer Use	planlandı; tamamlanmış değil
 Hafıza ve öğrenme	13–17	Gelişen hafıza, skill, tool, araştırma, deneyim	planlandı
 Öz gelişim	18–19	Kendini analiz etme ve geliştirme	planlandı
 Sürekli çalışma	20–22	Kalıcı görevler, alt ajanlar, multimodal	planlandı

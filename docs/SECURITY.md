@@ -94,7 +94,7 @@ Onay doğrulama modeli ve test sağlayıcısı: `verified`.
 - Handler çağrısı `handler_invoked` ile ayrıca izlenir. Audit yazımı başarısız olsa bile çalışmış handler çalışmamış gibi gösterilmez.
 - Idempotency rezervasyonu handler öncesinde SQLite unique constraint ve immediate transaction ile alınır. Eşzamanlı ikinci çağrı handler çalıştıramaz.
 
-Durum: Policy/Gateway karar kapısı `verified`. Rust Executor kod/test `implemented`, `tested`. Faz 10 terminal/OS araçları Registry'ye kayıtlıdır ve varsayılan kapalı kayıttan sonra yalnızca açıkça etkinleştirilen güvenli araçlar çalışır. Model risk, izin, onay veya enabled değiştiremez. Canlı Qwen yürütmesi `live_verified` değildir.
+Durum: Policy/Gateway karar kapısı `verified`. Rust Executor kod/test `implemented`, `tested`. Faz 10 terminal/OS araçları ve Faz 11 browser araçları Registry'ye kayıtlıdır ve varsayılan kapalı kayıttan sonra yalnızca açıkça etkinleştirilen güvenli araçlar çalışır. Model risk, izin, onay veya enabled değiştiremez. Canlı Qwen yürütmesi `live_verified` değildir.
 
 Terminal güvenliği:
 - Serbest metin ve `sh -c` / `bash -c` yoktur.
@@ -105,6 +105,26 @@ Terminal güvenliği:
 - Audit çıktısında sır benzeri alanlar redakte edilir.
 
 Model `tool_calls` üretse bile bu tek başına yürütme değildir. Core çağrıları doğrular, Gateway karar üretir, Executor yalnızca izinli çağrıyı çalıştırır.
+
+## Browser güvenliği
+
+Browser araçları Faz 4 Policy Engine ve Faz 9 Executor arkasındadır. Model Firefox, geckodriver veya profile doğrudan erişemez.
+
+Uygulanan kontroller:
+
+- İzole MARATON Firefox profili; kullanıcı profili, cookie ve oturum açılmaz.
+- Yalnızca `http`/`https`. `file://` ve diğer tehlikeli şemalar reddedilir.
+- localhost, loopback, özel ağ, CGNAT, link-local ve metadata adresleri varsayılan kapalıdır.
+- Yönlendirme sonrası URL yeniden denetlenir.
+- Sayfa metni güvenilmeyen veridir. Prompt injection içeriği Policy, sistem promptu veya araç yetkisini değiştiremez.
+- DOM/metin çıktısında sır benzeri alanlar redakte edilir.
+- `browser.upload_file` ve `browser.download_file` `external_effect` sınıfındadır ve varsayılan deny kalır.
+- Yükleme proje scope dışına çıkamaz; çalıştırılabilir dosya yüklenmez veya indirilip çalıştırılmaz.
+- Rutin sayfa okuma observation sınıfındadır ve gereksiz onay istemez.
+
+Kalan sınır: DNS rebinding tam kapatılmamıştır. `browser.click` gönderim düğmesini Policy sınıfı olarak ayırmaz; otomatik gönderim kullanıcı hedefi ve mevcut Policy varsayımlarına bağlıdır. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
+
+Durum: kod/test `implemented`; canlı Qwen `live_verified` değil.
 
 ## Model araç keşfi
 

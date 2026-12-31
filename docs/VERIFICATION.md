@@ -60,7 +60,7 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 | --- | --- | --- |
 | File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; Faz 8 kapanışı yok |
 | Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok; canlı collector yoktur | arayüz `implemented`; canlı collector `not_implemented` |
-| Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır; Firefox açılmaz | arayüz `implemented`; canlı collector `not_implemented` |
+| Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır. Faz 11 Firefox runtime verification collector değildir | arayüz `implemented`; canlı collector `not_implemented` |
 | GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
 
 Browser kuralı mevcut kodda her durumda `NotImplemented` döner. GUI kuralı `NotImplemented` döner. Command collector henüz canlı değildir; bu nedenle `CommandOutput` kuralı saklanmış komut kanıtı olsun olmasın `NotImplemented` döner. Kalıcı command evidence veya dışarıdan sağlanan komut çıktısı güvenilir kanıt sayılmaz. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur.
@@ -104,7 +104,7 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 
 - Tool sonucunun `verified_success` üretmesi
 - Model stdout/stderr metninin bağımsız kanıt sayılması
-- Browser açma
+- Browser açmanın verification sayılması
 - GUI kontrolü
 - Kanıtsız `Verified`
 - Sahte collector başarısı
@@ -112,4 +112,4 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Qwen3.5-9B dışı model
 - Faz 8'in tamamlandığı iddiası
 
-Faz 9 kod/test kabulü tamamlandı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; bu Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Process/Command Evidence Collector canlı değildir; `CommandOutput` kuralı `NotImplemented` döner. Exit code 0 görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir.
+Faz 9 kod/test kabulü tamamlandı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; Faz 11 Firefox aracı çalıştırabilir; bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Process/Command Evidence Collector canlı değildir; `CommandOutput` kuralı `NotImplemented` döner. Browser Evidence Collector canlı değildir; `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı güvenilir collector ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir.

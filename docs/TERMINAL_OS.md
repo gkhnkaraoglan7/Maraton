@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Faz 10 `live_verified` değildir. Faz 8 geliştirme aşamasındadır. Faz 11 Browser ve Faz 12 GUI başlatılmadı.
+Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Faz 10 `live_verified` değildir. Faz 8 geliştirme aşamasındadır. Faz 11 Browser kod/test uygulandı; Faz 12 GUI başlatılmadı.
 
 ## Amaç
 

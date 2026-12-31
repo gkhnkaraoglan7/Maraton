@@ -1,6 +1,9 @@
 //! Merkezi Tool Registry, güvenli çağrı kapısı ve kontrollü yürütme.
 
 mod audit_store;
+mod browser_catalog;
+mod browser_policy;
+mod browser_runtime;
 mod cancel;
 mod discovery;
 mod execution;
@@ -20,6 +23,8 @@ pub use audit_store::{
     ExecutionAuditError, ExecutionAuditRecord, ExecutionAuditStore, FailingExecutionAuditStore,
     ReservationAttempt, SqliteExecutionAuditStore, StoredIdempotency, EXECUTION_SCHEMA_VERSION,
 };
+pub use browser_catalog::install_browser_catalog;
+pub use browser_policy::{validate_navigation_url, UrlPolicy};
 pub use cancel::ExecutionCancel;
 pub use discovery::{discover_tools_for_model, ModelToolView};
 pub use execution::{ExecutionResult, ExecutionStatus, InvokeRequest};
