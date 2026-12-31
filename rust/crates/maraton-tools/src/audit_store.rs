@@ -5,10 +5,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-pub const EXECUTION_SCHEMA_VERSION: i64 = 3;
+pub const EXECUTION_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandReceiptBinding {
+    pub execution_id: String,
+    pub task_id: String,
+    pub tool_id: String,
+    pub payload_sha256: String,
+    pub execution_status: String,
+    pub handler_invoked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserReceiptBinding {
     pub execution_id: String,
     pub task_id: String,
     pub tool_id: String,
@@ -199,6 +209,106 @@ impl SqliteExecutionAuditStore {
                 params![execution_id],
                 |row| {
                     Ok(CommandReceiptBinding {
+                        execution_id: row.get(0)?,
+                        task_id: row.get(1)?,
+                        tool_id: row.get(2)?,
+                        payload_sha256: row.get(3)?,
+                        execution_status: row.get(4)?,
+                        handler_invoked: row.get::<_, i64>(5)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| ExecutionAuditError(err.to_string()))
+    }
+
+    pub fn bind_browser_receipt(
+        &mut self,
+        binding: &BrowserReceiptBinding,
+    ) -> Result<(), ExecutionAuditError> {
+        if binding.execution_id.trim().is_empty()
+            || binding.task_id.trim().is_empty()
+            || !crate::browser_receipt::is_browser_observation_tool(&binding.tool_id)
+            || !binding.handler_invoked
+            || binding.payload_sha256.len() != 64
+            || !binding
+                .payload_sha256
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit())
+        {
+            return Err(ExecutionAuditError("browser makbuz bağı geçersiz".into()));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        let existing: Option<(String, String, String, String, i64)> = tx
+            .query_row(
+                "SELECT task_id, tool_id, payload_sha256, execution_status, handler_invoked
+                 FROM browser_execution_receipt WHERE execution_id = ?1",
+                params![binding.execution_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        if let Some((task_id, tool_id, payload_sha256, execution_status, handler_invoked)) =
+            existing
+        {
+            if task_id == binding.task_id
+                && tool_id == binding.tool_id
+                && payload_sha256 == binding.payload_sha256
+                && execution_status == binding.execution_status
+                && (handler_invoked != 0) == binding.handler_invoked
+            {
+                tx.commit()
+                    .map_err(|err| ExecutionAuditError(err.to_string()))?;
+                return Ok(());
+            }
+            return Err(ExecutionAuditError(
+                "aynı execution_id için farklı browser kanıtı reddedildi".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO browser_execution_receipt (
+                execution_id, task_id, tool_id, payload_sha256, execution_status,
+                handler_invoked, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                binding.execution_id,
+                binding.task_id,
+                binding.tool_id,
+                binding.payload_sha256,
+                binding.execution_status,
+                binding.handler_invoked as i64,
+                Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+            ],
+        )
+        .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        tx.commit()
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        Ok(())
+    }
+
+    pub fn browser_receipt(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<BrowserReceiptBinding>, ExecutionAuditError> {
+        self.connection
+            .query_row(
+                "SELECT execution_id, task_id, tool_id, payload_sha256, execution_status,
+                        handler_invoked
+                 FROM browser_execution_receipt WHERE execution_id = ?1",
+                params![execution_id],
+                |row| {
+                    Ok(BrowserReceiptBinding {
                         execution_id: row.get(0)?,
                         task_id: row.get(1)?,
                         tool_id: row.get(2)?,
@@ -650,6 +760,14 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), ExecutionAuditErr
         )
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
     }
+    if current < 4 {
+        migrate_to_v4(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+            params![4, Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)],
+        )
+        .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    }
     tx.commit()
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
     Ok(())
@@ -736,6 +854,26 @@ fn migrate_to_v3(tx: &rusqlite::Transaction<'_>) -> Result<(), ExecutionAuditErr
         );
         CREATE INDEX IF NOT EXISTS idx_command_receipt_task
             ON command_execution_receipt(task_id);
+        "#,
+    )
+    .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    Ok(())
+}
+
+fn migrate_to_v4(tx: &rusqlite::Transaction<'_>) -> Result<(), ExecutionAuditError> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS browser_execution_receipt (
+            execution_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            tool_id TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL,
+            execution_status TEXT NOT NULL,
+            handler_invoked INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_browser_receipt_task
+            ON browser_execution_receipt(task_id);
         "#,
     )
     .map_err(|err| ExecutionAuditError(err.to_string()))?;

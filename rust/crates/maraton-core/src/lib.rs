@@ -255,9 +255,16 @@ impl MaratonCore {
                         .map_err(|err| CoreError::Verification(err.to_string()))?;
                 }
                 VerificationRule::CommandOutput { .. } => {}
-                VerificationRule::BrowserSnapshot { .. } | VerificationRule::GuiState { .. } => {
+                VerificationRule::BrowserSnapshot { expected_url } => {
+                    if expected_url.trim().is_empty() {
+                        return Err(CoreError::Verification(
+                            "BrowserSnapshot kuralı beklenen URL ister".into(),
+                        ));
+                    }
+                }
+                VerificationRule::GuiState { .. } => {
                     return Err(CoreError::Verification(
-                        "yalnızca açık dosya veya komut doğrulama kuralı kabul edilir".into(),
+                        "GUI doğrulama kuralı bu fazda kabul edilmez".into(),
                     ));
                 }
             }
@@ -286,7 +293,9 @@ impl MaratonCore {
                     stdout_contains,
                 },
                 VerificationRule::BrowserSnapshot { expected_url } => {
-                    VerificationRule::BrowserSnapshot { expected_url }
+                    VerificationRule::BrowserSnapshot {
+                        expected_url: expected_url.trim().to_string(),
+                    }
                 }
                 VerificationRule::GuiState { expected_window } => {
                     VerificationRule::GuiState { expected_window }
@@ -323,6 +332,23 @@ impl MaratonCore {
         };
         self.verifier
             .collect_command(&receipt)
+            .map(|_| ())
+            .map_err(|err| CoreError::Verification(err.to_string()))
+    }
+
+    pub(crate) async fn collect_task_browser_evidence(
+        &mut self,
+        result: &maraton_tools::ExecutionResult,
+    ) -> Result<(), CoreError> {
+        if !maraton_tools::is_browser_observation_tool(&result.tool_id) || !result.handler_invoked {
+            return Ok(());
+        }
+        let receipt = match self.gateway.issue_browser_receipt(result).await {
+            Ok(receipt) => receipt,
+            Err(_) => return Ok(()),
+        };
+        self.verifier
+            .collect_browser(&receipt)
             .map(|_| ())
             .map_err(|err| CoreError::Verification(err.to_string()))
     }

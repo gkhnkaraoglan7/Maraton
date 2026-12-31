@@ -335,7 +335,15 @@ impl ToolHandler for BrowserHandler {
             .dispatch(&ctx.tool_id, &ctx.arguments, &ctx.cancel)
             .await
         {
-            Ok(value) => Ok(value),
+            Ok(value) => {
+                if crate::browser_receipt::is_browser_observation_tool(&ctx.tool_id) {
+                    runtime
+                        .capture_observation(&ctx.execution_id, &ctx.tool_id, &value, &ctx.cancel)
+                        .await
+                        .map_err(HandlerError::Failed)?;
+                }
+                Ok(value)
+            }
             Err(reason) if reason == "cancelled" => Err(HandlerError::Cancelled),
             Err(reason) if reason == "timeout" || reason == "download_timeout" => {
                 Err(HandlerError::TimedOut)

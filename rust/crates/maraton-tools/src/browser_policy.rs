@@ -50,6 +50,48 @@ pub fn validate_current_url(raw: &str, policy: &UrlPolicy) -> Result<(), String>
     validate_navigation_url(raw, policy).map(|_| ())
 }
 
+/// Saklanmış Browser Evidence URL'sini denetler. Üretim navigasyon politikasındaki
+/// şema, userinfo ve özel ağ kuralları durur; tarihsel loopback kaydı için
+/// loopback kabul edilir. Hostname için yeniden DNS çözülmez.
+pub fn validate_stored_browser_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("invalid_url".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("about:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("view-source:")
+    {
+        return Err("blocked_url_scheme".into());
+    }
+    let (scheme, rest) = split_scheme(trimmed).ok_or_else(|| "invalid_url".to_string())?;
+    if scheme != "http" && scheme != "https" {
+        return Err("blocked_url_scheme".into());
+    }
+    if rest.contains('@') {
+        return Err("url_userinfo_rejected".into());
+    }
+    let host = extract_host(rest).ok_or_else(|| "invalid_url".to_string())?;
+    if host.is_empty() {
+        return Err("invalid_url".into());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !ip.is_loopback() && !ip.is_unspecified() {
+            check_ip(
+                ip,
+                &UrlPolicy {
+                    allow_loopback: true,
+                },
+            )?;
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
 fn split_scheme(raw: &str) -> Option<(String, &str)> {
     let (scheme, rest) = raw.split_once("://")?;
     if scheme.is_empty() {

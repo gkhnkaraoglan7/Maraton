@@ -2,7 +2,10 @@ use crate::error::VerificationError;
 use crate::hash::sha256_hex;
 use crate::provenance::EvidenceProvenance;
 use crate::types::{Evidence, EvidenceType};
-use maraton_tools::{read_file_bytes, CommandExecutionReceipt, ProjectScope};
+use maraton_tools::{
+    is_browser_observation_tool, read_file_bytes, redact_secrets, validate_stored_browser_url,
+    BrowserExecutionReceipt, CommandExecutionReceipt, ProjectScope, BROWSER_CONTENT_LIMIT,
+};
 use serde_json::json;
 use std::path::{Component, Path, PathBuf};
 
@@ -225,18 +228,120 @@ pub struct BrowserEvidenceCollector;
 
 impl BrowserEvidenceCollector {
     pub fn collect_live(&self) -> Result<Evidence, VerificationError> {
-        Err(VerificationError::NotImplemented)
+        Err(VerificationError::Rejected(
+            "browser kanıtı yalnızca gerçek Browser Runtime makbuzundan üretilebilir".into(),
+        ))
+    }
+
+    pub fn collect_from_receipt(
+        &self,
+        receipt: &BrowserExecutionReceipt,
+    ) -> Result<Evidence, VerificationError> {
+        if !receipt.audit_matched() || !receipt.handler_invoked() {
+            return Err(VerificationError::Rejected(
+                "audit kaydı olmadan browser kanıtı üretilemez".into(),
+            ));
+        }
+        if !is_browser_observation_tool(receipt.tool_id()) {
+            return Err(VerificationError::Rejected(
+                "browser kanıtı yalnızca gerçek sayfa gözleminden üretilebilir".into(),
+            ));
+        }
+        if receipt.task_id().trim().is_empty() || receipt.execution_id().trim().is_empty() {
+            return Err(VerificationError::Invalid(
+                "task_id ve execution_id zorunludur".into(),
+            ));
+        }
+        if receipt.session_id_hash().len() != 64 {
+            return Err(VerificationError::Rejected(
+                "browser oturum kimliği geçersiz".into(),
+            ));
+        }
+        validate_stored_browser_url(receipt.url()).map_err(VerificationError::Security)?;
+        if receipt.content().len() > BROWSER_CONTENT_LIMIT && !receipt.content_truncated() {
+            return Err(VerificationError::Invalid(
+                "browser içerik boyutu sınırı aşıldı".into(),
+            ));
+        }
+        let payload = browser_payload(receipt);
+        let content = serde_json::to_string(&payload)
+            .map_err(|err| VerificationError::Invalid(err.to_string()))?;
+        let mut evidence = Evidence::issue(
+            receipt.task_id(),
+            EvidenceType::BrowserSnapshot,
+            receipt.tool_id(),
+            self.collector_id(),
+            content,
+            EvidenceProvenance::BrowserCollector,
+        );
+        evidence.collected_at = receipt.observed_at().to_string();
+        evidence.metadata = json!({
+            "task_id": receipt.task_id(),
+            "execution_id": receipt.execution_id(),
+            "tool_id": receipt.tool_id(),
+            "session_id_hash": receipt.session_id_hash(),
+            "url": receipt.url(),
+            "title": receipt.title(),
+            "content_hash": receipt.content_hash(),
+            "visible_text_hash": receipt.visible_text_hash(),
+            "dom_hash": receipt.dom_hash(),
+            "content_truncated": receipt.content_truncated(),
+            "content_complete": !receipt.content_truncated(),
+            "observed_at": receipt.observed_at(),
+            "timed_out": receipt.timed_out(),
+            "cancelled": receipt.cancelled(),
+            "execution_status": receipt.execution_status(),
+            "handler_invoked": receipt.handler_invoked(),
+            "audit_matched": receipt.audit_matched(),
+            "untrusted": true,
+        });
+        Ok(evidence)
+    }
+
+    pub fn ingest_stored(
+        &self,
+        _task_id: &str,
+        _source: &str,
+        _payload: &str,
+    ) -> Result<Evidence, VerificationError> {
+        let _ = self.collector_id();
+        Err(VerificationError::Rejected(
+            "doğrulanmamış browser çıktısı güvenilir kanıt olarak kabul edilmez".into(),
+        ))
     }
 }
 
 impl EvidenceCollector for BrowserEvidenceCollector {
     fn collector_id(&self) -> &'static str {
-        "stored-browser-evidence"
+        "browser-evidence-collector"
     }
 
     fn live_collection_supported(&self) -> bool {
-        false
+        true
     }
+}
+
+pub(crate) fn browser_payload(receipt: &BrowserExecutionReceipt) -> serde_json::Value {
+    json!({
+        "task_id": receipt.task_id(),
+        "execution_id": receipt.execution_id(),
+        "tool_id": receipt.tool_id(),
+        "session_id_hash": receipt.session_id_hash(),
+        "url": redact_secrets(receipt.url()),
+        "title": redact_secrets(receipt.title()),
+        "content": redact_secrets(receipt.content()),
+        "content_hash": crate::hash::sha256_hex(redact_secrets(receipt.content()).as_bytes()),
+        "visible_text_hash": receipt.visible_text_hash(),
+        "dom_hash": receipt.dom_hash(),
+        "content_truncated": receipt.content_truncated(),
+        "content_complete": !receipt.content_truncated(),
+        "observed_at": receipt.observed_at(),
+        "timed_out": receipt.timed_out(),
+        "cancelled": receipt.cancelled(),
+        "execution_status": receipt.execution_status(),
+        "handler_invoked": receipt.handler_invoked(),
+        "untrusted": true,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

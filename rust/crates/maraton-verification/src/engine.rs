@@ -11,7 +11,10 @@ use crate::types::{
     trusted_collector, untrusted_source, Evidence, EvidenceType, IntegrityStatus,
     VerificationRequest, VerificationResult, VerificationRule, VerificationStatus,
 };
-use maraton_tools::{CommandReceiptBinding, ExecutionAuditStore, SqliteExecutionAuditStore};
+use maraton_tools::{
+    is_browser_observation_tool, normalize_browser_url, validate_stored_browser_url,
+    BrowserReceiptBinding, CommandReceiptBinding, ExecutionAuditStore, SqliteExecutionAuditStore,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -67,6 +70,25 @@ impl VerificationEngine {
                 self.revalidate_command_evidence(&evidence)?;
                 self.ingest_evidence(evidence.clone())?;
                 self.audit(receipt.task_id(), "evidence_collected", "command")?;
+                Ok(evidence)
+            }
+            Err(error) => {
+                self.audit(receipt.task_id(), "evidence_rejected", &error.to_string())?;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn collect_browser(
+        &mut self,
+        receipt: &maraton_tools::BrowserExecutionReceipt,
+    ) -> Result<Evidence, VerificationError> {
+        match self.browser_collector.collect_from_receipt(receipt) {
+            Ok(evidence) => {
+                self.bind_browser_receipt(receipt, &evidence)?;
+                self.revalidate_browser_evidence(&evidence)?;
+                self.ingest_evidence(evidence.clone())?;
+                self.audit(receipt.task_id(), "evidence_collected", "browser")?;
                 Ok(evidence)
             }
             Err(error) => {
@@ -239,7 +261,32 @@ impl VerificationEngine {
                         );
                     }
                 }
-                EvidenceType::BrowserSnapshot | EvidenceType::GuiState => {
+                EvidenceType::BrowserSnapshot => {
+                    if item.provenance() == EvidenceProvenance::BrowserCollector
+                        && item.provenance_matches_collector()
+                        && trusted_collector(&item.collector_id)
+                    {
+                        if let Err(error) = self.revalidate_browser_evidence(item) {
+                            let _ = self.audit(
+                                &request.task_id,
+                                "evidence_rejected",
+                                &error.to_string(),
+                            );
+                            return VerificationResult::new(
+                                VerificationStatus::Failed,
+                                error.to_string(),
+                                Vec::new(),
+                            );
+                        }
+                    } else {
+                        let _ = self.audit(
+                            &request.task_id,
+                            "evidence_rejected",
+                            "canlı collector doğrulaması yok; kayıt güvenilir sayılmadı",
+                        );
+                    }
+                }
+                EvidenceType::GuiState => {
                     if item.provenance().is_trusted()
                         || self.live_collection_supported(item.evidence_type)
                     {
@@ -332,24 +379,8 @@ impl VerificationEngine {
                 stdout_contains.as_deref(),
                 evidence,
             ),
-            VerificationRule::BrowserSnapshot { .. } => {
-                if !self.browser_collector.live_collection_supported()
-                    && !evidence.iter().any(|item| {
-                        item.evidence_type == crate::types::EvidenceType::BrowserSnapshot
-                    })
-                {
-                    Err(VerificationResult::new(
-                        VerificationStatus::NotImplemented,
-                        "browser kanıt toplayıcısı bu fazda canlı çalışmaz",
-                        Vec::new(),
-                    ))
-                } else {
-                    Err(VerificationResult::new(
-                        VerificationStatus::NotImplemented,
-                        "browser doğrulaması bu fazda uygulanmadı",
-                        Vec::new(),
-                    ))
-                }
+            VerificationRule::BrowserSnapshot { expected_url } => {
+                self.evaluate_browser_rule(task_id, expected_url, evidence)
             }
             VerificationRule::GuiState { .. } => {
                 let _ = self.gui_collector.live_collection_supported();
@@ -649,6 +680,13 @@ impl VerificationEngine {
                 self.ensure_integrity(evidence)?;
                 self.revalidate_command_evidence(evidence)?;
             }
+            EvidenceProvenance::BrowserCollector => {
+                if !evidence.has_payload() {
+                    return Err(VerificationError::Rejected("boş kanıt reddedildi".into()));
+                }
+                self.ensure_integrity(evidence)?;
+                self.revalidate_browser_evidence(evidence)?;
+            }
             _ => {
                 return Err(VerificationError::Rejected(
                     "doğrulanmamış collector kökeni kabul edilmez".into(),
@@ -678,11 +716,16 @@ impl VerificationEngine {
                 evidence.collector_id = "command-evidence-collector".into();
                 Ok(evidence)
             }
-            EvidenceType::BrowserSnapshot | EvidenceType::GuiState => {
-                Err(VerificationError::Rejected(
-                    "kalıcı kayıt collector yeniden doğrulaması olmadan güven kazanamaz".into(),
-                ))
+            EvidenceType::BrowserSnapshot => {
+                self.ensure_integrity(&evidence)?;
+                self.revalidate_browser_evidence(&evidence)?;
+                evidence.provenance = EvidenceProvenance::BrowserCollector;
+                evidence.collector_id = "browser-evidence-collector".into();
+                Ok(evidence)
             }
+            EvidenceType::GuiState => Err(VerificationError::Rejected(
+                "kalıcı kayıt collector yeniden doğrulaması olmadan güven kazanamaz".into(),
+            )),
         }
     }
 
@@ -834,6 +877,313 @@ impl VerificationEngine {
         }
         store
             .bind_command_receipt(&CommandReceiptBinding {
+                execution_id: receipt.execution_id().to_string(),
+                task_id: receipt.task_id().to_string(),
+                tool_id: receipt.tool_id().to_string(),
+                payload_sha256: sha256_hex(content.as_bytes()),
+                execution_status: receipt.execution_status().to_string(),
+                handler_invoked: receipt.handler_invoked(),
+            })
+            .map_err(|err| VerificationError::Rejected(err.0))?;
+        Ok(())
+    }
+
+    fn evaluate_browser_rule(
+        &self,
+        task_id: &str,
+        expected_url: &str,
+        evidence: &[Evidence],
+    ) -> Result<Vec<String>, VerificationResult> {
+        let trusted: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| {
+                item.evidence_type == EvidenceType::BrowserSnapshot
+                    && item.task_id == task_id
+                    && item.provenance() == EvidenceProvenance::BrowserCollector
+                    && item.provenance_matches_collector()
+            })
+            .collect();
+        if trusted.is_empty() {
+            return Err(VerificationResult::new(
+                VerificationStatus::NotImplemented,
+                "browser çalıştırılmadı; doğrulanmış sayfa kanıtı yok",
+                Vec::new(),
+            ));
+        }
+        if expected_url.trim().is_empty() {
+            return Err(VerificationResult::new(
+                VerificationStatus::Failed,
+                "beklenen URL boş olamaz",
+                Vec::new(),
+            ));
+        }
+        let expected = normalize_browser_url(expected_url);
+        let mut matched = Vec::new();
+        let mut last_failure = None;
+        for item in &trusted {
+            if let Err(error) = self.revalidate_browser_evidence(item) {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    error.to_string(),
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            let payload: Value = serde_json::from_str(item.content.as_deref().unwrap_or(""))
+                .map_err(|_| {
+                    VerificationResult::new(
+                        VerificationStatus::Failed,
+                        "browser kanıtı bozuk",
+                        vec![item.evidence_id.clone()],
+                    )
+                })?;
+            if payload.get("task_id").and_then(Value::as_str) != Some(task_id) {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "kanıt farklı göreve ait",
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            let timed_out = payload
+                .get("timed_out")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cancelled = payload
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let execution_status = payload
+                .get("execution_status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if timed_out || cancelled || execution_status != "succeeded" {
+                last_failure = Some(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    if timed_out {
+                        "zaman aşımına uğrayan browser gözlemi doğrulanmış başarı üretmez"
+                    } else if cancelled {
+                        "iptal edilen browser gözlemi doğrulanmış başarı üretmez"
+                    } else {
+                        "başarısız browser yürütmesi doğrulanmış başarı üretmez"
+                    },
+                    vec![item.evidence_id.clone()],
+                ));
+                continue;
+            }
+            let observed = payload.get("url").and_then(Value::as_str).unwrap_or("");
+            if observed.trim().is_empty() {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "browser kanıtında URL yok",
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            if normalize_browser_url(observed) != expected {
+                last_failure = Some(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "gözlenen URL beklenen URL ile uyuşmuyor",
+                    vec![item.evidence_id.clone()],
+                ));
+                continue;
+            }
+            matched.push(item.evidence_id.clone());
+        }
+        if matched.is_empty() {
+            return Err(last_failure.unwrap_or_else(|| {
+                VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "browser kanıtı kuralı sağlamadı",
+                    trusted
+                        .iter()
+                        .map(|item| item.evidence_id.clone())
+                        .collect(),
+                )
+            }));
+        }
+        Ok(matched)
+    }
+
+    fn revalidate_browser_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {
+        if evidence.evidence_type != EvidenceType::BrowserSnapshot {
+            return Err(VerificationError::Rejected(
+                "browser kökeni browser kanıtı gerektirir".into(),
+            ));
+        }
+        if evidence.collector_id != "browser-evidence-collector"
+            && evidence.collector_id != "stored-browser-evidence"
+        {
+            return Err(VerificationError::Rejected(
+                "browser collector kimliği geçersiz".into(),
+            ));
+        }
+        if evidence.collector_id == "stored-browser-evidence" {
+            return Err(VerificationError::Rejected(
+                "saklanmış browser çıktısı canlı collector olmadan güven kazanamaz".into(),
+            ));
+        }
+        let payload: Value = serde_json::from_str(evidence.content.as_deref().unwrap_or(""))
+            .map_err(|_| VerificationError::Rejected("browser kanıtı bozuk".into()))?;
+        let execution_id = payload
+            .get("execution_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| VerificationError::Rejected("execution_id yok".into()))?;
+        let payload_task = payload.get("task_id").and_then(Value::as_str).unwrap_or("");
+        if payload_task != evidence.task_id {
+            return Err(VerificationError::Rejected(
+                "browser kanıtı task_id uyuşmuyor".into(),
+            ));
+        }
+        let payload_tool = payload.get("tool_id").and_then(Value::as_str).unwrap_or("");
+        if !is_browser_observation_tool(payload_tool) {
+            return Err(VerificationError::Rejected(
+                "browser kanıtı tool_id uyuşmuyor".into(),
+            ));
+        }
+        if payload.get("untrusted").and_then(Value::as_bool) != Some(true) {
+            return Err(VerificationError::Rejected(
+                "sayfa içeriği güvenilmeyen veri olarak işaretlenmelidir".into(),
+            ));
+        }
+        let session = payload
+            .get("session_id_hash")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if session.len() != 64 || !session.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err(VerificationError::Rejected(
+                "browser kanıtında oturum kimliği yok".into(),
+            ));
+        }
+        let url = payload.get("url").and_then(Value::as_str).unwrap_or("");
+        validate_stored_browser_url(url).map_err(VerificationError::Security)?;
+        let observed_at = payload
+            .get("observed_at")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if observed_at.is_empty() {
+            return Err(VerificationError::Rejected(
+                "browser kanıtında gözlem zamanı yok".into(),
+            ));
+        }
+        let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+        let truncated = payload
+            .get("content_truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let complete = payload
+            .get("content_complete")
+            .and_then(Value::as_bool)
+            .unwrap_or(!truncated);
+        if truncated && complete {
+            return Err(VerificationError::Rejected(
+                "kesilmiş içerik tam içerik olarak gösterilemez".into(),
+            ));
+        }
+        if content.len() > maraton_tools::BROWSER_CONTENT_LIMIT {
+            return Err(VerificationError::Rejected(
+                "browser içerik boyutu sınırı aşıldı".into(),
+            ));
+        }
+        if payload.get("content_hash").and_then(Value::as_str)
+            != Some(sha256_hex(content.as_bytes()).as_str())
+        {
+            return Err(VerificationError::Rejected(
+                "browser içerik hash değeri uyuşmuyor".into(),
+            ));
+        }
+        if let Some(visible) = payload.get("visible_text_hash").and_then(Value::as_str) {
+            if visible.len() != 64 || !visible.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                return Err(VerificationError::Rejected(
+                    "görünür metin hash değeri geçersiz".into(),
+                ));
+            }
+        }
+        if let Some(dom) = payload.get("dom_hash").and_then(Value::as_str) {
+            if dom.len() != 64 || !dom.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                return Err(VerificationError::Rejected(
+                    "DOM hash değeri geçersiz".into(),
+                ));
+            }
+        }
+        let payload_status = payload
+            .get("execution_status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let content_json = evidence.content.as_deref().unwrap_or("");
+        let payload_digest = sha256_hex(content_json.as_bytes());
+        if payload_digest != evidence.content_hash {
+            return Err(VerificationError::Rejected(
+                "kanıt hash bütünlüğü bozulmuş".into(),
+            ));
+        }
+        let store = SqliteExecutionAuditStore::open(&self.execution_root)
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let binding = store
+            .browser_receipt(execution_id)
+            .map_err(|err| VerificationError::Storage(err.0))?
+            .ok_or_else(|| {
+                VerificationError::Rejected(
+                    "execution audit kaydında browser payload bağı yok".into(),
+                )
+            })?;
+        if binding.payload_sha256 != payload_digest
+            || binding.task_id != evidence.task_id
+            || binding.tool_id != payload_tool
+            || !binding.handler_invoked
+            || binding.execution_status != payload_status
+        {
+            return Err(VerificationError::Rejected(
+                "browser payload özeti execution audit bağıyla uyuşmuyor".into(),
+            ));
+        }
+        let records = store
+            .records()
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let matched = records.iter().any(|record| {
+            record.execution_id == execution_id
+                && record.task_id == evidence.task_id
+                && record.tool_id == payload_tool
+                && record.handler_invoked
+                && record.execution_status == payload_status
+                && record.idempotency_result != "replayed"
+                && record.idempotency_result != "retry_blocked"
+        });
+        if !matched {
+            return Err(VerificationError::Rejected(
+                "execution audit kaydı browser kanıtıyla eşleşmiyor".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn bind_browser_receipt(
+        &self,
+        receipt: &maraton_tools::BrowserExecutionReceipt,
+        evidence: &Evidence,
+    ) -> Result<(), VerificationError> {
+        let content = evidence
+            .content
+            .as_deref()
+            .ok_or_else(|| VerificationError::Rejected("browser kanıtı içeriği yok".into()))?;
+        let mut store = SqliteExecutionAuditStore::open(&self.execution_root)
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let records = store
+            .records()
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let matched = records.iter().any(|record| {
+            record.execution_id == receipt.execution_id()
+                && record.task_id == receipt.task_id()
+                && record.tool_id == receipt.tool_id()
+                && record.handler_invoked
+                && record.execution_status == receipt.execution_status()
+                && record.idempotency_result != "replayed"
+                && record.idempotency_result != "retry_blocked"
+        });
+        if !matched {
+            return Err(VerificationError::Rejected(
+                "execution audit kaydı olmadan browser payload bağı kurulamaz".into(),
+            ));
+        }
+        store
+            .bind_browser_receipt(&BrowserReceiptBinding {
                 execution_id: receipt.execution_id().to_string(),
                 task_id: receipt.task_id().to_string(),
                 tool_id: receipt.tool_id().to_string(),

@@ -38,7 +38,7 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: geliştirme aşamasında. Faz tamamlanmış değildir.
-Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Browser/GUI/process collector eksikleri devam ediyor. Faz kapanışı yapılmadı.
+Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. GUI collector eksiktir. Faz kapanışı yapılmadı.
 
 MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 - Independent Verification Engine.
@@ -63,7 +63,7 @@ MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 Bu fazda canlı collector durumu:
 - File Evidence Collector: geliştirme kapsamında dosya varlığı, okuma, boyut, SHA-256 ve path scope kontrolü.
 - Process/Command: gerçek `terminal.run` yürütmesinden mühürlü makbuz ve Command Evidence üretilebilir; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz. Faz 8 kapanışı yoktur.
-- Browser: arayüz ve kanıt modeli; Firefox açılmaz; canlı collector tamamlanmış değildir.
+- Browser: gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz ve Browser Evidence üretilebilir; navigation tek başına kanıt sayılmaz; model URL iddiası kanıt değildir. GUI collector ve Faz 8 kapanışı yoktur.
 - GUI: arayüz ve kanıt modeli; mouse/klavye/ekran kontrolü yoktur; canlı collector tamamlanmış değildir.
 
 Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağımsız kanıt olmadan başarılı saymamalı.
@@ -140,7 +140,7 @@ Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 - Sayfa içeriğini karşılaştırma. Qwen araç çıktısını karşılaştırır; ayrı karşılaştırma motoru yoktur.
 - Dinamik sayfalarla çalışma. Kod/test: `browser.wait` selector/metin/URL koşulu, timeout ve iptal.
 - Görsel ve yapısal tarayıcı kontrolü. Kod/test: screenshot dosyası ve hash. Verification kanıtı değildir.
-Kabul: Browser sonucu `verified_success` üretmez. Canlı browser collector `NotImplemented` kalır.
+Kabul: Browser sonucu `verified_success` üretmez. Verification ancak gerçek Browser Evidence ve bağımsız `BrowserSnapshot` kuralıyla `Verified` üretebilir.
 Faz 12 – Computer Use & GUI Intelligence
 Durum: henüz başlatılmadı.
 - Ekran görüntüsü alma.

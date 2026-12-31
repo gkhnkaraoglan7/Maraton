@@ -1,4 +1,7 @@
 use crate::audit_store::{record_from_result, ExecutionAuditStore, SqliteExecutionAuditStore};
+use crate::browser_receipt::{
+    is_browser_observation_tool, observation_matches_output, BrowserExecutionReceipt,
+};
 use crate::cancel::ExecutionCancel;
 use crate::command_receipt::{outcome_from_output, CommandExecutionReceipt};
 use crate::discovery::{discover_tools_for_model, ModelToolView};
@@ -225,6 +228,44 @@ impl ToolGateway {
                 .ok()
                 .and_then(|guard| guard.recorded_outcome(execution_id))
         })
+    }
+
+    pub async fn issue_browser_receipt(
+        &self,
+        result: &ExecutionResult,
+    ) -> Result<BrowserExecutionReceipt, String> {
+        if !is_browser_observation_tool(&result.tool_id) {
+            return Err("browser makbuzu yalnızca gerçek sayfa gözleminden üretilir".into());
+        }
+        let records = self.execution_audit_records()?;
+        let audit_matched = records.iter().any(|record| {
+            record.execution_id == result.execution_id
+                && record.task_id == result.task_id
+                && record.tool_id == result.tool_id
+                && record.handler_invoked
+                && record.execution_status == result.status.as_str()
+                && record.idempotency_result != "replayed"
+                && record.idempotency_result != "retry_blocked"
+        });
+        let recorded = self
+            .recorded_browser_observation(&result.execution_id)
+            .await
+            .ok_or_else(|| "gerçek browser gözlemi olmadan makbuz üretilemez".to_string())?;
+        if let Some(output) = result.output.as_ref() {
+            if !observation_matches_output(&recorded, output) {
+                return Err("çağıran çıktısı gerçek browser gözlemiyle uyuşmuyor".into());
+            }
+        }
+        BrowserExecutionReceipt::issue(result, &recorded, audit_matched)
+    }
+
+    async fn recorded_browser_observation(
+        &self,
+        execution_id: &str,
+    ) -> Option<crate::browser_receipt::BrowserObservation> {
+        let runtime = self.browser_runtime.as_ref()?;
+        let guard = runtime.lock().await;
+        guard.recorded_observation(execution_id)
     }
 
     pub fn policy(&self) -> &PolicyEngine {

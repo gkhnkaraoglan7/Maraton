@@ -1,9 +1,15 @@
 use crate::browser_policy::{validate_current_url, validate_navigation_url, UrlPolicy};
+use crate::browser_receipt::{
+    hash_session_id, is_browser_observation_tool, sha256_hex, BrowserObservation,
+    BROWSER_CONTENT_LIMIT,
+};
 use crate::cancel::ExecutionCancel;
 use crate::os_scope::{redact_secrets, ProjectScope};
+use chrono::{SecondsFormat, Utc};
 use reqwest::Client;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
@@ -34,6 +40,7 @@ pub struct BrowserRuntime {
     session_id: Option<String>,
     firefox_pid: Option<u32>,
     client: Client,
+    observations: HashMap<String, BrowserObservation>,
 }
 
 impl BrowserRuntime {
@@ -64,7 +71,81 @@ impl BrowserRuntime {
             session_id: None,
             firefox_pid: None,
             client,
+            observations: HashMap::new(),
         })
+    }
+
+    pub fn recorded_observation(&self, execution_id: &str) -> Option<BrowserObservation> {
+        self.observations.get(execution_id).cloned()
+    }
+
+    pub async fn capture_observation(
+        &mut self,
+        execution_id: &str,
+        tool_id: &str,
+        output: &Value,
+        cancel: &ExecutionCancel,
+    ) -> Result<(), String> {
+        if !is_browser_observation_tool(tool_id) {
+            return Err("gözlem aracı değil".into());
+        }
+        if execution_id.trim().is_empty() {
+            return Err("execution_id yok".into());
+        }
+        let session_id = self
+            .session_id
+            .clone()
+            .ok_or_else(|| "browser_not_running".to_string())?;
+        let metadata = self.page_metadata_inner(cancel).await?;
+        let url = metadata
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = metadata
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if url.trim().is_empty() {
+            return Err("gözlenen URL yok".into());
+        }
+        if let Some(claimed) = output.pointer("/metadata/url").and_then(Value::as_str) {
+            if claimed != url {
+                return Err("çıktı URL'si runtime gözlemiyle uyuşmuyor".into());
+            }
+        }
+        if let Some(claimed) = output.pointer("/metadata/title").and_then(Value::as_str) {
+            if claimed != title {
+                return Err("çıktı başlığı runtime gözlemiyle uyuşmuyor".into());
+            }
+        }
+        let (content, truncated, _visible_text_hash, _dom_hash) =
+            observation_content(tool_id, output)?;
+        let content = redact_secrets(&content);
+        let truncated = truncated || content.len() > BROWSER_CONTENT_LIMIT;
+        let content = if content.len() > BROWSER_CONTENT_LIMIT {
+            content.chars().take(BROWSER_CONTENT_LIMIT).collect()
+        } else {
+            content
+        };
+        let visible_text_hash = matches!(tool_id, "browser.get_page" | "browser.get_visible_text")
+            .then(|| sha256_hex(content.as_bytes()));
+        let dom_hash = (tool_id == "browser.get_dom").then(|| sha256_hex(content.as_bytes()));
+        self.observations.insert(
+            execution_id.to_string(),
+            BrowserObservation {
+                session_id_hash: hash_session_id(&session_id),
+                url,
+                title,
+                content,
+                content_truncated: truncated,
+                visible_text_hash,
+                dom_hash,
+                observed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            },
+        );
+        Ok(())
     }
 
     pub fn allow_loopback_for_tests(&mut self) {
@@ -1414,3 +1495,72 @@ if (!el) throw new Error('element_not_found');
 el.scrollBy(arguments[1] || 0, arguments[2] || 0);
 return true;
 "#;
+
+fn observation_content(
+    tool_id: &str,
+    output: &Value,
+) -> Result<(String, bool, Option<String>, Option<String>), String> {
+    match tool_id {
+        "browser.get_page" => {
+            let text = output
+                .get("visible_text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let hash = sha256_hex(text.as_bytes());
+            Ok((text.clone(), text.len() >= TEXT_LIMIT, Some(hash), None))
+        }
+        "browser.get_visible_text" => {
+            let text = output
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let truncated = output
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(text.len() >= TEXT_LIMIT);
+            let hash = sha256_hex(text.as_bytes());
+            Ok((text, truncated, Some(hash), None))
+        }
+        "browser.get_dom" => {
+            let dom = output
+                .get("dom")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let truncated = output
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let hash = sha256_hex(dom.as_bytes());
+            Ok((dom, truncated, None, Some(hash)))
+        }
+        "browser.get_accessibility_tree" => {
+            let tree = output
+                .get("tree")
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            Ok((tree, false, None, None))
+        }
+        "browser.get_page_metadata" => {
+            let title = output
+                .pointer("/metadata/title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Ok((title, false, None, None))
+        }
+        "browser.get_screenshot" => {
+            let digest = output
+                .get("sha256")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "screenshot hash yok".to_string())?;
+            if digest.len() != 64 {
+                return Err("screenshot hash geçersiz".into());
+            }
+            Ok((digest.to_string(), false, None, None))
+        }
+        _ => Err("gözlem aracı değil".into()),
+    }
+}

@@ -141,8 +141,11 @@ Browser aracının `Succeeded` dönmesi görevin doğrulandığı anlamına gelm
 
 - Browser araçları `verified_success` üretmez.
 - Model kendi başarısını doğrulanmış işaretleyemez.
-- Canlı Browser Evidence Collector `NotImplemented` kalır.
-- Screenshot veya DOM, güvenilir collector ve provenance olmadan verification kanıtı değildir.
+- Browser Evidence yalnızca gerçek WebDriver sayfa gözleminden, Gateway makbuzu ve audit bağıyla üretilir.
+- Navigation, click, type veya upload tek başına doğrulanmış sayfa kanıtı değildir.
+- Sayfa içeriği güvenilmeyen dış veridir; sayfadaki prompt-injection metni MARATON talimatı sayılmaz.
+- Screenshot veya DOM, makbuz ve provenance olmadan verification kanıtı değildir.
+- Üretim URL Policy localhost ve özel ağı engeller.
 - `ExecutionResult` ile `VerificationResult` ayrıdır.
 
 Faz 8 provenance sınırı değiştirilmedi. Ayrıntı: [VERIFICATION.md](VERIFICATION.md).

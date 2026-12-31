@@ -8,9 +8,10 @@ use maraton_verification::{
 };
 use serde_json::json;
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,9 +30,39 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
-async fn browser_lock() -> tokio::sync::MutexGuard<'static, ()> {
+struct BrowserFileLock {
+    file: fs::File,
+}
+
+impl Drop for BrowserFileLock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+struct BrowserTestGuard {
+    _tokio: tokio::sync::MutexGuard<'static, ()>,
+    _file: BrowserFileLock,
+}
+
+async fn browser_lock() -> BrowserTestGuard {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    LOCK.lock().await
+    let tokio_guard = LOCK.lock().await;
+    let path = std::env::temp_dir().join("maraton-browser-firefox.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    assert_eq!(rc, 0, "firefox test kilidi alınamadı");
+    BrowserTestGuard {
+        _tokio: tokio_guard,
+        _file: BrowserFileLock { file },
+    }
 }
 
 fn observe() -> HashSet<String> {
