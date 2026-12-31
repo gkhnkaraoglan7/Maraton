@@ -31,6 +31,10 @@ pub struct VerificationEngine {
     gui_collector: GuiEvidenceCollector,
     gui_observer: Arc<dyn GuiObserver>,
     execution_root: PathBuf,
+    #[cfg(any(test, feature = "test-support"))]
+    fail_gui_collected_audit: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    fail_gui_rollback: bool,
 }
 
 impl VerificationEngine {
@@ -49,6 +53,10 @@ impl VerificationEngine {
             gui_collector: GuiEvidenceCollector,
             gui_observer: default_observer(),
             execution_root: root.to_path_buf(),
+            #[cfg(any(test, feature = "test-support"))]
+            fail_gui_collected_audit: false,
+            #[cfg(any(test, feature = "test-support"))]
+            fail_gui_rollback: false,
         })
     }
 
@@ -60,6 +68,16 @@ impl VerificationEngine {
         let mut engine = Self::open(root)?;
         engine.gui_observer = observer;
         Ok(engine)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_gui_collected_audit(&mut self) {
+        self.fail_gui_collected_audit = true;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_gui_rollback(&mut self) {
+        self.fail_gui_rollback = true;
     }
 
     pub fn file_scope_root(&self) -> &Path {
@@ -128,15 +146,19 @@ impl VerificationEngine {
             return Err(VerificationError::NotImplemented);
         }
         let observation_id = format!("gui-{}", Uuid::new_v4().simple());
+        crate::gui::validate_observation_id(&observation_id)?;
         let gui_dir = self.execution_root.join("evidence").join("gui");
         fs::create_dir_all(&gui_dir).map_err(|err| VerificationError::Io(err.to_string()))?;
-        let observation = match self.gui_observer.observe(&gui_dir) {
+        let capture_path = crate::gui::expected_capture_path(&gui_dir, &observation_id);
+        let observation = match self.gui_observer.observe(&gui_dir, &observation_id) {
             Ok(observation) => observation,
             Err(error) => {
+                let _ = fs::remove_file(&capture_path);
                 let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
                 return Err(error);
             }
         };
+        let _ = fs::remove_file(&capture_path);
         if observation.session_id_hash != self.gui_observer.session_binding() {
             let _ = self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor");
             return Err(VerificationError::Rejected(
@@ -144,7 +166,6 @@ impl VerificationEngine {
             ));
         }
         if let Err(error) = crate::gui::validate_observation(&observation) {
-            let _ = fs::remove_file(gui_dir.join("screenshot.png"));
             let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
             return Err(error);
         }
@@ -159,10 +180,6 @@ impl VerificationEngine {
                 let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
                 return Err(error);
             }
-        }
-        let helper_shot = gui_dir.join("screenshot.png");
-        if helper_shot != screenshot_path {
-            let _ = fs::remove_file(helper_shot);
         }
         let screenshot_ref = format!("evidence/gui/{screenshot_name}");
         let collected = self.gui_collector.collect_from_observation(
@@ -192,19 +209,94 @@ impl VerificationEngine {
             return Err(error);
         }
         if let Err(error) = self.revalidate_gui_evidence(&evidence) {
-            let _ = self.store.delete_gui_receipt(&observation_id);
-            let _ = fs::remove_file(&screenshot_path);
+            self.rollback_gui_collection(
+                task_id,
+                &observation_id,
+                &evidence.evidence_id,
+                &screenshot_path,
+            )?;
             let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
             return Err(error);
         }
         if let Err(error) = self.ingest_evidence(evidence.clone()) {
-            let _ = self.store.delete_gui_receipt(&observation_id);
-            let _ = fs::remove_file(&screenshot_path);
+            self.rollback_gui_collection(
+                task_id,
+                &observation_id,
+                &evidence.evidence_id,
+                &screenshot_path,
+            )?;
             let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
             return Err(error);
         }
-        self.audit(task_id, "evidence_collected", "gui")?;
+        if let Err(error) = self.write_gui_collected_audit(task_id) {
+            self.rollback_gui_collection(
+                task_id,
+                &observation_id,
+                &evidence.evidence_id,
+                &screenshot_path,
+            )?;
+            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            return Err(error);
+        }
         Ok(evidence)
+    }
+
+    fn write_gui_collected_audit(&mut self, task_id: &str) -> Result<(), VerificationError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_gui_collected_audit {
+            self.fail_gui_collected_audit = false;
+            return Err(VerificationError::Storage(
+                "GUI evidence_collected audit yazılamadı".into(),
+            ));
+        }
+        self.audit(task_id, "evidence_collected", "gui")
+    }
+
+    fn rollback_gui_collection(
+        &mut self,
+        task_id: &str,
+        observation_id: &str,
+        evidence_id: &str,
+        screenshot_path: &Path,
+    ) -> Result<(), VerificationError> {
+        let mut rollback_error = None;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_gui_rollback {
+            self.fail_gui_rollback = false;
+            rollback_error = Some(VerificationError::Storage("GUI rollback başarısız".into()));
+        } else if let Err(error) =
+            self.store
+                .rollback_gui_observation(task_id, observation_id, evidence_id)
+        {
+            rollback_error = Some(error);
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        if let Err(error) =
+            self.store
+                .rollback_gui_observation(task_id, observation_id, evidence_id)
+        {
+            rollback_error = Some(error);
+        }
+        if screenshot_path.exists() {
+            if let Err(error) = fs::remove_file(screenshot_path) {
+                let wrapped = VerificationError::Io("GUI screenshot rollback silinemedi".into());
+                if rollback_error.is_none() {
+                    rollback_error = Some(wrapped);
+                }
+                let _ = error;
+            }
+        }
+        if let Some(error) = rollback_error {
+            if let Err(audit_error) =
+                self.audit(task_id, "evidence_rollback_failed", &error.to_string())
+            {
+                return Err(VerificationError::Storage(format!(
+                    "{error}; rollback audit yazılamadı: {audit_error}"
+                )));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn collect_file(

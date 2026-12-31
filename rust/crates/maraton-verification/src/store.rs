@@ -160,15 +160,27 @@ impl EvidenceStore {
         Ok(())
     }
 
-    pub(crate) fn delete_gui_receipt(
+    pub(crate) fn rollback_gui_observation(
         &mut self,
+        task_id: &str,
         observation_id: &str,
+        evidence_id: &str,
     ) -> Result<(), VerificationError> {
-        self.connection
-            .execute(
-                "DELETE FROM gui_observation_receipt WHERE observation_id = ?1",
-                params![observation_id],
-            )
+        let tx = self
+            .connection
+            .transaction()
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.execute(
+            "DELETE FROM evidence WHERE evidence_id = ?1 AND task_id = ?2",
+            params![evidence_id, task_id],
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.execute(
+            "DELETE FROM gui_observation_receipt WHERE observation_id = ?1 AND task_id = ?2",
+            params![observation_id, task_id],
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.commit()
             .map_err(|err| VerificationError::Storage(err.to_string()))?;
         Ok(())
     }

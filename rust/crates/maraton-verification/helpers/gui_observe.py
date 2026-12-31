@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 SCREENSHOT_LIMIT = 16 * 1024 * 1024
+OBSERVATION_ID_RE = re.compile(r"^gui-[0-9a-f]{32}$")
 
 
 def fail(message: str) -> None:
@@ -124,6 +126,12 @@ def read_nofollow(path: Path) -> bytes:
     return data
 
 
+def capture_name(observation_id: str) -> str:
+    if not OBSERVATION_ID_RE.fullmatch(observation_id):
+        fail("observation kimliği geçersiz")
+    return f"{observation_id}.capture.png"
+
+
 def write_exclusive(path: Path, data: bytes) -> None:
     flags = (
         os.O_WRONLY
@@ -139,13 +147,25 @@ def write_exclusive(path: Path, data: bytes) -> None:
     try:
         written = 0
         while written < len(data):
-            written += os.write(fd, data[written:])
+            chunk = os.write(fd, data[written:])
+            if chunk <= 0:
+                raise OSError("short write")
+            written += chunk
         os.fsync(fd)
-    finally:
-        os.close(fd)
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        fail("screenshot hedefi yazılamadı")
+    os.close(fd)
 
 
-def capture_screenshot(dest: Path) -> Path:
+def capture_screenshot(dest: Path, observation_id: str) -> Path:
     try:
         import dbus
         from dbus.mainloop.glib import DBusGMainLoop
@@ -186,11 +206,7 @@ def capture_screenshot(dest: Path) -> Path:
         fail("portal screenshot başarısız")
     source = portal_source(str(result["uri"]))
     data = read_nofollow(source)
-    target = dest / "screenshot.png"
-    if target.exists() or target.is_symlink():
-        if target.is_symlink() or not target.is_file():
-            fail("screenshot hedefi güvenli dosya değil")
-        target.unlink()
+    target = dest / capture_name(observation_id)
     write_exclusive(target, data)
     if source.parent.name in {"Resimler", "Pictures"} and source.name.startswith(
         "Screenshot"
@@ -203,16 +219,18 @@ def capture_screenshot(dest: Path) -> Path:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        fail("hedef dizin gerekli")
+    if len(sys.argv) != 3:
+        fail("hedef dizin ve observation kimliği gerekli")
     dest = Path(sys.argv[1])
+    observation_id = sys.argv[2]
+    capture_name(observation_id)
     dest.mkdir(parents=True, exist_ok=True)
     if dest.is_symlink() or not dest.is_dir():
         fail("hedef dizin geçersiz")
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         fail("GUI oturumu yok")
     focused, windows, elements = observe_windows()
-    screenshot = capture_screenshot(dest)
+    screenshot = capture_screenshot(dest, observation_id)
     print(
         json.dumps(
             {
@@ -220,6 +238,7 @@ def main() -> None:
                 "focused_window": focused,
                 "windows": windows,
                 "ui_elements": elements,
+                "observation_id": observation_id,
                 "screenshot_path": str(screenshot),
             },
             ensure_ascii=False,

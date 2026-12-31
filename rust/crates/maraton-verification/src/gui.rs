@@ -34,7 +34,11 @@ pub struct GuiObservation {
 pub trait GuiObserver: Send + Sync {
     fn live_available(&self) -> bool;
     fn session_binding(&self) -> String;
-    fn observe(&self, screenshot_dir: &Path) -> Result<GuiObservation, VerificationError>;
+    fn observe(
+        &self,
+        screenshot_dir: &Path,
+        observation_id: &str,
+    ) -> Result<GuiObservation, VerificationError>;
 }
 
 pub struct LiveGuiObserver;
@@ -60,23 +64,31 @@ impl GuiObserver for LiveGuiObserver {
         session_id_hash()
     }
 
-    fn observe(&self, screenshot_dir: &Path) -> Result<GuiObservation, VerificationError> {
+    fn observe(
+        &self,
+        screenshot_dir: &Path,
+        observation_id: &str,
+    ) -> Result<GuiObservation, VerificationError> {
         if !self.live_available() {
             return Err(VerificationError::NotImplemented);
         }
+        validate_observation_id(observation_id)?;
         fs::create_dir_all(screenshot_dir)
             .map_err(|_| VerificationError::Io("GUI gözlem dizini hazırlanamadı".into()))?;
+        let capture_path = expected_capture_path(screenshot_dir, observation_id);
         let helper = screenshot_dir.join(format!("observe_helper_{}.py", Uuid::new_v4().simple()));
         let helper_file = write_exclusive_private_file(&helper, HELPER_SOURCE.as_bytes())?;
-        let helper_guard = HelperFileGuard {
+        let mut helper_guard = HelperFileGuard {
             file: Some(helper_file),
-            path: helper,
+            helper_path: helper,
+            capture_path: capture_path.clone(),
         };
         keep_fd_inheritable(helper_guard.file.as_ref().expect("helper fd"))?;
         let helper_fd = helper_guard.file.as_ref().expect("helper fd").as_raw_fd();
         let mut child = Command::new(PYTHON)
             .arg(format!("/proc/self/fd/{helper_fd}"))
             .arg(screenshot_dir)
+            .arg(observation_id)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -95,7 +107,6 @@ impl GuiObserver for LiveGuiObserver {
                     let _ = child.wait();
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
-                    let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
                     return Err(VerificationError::Io(
                         "GUI gözlem yardımcısı zaman aşımına uğradı".into(),
                     ));
@@ -106,7 +117,6 @@ impl GuiObserver for LiveGuiObserver {
                     let _ = child.wait();
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
-                    let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
                     return Err(VerificationError::Io(
                         "GUI gözlem yardımcısı beklenemedi".into(),
                     ));
@@ -115,40 +125,58 @@ impl GuiObserver for LiveGuiObserver {
         };
         let stdout = stdout_reader.join().unwrap_or_default();
         let _stderr = stderr_reader.join().unwrap_or_default();
+        helper_guard.keep_capture();
         drop(helper_guard);
         if !status.success() {
-            let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+            let _ = fs::remove_file(&capture_path);
             return Err(VerificationError::Io(helper_failure_message(&stdout)));
         }
         let parsed: HelperOutput = match serde_json::from_slice(&stdout) {
             Ok(parsed) => parsed,
             Err(_) => {
-                let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+                let _ = fs::remove_file(&capture_path);
                 return Err(VerificationError::Invalid(
                     "GUI gözlem çıktısı bozuk".into(),
                 ));
             }
         };
         if !parsed.ok {
-            let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+            let _ = fs::remove_file(&capture_path);
             return Err(VerificationError::Io(
                 parsed
                     .error
                     .unwrap_or_else(|| "GUI gözlemi başarısız".into()),
             ));
         }
-        let screenshot_path = parsed
-            .screenshot_path
-            .map(PathBuf::from)
-            .unwrap_or_else(|| screenshot_dir.join("screenshot.png"));
-        let screenshot_png = match read_png_nofollow(screenshot_dir, &screenshot_path) {
+        if parsed.observation_id.as_deref() != Some(observation_id) {
+            let _ = fs::remove_file(&capture_path);
+            return Err(VerificationError::Security(
+                "helper observation kimliği eşleşmiyor".into(),
+            ));
+        }
+        let screenshot_path = match parsed.screenshot_path.as_deref() {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let _ = fs::remove_file(&capture_path);
+                return Err(VerificationError::Security(
+                    "helper screenshot yolu yok".into(),
+                ));
+            }
+        };
+        if let Err(error) =
+            validate_helper_capture_path(screenshot_dir, observation_id, &screenshot_path)
+        {
+            let _ = fs::remove_file(&capture_path);
+            return Err(error);
+        }
+        let screenshot_png = match read_png_nofollow(screenshot_dir, &capture_path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+                let _ = fs::remove_file(&capture_path);
                 return Err(error);
             }
         };
-        let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+        let _ = fs::remove_file(&capture_path);
         let observation = GuiObservation {
             session_id_hash: session_id_hash(),
             collected_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -172,6 +200,7 @@ struct HelperOutput {
     windows: Option<Vec<String>>,
     ui_elements: Option<Vec<String>>,
     screenshot_path: Option<String>,
+    observation_id: Option<String>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -217,7 +246,12 @@ impl GuiObserver for FakeGuiObserver {
         self.session_binding.clone()
     }
 
-    fn observe(&self, screenshot_dir: &Path) -> Result<GuiObservation, VerificationError> {
+    fn observe(
+        &self,
+        screenshot_dir: &Path,
+        observation_id: &str,
+    ) -> Result<GuiObservation, VerificationError> {
+        validate_observation_id(observation_id)?;
         if let Some(reason) = &self.error {
             return Err(VerificationError::Io(reason.clone()));
         }
@@ -382,14 +416,74 @@ fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
 
 struct HelperFileGuard {
     file: Option<File>,
-    path: PathBuf,
+    helper_path: PathBuf,
+    capture_path: PathBuf,
+}
+
+impl HelperFileGuard {
+    fn keep_capture(&mut self) {
+        self.capture_path = PathBuf::new();
+    }
 }
 
 impl Drop for HelperFileGuard {
     fn drop(&mut self) {
         self.file.take();
-        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(&self.helper_path);
+        if !self.capture_path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.capture_path);
+        }
     }
+}
+
+pub(crate) fn validate_observation_id(observation_id: &str) -> Result<(), VerificationError> {
+    let valid = observation_id.len() == 36
+        && observation_id.starts_with("gui-")
+        && observation_id[4..]
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase());
+    if valid {
+        Ok(())
+    } else {
+        Err(VerificationError::Security(
+            "observation kimliği geçersiz".into(),
+        ))
+    }
+}
+
+pub(crate) fn expected_capture_path(screenshot_dir: &Path, observation_id: &str) -> PathBuf {
+    screenshot_dir.join(format!("{observation_id}.capture.png"))
+}
+
+pub(crate) fn validate_helper_capture_path(
+    screenshot_dir: &Path,
+    observation_id: &str,
+    reported: &Path,
+) -> Result<(), VerificationError> {
+    validate_observation_id(observation_id)?;
+    let expected = expected_capture_path(screenshot_dir, observation_id);
+    let reported_name = reported.file_name().and_then(|name| name.to_str());
+    let expected_name = expected.file_name().and_then(|name| name.to_str());
+    if reported_name != expected_name {
+        return Err(VerificationError::Security(
+            "helper screenshot yolu observation kimliğiyle eşleşmiyor".into(),
+        ));
+    }
+    let scope = screenshot_dir
+        .canonicalize()
+        .map_err(|_| VerificationError::Io("GUI gözlem dizini doğrulanamadı".into()))?;
+    let reported_canon = reported
+        .canonicalize()
+        .map_err(|_| VerificationError::Security("helper screenshot yolu geçersiz".into()))?;
+    let expected_canon = expected
+        .canonicalize()
+        .map_err(|_| VerificationError::Security("beklenen screenshot dosyası yok".into()))?;
+    if reported_canon != expected_canon || !reported_canon.starts_with(&scope) {
+        return Err(VerificationError::Security(
+            "helper screenshot yolu collector dizini dışında".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn write_exclusive_private_file(
@@ -585,5 +679,19 @@ mod tests {
         let mut restore = fs::metadata(&dir).unwrap().permissions();
         restore.set_mode(0o700);
         fs::set_permissions(&dir, restore).unwrap();
+    }
+
+    #[test]
+    fn helper_capture_path_must_match_observation_id() {
+        let dir = temp_dir("capture-path");
+        let observation_id = "gui-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let expected = expected_capture_path(&dir, observation_id);
+        fs::write(&expected, b"png").unwrap();
+        validate_helper_capture_path(&dir, observation_id, &expected).unwrap();
+        let other = dir.join("gui-ffffffffffffffffffffffffffffffff.capture.png");
+        fs::write(&other, b"other").unwrap();
+        let err = validate_helper_capture_path(&dir, observation_id, &other).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert_eq!(file_hash(&other), sha256_hex(b"other"));
     }
 }

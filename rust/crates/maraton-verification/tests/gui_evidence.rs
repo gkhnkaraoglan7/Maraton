@@ -5,7 +5,9 @@ use maraton_verification::{
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
+use std::thread;
 
 const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -28,16 +30,35 @@ fn temp_root(name: &str) -> PathBuf {
 }
 
 fn observation(window: &str) -> GuiObservation {
+    observation_with_png(window, TINY_PNG)
+}
+
+fn observation_with_png(window: &str, png: &[u8]) -> GuiObservation {
     GuiObservation {
         session_id_hash: sha256_hex(b"test-session"),
         collected_at: maraton_verification::now_rfc3339(),
         focused_window: window.into(),
         windows: vec![window.into(), "Other".into()],
         ui_elements: vec!["button:Save".into()],
-        screenshot_png: TINY_PNG.to_vec(),
+        screenshot_png: png.to_vec(),
         observation_ok: true,
         failure_reason: None,
     }
+}
+
+fn png_with_trailer(trailer: u8) -> Vec<u8> {
+    let mut png = TINY_PNG.to_vec();
+    png.push(trailer);
+    png
+}
+
+fn sqlite_count(root: &Path, sql: &str) -> i64 {
+    let con = Connection::open(evidence_db(root)).unwrap();
+    con.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn helper_module_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("helpers/gui_observe.py")
 }
 
 fn engine_with(root: &Path, observer: FakeGuiObserver) -> VerificationEngine {
@@ -667,4 +688,306 @@ fn computer_use_is_not_part_of_gui_collector_phase() {
         "phase_12_dependency"
     );
     assert!(maraton_verification::GUI_COLLECTOR_PHASE != "phase_12_dependency");
+}
+
+#[test]
+fn preexisting_capture_file_hash_is_unchanged() {
+    let root = temp_root("capture-exists");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let observation_id = "gui-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    fs::write(&capture, b"original-capture-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&capture).unwrap());
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_exclusive(pathlib.Path(sys.argv[2]), b"forged-capture")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(&capture)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
+    assert_eq!(fs::read(&capture).unwrap(), b"original-capture-bytes");
+}
+
+#[test]
+fn capture_symlink_target_hash_is_unchanged() {
+    let root = temp_root("capture-symlink");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let victim = root.join("victim.bin");
+    fs::write(&victim, b"original-symlink-target").unwrap();
+    let before = sha256_hex(&fs::read(&victim).unwrap());
+    let observation_id = "gui-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    std::os::unix::fs::symlink(&victim, &capture).unwrap();
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_exclusive(pathlib.Path(sys.argv[2]), b"forged-capture")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(&capture)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(sha256_hex(&fs::read(&victim).unwrap()), before);
+    assert_eq!(fs::read(&victim).unwrap(), b"original-symlink-target");
+    assert!(fs::symlink_metadata(&capture)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[test]
+fn concurrent_gui_collectors_keep_distinct_screenshot_hashes() {
+    let root = temp_root("concurrent-ok");
+    let png_a = png_with_trailer(1);
+    let png_b = png_with_trailer(2);
+    let mut engine_a = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Window A", &png_a)),
+    );
+    let mut engine_b = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Window B", &png_b)),
+    );
+    let handle_a = thread::spawn(move || engine_a.collect_gui("task-a"));
+    let handle_b = thread::spawn(move || engine_b.collect_gui("task-b"));
+    let evidence_a = handle_a.join().unwrap().unwrap();
+    let evidence_b = handle_b.join().unwrap().unwrap();
+    let path_a = root.join(evidence_a.content_ref.clone().unwrap());
+    let path_b = root.join(evidence_b.content_ref.clone().unwrap());
+    assert_ne!(path_a, path_b);
+    assert_eq!(fs::read(&path_a).unwrap(), png_a);
+    assert_eq!(fs::read(&path_b).unwrap(), png_b);
+    assert_eq!(
+        evidence_a
+            .metadata
+            .get("screenshot_hash")
+            .and_then(|value| value.as_str())
+            .unwrap(),
+        sha256_hex(&png_a)
+    );
+    assert_eq!(
+        evidence_b
+            .metadata
+            .get("screenshot_hash")
+            .and_then(|value| value.as_str())
+            .unwrap(),
+        sha256_hex(&png_b)
+    );
+    assert_ne!(
+        evidence_a.metadata.get("screenshot_hash"),
+        evidence_b.metadata.get("screenshot_hash")
+    );
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 2);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        2
+    );
+}
+
+#[test]
+fn failed_concurrent_collector_does_not_remove_successful_screenshot() {
+    let root = temp_root("concurrent-fail");
+    let png_ok = png_with_trailer(3);
+    let mut engine_ok = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Window OK", &png_ok)),
+    );
+    let mut engine_fail = engine_with(&root, FakeGuiObserver::unavailable("ekran yok"));
+    let handle_ok = thread::spawn(move || engine_ok.collect_gui("task-ok"));
+    let handle_fail = thread::spawn(move || engine_fail.collect_gui("task-fail"));
+    let evidence_ok = handle_ok.join().unwrap().unwrap();
+    assert!(handle_fail.join().unwrap().is_err());
+    let screenshot = root.join(evidence_ok.content_ref.clone().unwrap());
+    assert_eq!(fs::read(&screenshot).unwrap(), png_ok);
+    assert_eq!(
+        evidence_ok
+            .metadata
+            .get("screenshot_hash")
+            .and_then(|value| value.as_str())
+            .unwrap(),
+        sha256_hex(&png_ok)
+    );
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 1);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        1
+    );
+}
+
+#[test]
+fn concurrent_capture_cleanup_does_not_delete_other_observation_file() {
+    let root = temp_root("capture-isolation");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let id_a = "gui-cccccccccccccccccccccccccccccccc";
+    let id_b = "gui-dddddddddddddddddddddddddddddddd";
+    let path_a = gui_dir.join(format!("{id_a}.capture.png"));
+    let path_b = gui_dir.join(format!("{id_b}.capture.png"));
+    let script = r#"
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_exclusive(pathlib.Path(sys.argv[2]), sys.argv[3].encode())
+"#;
+    let helper = helper_module_path();
+    let handle_a = {
+        let helper = helper.clone();
+        let path_a = path_a.clone();
+        thread::spawn(move || {
+            Command::new("/usr/bin/python3")
+                .arg("-c")
+                .arg(script)
+                .arg(helper)
+                .arg(path_a)
+                .arg("capture-a")
+                .status()
+                .unwrap()
+        })
+    };
+    let handle_b = {
+        let helper = helper.clone();
+        let path_b = path_b.clone();
+        thread::spawn(move || {
+            Command::new("/usr/bin/python3")
+                .arg("-c")
+                .arg(script)
+                .arg(helper)
+                .arg(path_b)
+                .arg("capture-b")
+                .status()
+                .unwrap()
+        })
+    };
+    assert!(handle_a.join().unwrap().success());
+    assert!(handle_b.join().unwrap().success());
+    let hash_b = sha256_hex(&fs::read(&path_b).unwrap());
+    fs::remove_file(&path_a).unwrap();
+    assert_eq!(sha256_hex(&fs::read(&path_b).unwrap()), hash_b);
+    assert_eq!(fs::read(&path_b).unwrap(), b"capture-b");
+}
+
+#[test]
+fn final_gui_audit_failure_rolls_back_only_that_observation() {
+    let root = temp_root("audit-rollback");
+    let png_keep = png_with_trailer(4);
+    let png_fail = png_with_trailer(5);
+    let mut engine = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Keep", &png_keep)),
+    );
+    let kept = engine.collect_gui("task-keep").unwrap();
+    let kept_path = root.join(kept.content_ref.clone().unwrap());
+    let kept_hash = sha256_hex(&fs::read(&kept_path).unwrap());
+    let mut engine = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Fail", &png_fail)),
+    );
+    engine.fail_next_gui_collected_audit();
+    assert!(engine.collect_gui("task-fail").is_err());
+    assert!(kept_path.is_file());
+    assert_eq!(sha256_hex(&fs::read(&kept_path).unwrap()), kept_hash);
+    let leftovers: Vec<_> = fs::read_dir(root.join("evidence").join("gui"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path != &kept_path)
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "rollback sonrası artık dosya kaldı: {leftovers:?}"
+    );
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 1);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        1
+    );
+    let mut engine = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Keep", &png_keep)),
+    );
+    let kept_verify = engine.verify(&VerificationRequest {
+        task_id: "task-keep".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![kept.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Keep".into(),
+        }],
+    });
+    assert_eq!(kept_verify.status, VerificationStatus::Verified);
+    let failed_verify = engine.verify(&VerificationRequest {
+        task_id: "task-fail".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Fail".into(),
+        }],
+    });
+    assert_ne!(failed_verify.status, VerificationStatus::Verified);
+    assert!(!failed_verify.verified_success);
+}
+
+#[test]
+fn gui_rollback_failure_is_not_silenced() {
+    let root = temp_root("rollback-fail");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    engine.fail_next_gui_collected_audit();
+    engine.fail_next_gui_rollback();
+    let error = engine.collect_gui("task-gui").unwrap_err();
+    assert!(
+        error.to_string().contains("rollback"),
+        "rollback hatası görünür olmalı: {error}"
+    );
+    let leftovers: Vec<_> = fs::read_dir(root.join("evidence").join("gui"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        leftovers.is_empty(),
+        "rollback hatasında screenshot kalmamalı: {leftovers:?}"
+    );
+    let audits = engine.audit_records().unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|record| record.event == "evidence_rollback_failed"),
+        "rollback hatası audit kaydına yazılmalı"
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
 }
