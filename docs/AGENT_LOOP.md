@@ -14,7 +14,7 @@ Canlı Qwen3.5-9B bağlantısı bu fazda doğrulanmamıştır. Mock testlerin ge
 | MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | implemented, tested |
 | Policy Engine | Araç izni ve risk kararı | implemented |
 | Tool Gateway | Çağrıyı hazırlar, çalıştırmaz | implemented |
-| Verification Engine | Bağımsız kanıt | not_implemented |
+| Verification Engine | Bağımsız kanıt | implemented, tested |
 | Araç yürütme | Terminal, dosya, tarayıcı, host | not_implemented |
 
 Python sabit görev rotaları karar merkezi değildir.
@@ -30,7 +30,7 @@ Python sabit görev rotaları karar merkezi değildir.
 7. Araç çağrısı varsa parser, Registry, şema, Policy Engine ve `prepare_call` sırası uygulanır.
 8. Hazırlanan çağrı yürütülmez. Görev `AwaitingToolExecution` durumunda bekler.
 9. Nihai cevap `Completed` ve `completion_claim=true` üretir.
-10. `verified_success` bu fazda her zaman `false` kalır.
+10. Core Verification Engine'i çağırır. `verified_success` yalnızca `Verified` sonucunda true olur.
 
 ## Görev durumları
 
@@ -81,7 +81,7 @@ Model tool call → parser → Registry → JSON schema → Policy Engine → Ga
 
 Model risk veya izin belirleyemez. Gateway atlanamaz. `execution_performed` false kalır. Sahte tool sonucu konuşmaya yazılmaz.
 
-`Completed`, modelin kullanıcıya verdiği nihai cevap anlamındadır. `verified_success` Phase 8 kanıtı olmadan true olamaz. `UnimplementedVerifier` başarı üretmez.
+`Completed`, modelin kullanıcıya verdiği nihai cevap anlamındadır. `verified_success` bağımsız kanıt olmadan true olamaz.
 
 ## API
 

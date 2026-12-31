@@ -36,6 +36,7 @@ async fn core_opens_without_execution_or_model() {
             expected_result: "ok".into(),
             actual_result: "ok".into(),
             evidence_ids: vec![],
+            rules: vec![],
         })
         .unwrap_err();
     assert_eq!(

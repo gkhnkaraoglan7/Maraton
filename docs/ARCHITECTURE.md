@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir.
 
-Bu belge Faz 7 Agent Loop durumunu yansıtır. Karar döngüsü Core içinde vardır. Gerçek araç yürütmesi yoktur. Canlı Qwen doğrulaması yapılmamıştır.
+Bu belge Faz 8 Verification Engine durumunu yansıtır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama motoru kanıt olmadan başarı üretmez. Gerçek araç yürütmesi yoktur. Canlı Qwen doğrulaması yapılmamıştır.
 
 Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
@@ -35,7 +35,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | Tools / Gateway | verified | `maraton-tools` | implemented |
 | Memory | verified | `maraton-memory` | implemented |
 | Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; gerçek bağlantı test edilmedi) |
-| Verification | not_implemented | `maraton-verification` | implemented (yalnızca arayüz) |
+| Verification | not_implemented | `maraton-verification` | implemented, tested (bağımsız motor, dosya kanıtı, ayrı SQLite deposu; canlı browser/GUI/komut yok) |
 | API | not_implemented | `maraton-api` | implemented (sunucu yok) |
 | Adapters | not_implemented | yok | not_implemented |
 | Learn | not_implemented | bellek skill yaşam döngüsü | implemented (kod çalıştıran skill yok) |
@@ -192,7 +192,7 @@ Core Agent Loop: `implemented`, `tested`. Ayrıntı: [AGENT_LOOP.md](AGENT_LOOP.
 
 Akış: kullanıcı hedefi → görev → model kararı → sınıflandırma → gerekirse plan veya Gateway hazırlığı → `Completed`, `AwaitingToolExecution`, `NeedsUserInput`, `Failed` veya `Cancelled`.
 
-`completion_claim` modelin nihai cevabıdır. `verified_success` bu fazda true olamaz.
+`completion_claim` modelin nihai cevabıdır. `verified_success` yalnızca Verification Engine `Verified` döndürürse true olur. Kanıt yoksa true olamaz. Ayrıntı: [VERIFICATION.md](VERIFICATION.md).
 
 Gateway içindeki güvenlik sırası Python'da `verified`, Rust'ta `implemented`. Policy Engine atlanamaz.
 

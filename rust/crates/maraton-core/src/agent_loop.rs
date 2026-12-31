@@ -67,7 +67,11 @@ impl MaratonCore {
             .drive_task(&mut task, granted_permissions, cancellation)
             .await;
         task.sync_context_messages();
-        task.verified_success = false;
+        if task.completion_claim {
+            self.apply_verification(&mut task);
+        } else {
+            task.verified_success = false;
+        }
         self.tasks.insert(task_id.to_string(), task.clone());
         outcome?;
         Ok(task)
@@ -354,6 +358,21 @@ impl MaratonCore {
         task.verified_success = false;
         task.completion_claim = false;
         Ok(())
+    }
+
+    fn apply_verification(&mut self, task: &mut Task) {
+        let request = maraton_verification::VerificationRequest {
+            task_id: task.id.clone(),
+            expected_result: task.goal.clone(),
+            actual_result: task.final_answer.clone().unwrap_or_default(),
+            evidence_ids: Vec::new(),
+            rules: task.verification_rules.clone(),
+        };
+        let result = self.verifier.verify(&request);
+        task.verification_status = Some(result.status);
+        task.verification_reason = Some(result.reason);
+        task.verified_success = result.status == maraton_verification::VerificationStatus::Verified
+            && result.verified_success;
     }
 
     fn task_deadline_exceeded(&self, task: &Task) -> bool {

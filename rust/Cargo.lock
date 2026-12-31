@@ -832,8 +832,13 @@ dependencies = [
 name = "maraton-verification"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "rusqlite",
  "serde",
+ "serde_json",
+ "sha2",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]

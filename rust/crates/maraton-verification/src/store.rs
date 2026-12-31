@@ -1,0 +1,235 @@
+use crate::audit::VerificationAuditRecord;
+use crate::error::VerificationError;
+use crate::types::{now_rfc3339, Evidence, EvidenceType, IntegrityStatus};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const EVIDENCE_SCHEMA_VERSION: i64 = 1;
+
+pub struct EvidenceStore {
+    pub db_path: PathBuf,
+    connection: Connection,
+}
+
+impl EvidenceStore {
+    pub fn open(root: &Path) -> Result<Self, VerificationError> {
+        let index = root.join("evidence").join("index");
+        fs::create_dir_all(&index).map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let db_path = index.join("maraton_evidence.sqlite3");
+        let mut connection = Connection::open(&db_path)
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        apply_migrations(&mut connection)?;
+        Ok(Self {
+            db_path,
+            connection,
+        })
+    }
+
+    pub fn insert_evidence(&mut self, evidence: &Evidence) -> Result<(), VerificationError> {
+        let tx = self
+            .connection
+            .transaction()
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let duplicate: Option<String> = tx
+            .query_row(
+                "SELECT evidence_id FROM evidence
+                 WHERE task_id = ?1 AND evidence_type = ?2 AND content_hash = ?3 AND source = ?4",
+                params![
+                    evidence.task_id,
+                    evidence.evidence_type.as_str(),
+                    evidence.content_hash,
+                    evidence.source
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        if duplicate.is_some() {
+            return Err(VerificationError::Rejected(
+                "mükerrer kanıt kaydı reddedildi".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO evidence (
+                evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+                content_hash, metadata_json, collector_id, integrity_status
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                evidence.evidence_id,
+                evidence.task_id,
+                evidence.evidence_type.as_str(),
+                evidence.source,
+                evidence.collected_at,
+                evidence.content,
+                evidence.content_ref,
+                evidence.content_hash,
+                evidence.metadata.to_string(),
+                evidence.collector_id,
+                evidence.integrity_status.as_str()
+            ],
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.commit()
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        Ok(())
+    }
+
+    pub fn get_evidence(&self, evidence_id: &str) -> Result<Evidence, VerificationError> {
+        self.connection
+            .query_row(
+                "SELECT evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+                        content_hash, metadata_json, collector_id, integrity_status
+                 FROM evidence WHERE evidence_id = ?1",
+                params![evidence_id],
+                row_to_evidence,
+            )
+            .optional()
+            .map_err(|err| VerificationError::Storage(err.to_string()))?
+            .ok_or_else(|| VerificationError::Invalid(format!("kanıt bulunamadı: {evidence_id}")))
+    }
+
+    pub fn list_task_evidence(&self, task_id: &str) -> Result<Vec<Evidence>, VerificationError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+                        content_hash, metadata_json, collector_id, integrity_status
+                 FROM evidence WHERE task_id = ?1 ORDER BY collected_at ASC",
+            )
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let rows = statement
+            .query_map(params![task_id], row_to_evidence)
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|err| VerificationError::Storage(err.to_string()))?);
+        }
+        Ok(items)
+    }
+
+    pub fn write_audit(
+        &mut self,
+        record: &VerificationAuditRecord,
+    ) -> Result<(), VerificationError> {
+        self.connection
+            .execute(
+                "INSERT INTO verification_audit(timestamp, task_id, event, detail) VALUES (?1, ?2, ?3, ?4)",
+                params![record.timestamp, record.task_id, record.event, record.detail],
+            )
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        Ok(())
+    }
+
+    pub fn audit_records(&self) -> Result<Vec<VerificationAuditRecord>, VerificationError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT timestamp, task_id, event, detail FROM verification_audit ORDER BY timestamp ASC",
+            )
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(VerificationAuditRecord {
+                    timestamp: row.get(0)?,
+                    task_id: row.get(1)?,
+                    event: row.get(2)?,
+                    detail: row.get(3)?,
+                })
+            })
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|err| VerificationError::Storage(err.to_string()))?);
+        }
+        Ok(items)
+    }
+}
+
+fn apply_migrations(connection: &mut Connection) -> Result<(), VerificationError> {
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    let tx = connection
+        .transaction()
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    tx.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )",
+        [],
+    )
+    .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    let current: i64 = tx
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .map_err(|err| VerificationError::Storage(err.to_string()))?
+        .unwrap_or(0);
+    if current < 1 {
+        tx.execute_batch(
+            r#"
+                CREATE TABLE evidence (
+                    evidence_id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    evidence_type TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    collected_at TEXT NOT NULL,
+                    content TEXT,
+                    content_ref TEXT,
+                    content_hash TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL,
+                    collector_id TEXT NOT NULL,
+                    integrity_status TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX idx_evidence_dedup
+                    ON evidence(task_id, evidence_type, content_hash, source);
+                CREATE INDEX idx_evidence_task ON evidence(task_id);
+                CREATE TABLE verification_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    detail TEXT NOT NULL
+                );
+                "#,
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+            params![1, now_rfc3339()],
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    }
+    tx.commit()
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    Ok(())
+}
+
+fn row_to_evidence(row: &rusqlite::Row<'_>) -> rusqlite::Result<Evidence> {
+    let evidence_type = EvidenceType::parse(&row.get::<_, String>(2)?).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            "bilinmeyen kanıt türü".into(),
+        )
+    })?;
+    let metadata: Value = serde_json::from_str(&row.get::<_, String>(8)?).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, err.into())
+    })?;
+    Ok(Evidence {
+        evidence_id: row.get(0)?,
+        task_id: row.get(1)?,
+        evidence_type,
+        source: row.get(3)?,
+        collected_at: row.get(4)?,
+        content: row.get(5)?,
+        content_ref: row.get(6)?,
+        content_hash: row.get(7)?,
+        metadata,
+        collector_id: row.get(9)?,
+        integrity_status: IntegrityStatus::parse(&row.get::<_, String>(10)?),
+    })
+}

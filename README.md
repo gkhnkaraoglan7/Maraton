@@ -12,7 +12,7 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Bu depo **Faz 7 Agent Loop** uygulamasını içerir. Faz 6 ModelClient, Faz 5 bellek motoru ve önceki güvenlik katmanları durur.
+Bu depo **Faz 8 Independent Verification & Evidence Engine** uygulamasını içerir. Faz 7 Agent Loop, Faz 6 ModelClient, Faz 5 bellek motoru ve önceki güvenlik katmanları durur.
 
 Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altındadır. Python kodu silinmedi.
 
@@ -43,7 +43,8 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Çalışan karar döngüsü | implemented, tested |
 | Canlı Qwen Agent Loop doğrulaması | not_implemented |
 | Gerçek model sunucusu bağlantısı | not_implemented |
-| Bağımsız doğrulama motoru | not_implemented |
+| Bağımsız doğrulama motoru | implemented, tested |
+| Canlı browser/GUI/komut doğrulaması | not_implemented |
 | Yerel API sunucusu | not_implemented |
 | Host kontrolü | not_implemented |
 | Harici ajanlar | not_implemented |
@@ -52,7 +53,7 @@ Gateway çağrıları karar üretir. Hiçbir çağrıda araç fonksiyonu çalı�
 
 Rust `maraton-model` yerel llama.cpp üzerindeki tek ana model `Qwen3.5-9B` `Q4_K_M` için istemciyi içerir. Model adı ve uç nokta `config/models.toml` dosyasından okunur. Fallback ve bulut bağlantısı kapalıdır. API anahtarı `MARATON_MODEL_API_KEY` ortam değişkeninden alınır.
 
-Faz 7 Agent Loop mock `ModelClient` ile test edilmiştir. Bu faz canlı Qwen çağrısı yapmaz. Mock testlerin geçmesi gerçek Qwen3.5-9B bağlantısı, `live_verified` Agent Loop veya gerçek araç çağırma başarısı anlamına gelmez.
+Faz 7 Agent Loop ve Faz 8 Verification Engine mock/bağımsız testlerle doğrulanmıştır. Bu faz canlı Qwen çağrısı, gerçek araç yürütmesi, shell, browser veya GUI kontrolü yapmaz. Mock testlerin geçmesi gerçek Qwen3.5-9B bağlantısı, `live_verified` Agent Loop veya gerçek araç çağırma başarısı anlamına gelmez. Modelin tamamlandı demesi `verified_success` üretmez.
 
 Bellek motoru SQLite ve FTS5 kullanır. Rutin hafıza işlemleri onay istemez.
 

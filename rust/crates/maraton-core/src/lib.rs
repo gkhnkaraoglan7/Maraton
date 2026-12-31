@@ -25,7 +25,7 @@ use maraton_model::{
 };
 use maraton_policy::{load_policy_config, PolicyEngine};
 use maraton_tools::{GatewayResult, ToolGateway, ToolRegistry};
-use maraton_verification::{UnimplementedVerifier, Verifier};
+use maraton_verification::{VerificationEngine, VerificationRule};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -37,7 +37,7 @@ pub struct MaratonCore {
     pub memory: MemoryEngine,
     model: Box<dyn ModelClient>,
     context: ConversationContext,
-    verifier: UnimplementedVerifier,
+    verifier: VerificationEngine,
     context_limit: usize,
     agent_limits: AgentLimits,
     tasks: HashMap<String, Task>,
@@ -95,13 +95,15 @@ impl MaratonCore {
         let gateway = ToolGateway::from_shared_policy(ToolRegistry::new(), Rc::clone(&policy));
         let memory =
             MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
+        let verifier = VerificationEngine::open(memory_root)
+            .map_err(|err| CoreError::Verification(err.to_string()))?;
         Ok(Self {
             policy,
             gateway,
             memory,
             model,
             context: ConversationContext::new(context_limit),
-            verifier: UnimplementedVerifier,
+            verifier,
             context_limit,
             agent_limits: AgentLimits::default(),
             tasks: HashMap::new(),
@@ -138,8 +140,35 @@ impl MaratonCore {
         &mut self.context
     }
 
-    pub fn verifier(&self) -> &dyn Verifier {
+    pub fn verifier(&self) -> &VerificationEngine {
         &self.verifier
+    }
+
+    pub fn set_task_verification_rules(
+        &mut self,
+        task_id: &str,
+        rules: Vec<VerificationRule>,
+    ) -> Result<(), CoreError> {
+        let task = self
+            .tasks
+            .get_mut(task_id)
+            .ok_or_else(|| CoreError::Task(format!("görev bulunamadı: {task_id}")))?;
+        task.verification_rules = rules;
+        task.verified_success = false;
+        Ok(())
+    }
+
+    pub fn collect_task_file_evidence(
+        &mut self,
+        task_id: &str,
+        relative_path: &str,
+    ) -> Result<maraton_verification::Evidence, CoreError> {
+        if !self.tasks.contains_key(task_id) {
+            return Err(CoreError::Task(format!("görev bulunamadı: {task_id}")));
+        }
+        self.verifier
+            .collect_file(task_id, relative_path)
+            .map_err(|err| CoreError::Verification(err.to_string()))
     }
 
     pub fn execution_enabled(&self) -> bool {

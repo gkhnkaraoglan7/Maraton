@@ -4,6 +4,7 @@ use crate::planner::ValidatedPlan;
 use chrono::{SecondsFormat, Utc};
 use maraton_model::{CancellationToken, ConversationContext};
 use maraton_tools::GatewayResult;
+use maraton_verification::{VerificationRule, VerificationStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -66,6 +67,9 @@ pub struct Task {
     pub user_question: Option<String>,
     pub completion_claim: bool,
     pub verified_success: bool,
+    pub verification_status: Option<VerificationStatus>,
+    pub verification_reason: Option<String>,
+    pub verification_rules: Vec<VerificationRule>,
     pub context_messages: Vec<String>,
     pub(crate) context: ConversationContext,
     pub(crate) cancel_token: CancellationToken,
@@ -105,6 +109,9 @@ impl Task {
             user_question: None,
             completion_claim: false,
             verified_success: false,
+            verification_status: None,
+            verification_reason: None,
+            verification_rules: Vec::new(),
             context_messages: Vec::new(),
             context: ConversationContext::new(context_limit),
             cancel_token: CancellationToken::new(),

@@ -12,4 +12,6 @@ pub enum CoreError {
     Task(String),
     #[error("{0}")]
     Transition(String),
+    #[error("{0}")]
+    Verification(String),
 }

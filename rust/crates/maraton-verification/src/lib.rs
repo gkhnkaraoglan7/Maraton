@@ -1,42 +1,23 @@
-//! Bağımsız doğrulama arayüzü. Modelin tamamlandı demesi başarı sayılmaz.
+//! Bağımsız doğrulama ve kanıt motoru. Modelin tamamlandı demesi başarı sayılmaz.
 
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+mod audit;
+mod collectors;
+mod engine;
+mod error;
+mod hash;
+mod store;
+mod types;
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum VerificationError {
-    #[error("doğrulama motoru henüz çalışmıyor")]
-    NotImplemented,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerificationRequest {
-    pub task_id: String,
-    pub expected_result: String,
-    pub actual_result: String,
-    pub evidence_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerificationResult {
-    pub status: String,
-    pub evidence_sufficient: bool,
-}
-
-pub trait Verifier {
-    fn verify(
-        &self,
-        request: &VerificationRequest,
-    ) -> Result<VerificationResult, VerificationError>;
-}
-
-pub struct UnimplementedVerifier;
-
-impl Verifier for UnimplementedVerifier {
-    fn verify(
-        &self,
-        _request: &VerificationRequest,
-    ) -> Result<VerificationResult, VerificationError> {
-        Err(VerificationError::NotImplemented)
-    }
-}
+pub use audit::VerificationAuditRecord;
+pub use collectors::{
+    resolve_in_scope, BrowserEvidenceCollector, BrowserEvidenceModel, CommandEvidenceCollector,
+    EvidenceCollector, FileEvidenceCollector, GuiEvidenceCollector, GuiEvidenceModel,
+};
+pub use engine::{UnimplementedVerifier, VerificationEngine, Verifier};
+pub use error::VerificationError;
+pub use hash::sha256_hex;
+pub use store::{EvidenceStore, EVIDENCE_SCHEMA_VERSION};
+pub use types::{
+    trusted_collector, untrusted_source, Evidence, EvidenceType, IntegrityStatus,
+    VerificationRequest, VerificationResult, VerificationRule, VerificationStatus,
+};
