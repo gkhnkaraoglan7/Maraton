@@ -14,6 +14,7 @@ struct PartialToolCall {
 
 pub struct StreamAssembler {
     content: String,
+    reasoning: String,
     tool_calls: BTreeMap<u64, PartialToolCall>,
     finish_reason: Option<String>,
     usage: Option<Usage>,
@@ -21,10 +22,17 @@ pub struct StreamAssembler {
     model: Option<String>,
 }
 
+impl Default for StreamAssembler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StreamAssembler {
     pub fn new() -> Self {
         Self {
             content: String::new(),
+            reasoning: String::new(),
             tool_calls: BTreeMap::new(),
             finish_reason: None,
             usage: None,
@@ -72,6 +80,12 @@ impl StreamAssembler {
             });
         }
         if let Some(delta) = choice.get("delta") {
+            if let Some(text) = optional_text(delta.get("reasoning_content"))
+                .or_else(|| optional_text(delta.get("reasoning")))
+            {
+                self.reasoning.push_str(&text);
+                on_event(StreamEvent::ReasoningDelta { text });
+            }
             if let Some(text) = delta.get("content").and_then(Value::as_str) {
                 self.content.push_str(text);
                 on_event(StreamEvent::ContentDelta {
@@ -129,30 +143,26 @@ impl StreamAssembler {
                 arguments: parsed,
             });
         }
-        if self.content.is_empty() && tool_calls.is_empty() {
-            return Err(ModelError::InvalidResponse(
-                "akış içerik veya tool call üretmedi".into(),
-            ));
-        }
         let content = if self.content.is_empty() {
             None
         } else {
             Some(self.content)
         };
-        let (content, tool_calls) = apply_qwen_tool_calls(content, tool_calls)?;
-        if content.as_ref().is_none_or(|text| text.is_empty()) && tool_calls.is_empty() {
-            return Err(ModelError::InvalidResponse(
-                "akış içerik veya tool call üretmedi".into(),
-            ));
-        }
-        Ok(ChatResponse {
+        let reasoning_content = if self.reasoning.trim().is_empty() {
+            None
+        } else {
+            Some(self.reasoning)
+        };
+        finish_parsed_response(
             content,
+            reasoning_content,
             tool_calls,
-            finish_reason: self.finish_reason,
-            usage: self.usage,
-            model: self.model,
-            request_id: self.request_id,
-        })
+            self.finish_reason,
+            self.usage,
+            self.model,
+            self.request_id,
+            "akış içerik, reasoning veya tool call üretmedi",
+        )
     }
 }
 
@@ -191,6 +201,24 @@ pub fn parse_chat_response(payload: &Value) -> Result<ChatResponse, ModelError> 
             ))
         }
     };
+    let reasoning_content = match message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+    {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        Some(_) => {
+            return Err(ModelError::InvalidResponse(
+                "message.reasoning_content string olmalıdır".into(),
+            ))
+        }
+    };
     let mut tool_calls = Vec::new();
     if let Some(raw_calls) = message.get("tool_calls") {
         let calls = raw_calls
@@ -199,12 +227,6 @@ pub fn parse_chat_response(payload: &Value) -> Result<ChatResponse, ModelError> 
         for call in calls {
             tool_calls.push(parse_openai_tool_call(call)?);
         }
-    }
-    let (content, tool_calls) = apply_qwen_tool_calls(content, tool_calls)?;
-    if content.as_ref().is_none_or(|text| text.is_empty()) && tool_calls.is_empty() {
-        return Err(ModelError::InvalidResponse(
-            "content veya tool_calls gerekli".into(),
-        ));
     }
     let finish_reason = match choice.get("finish_reason") {
         None | Some(Value::Null) => None,
@@ -219,20 +241,59 @@ pub fn parse_chat_response(payload: &Value) -> Result<ChatResponse, ModelError> 
         None | Some(Value::Null) => None,
         Some(value) => Some(parse_usage(value)?),
     };
-    Ok(ChatResponse {
+    finish_parsed_response(
         content,
+        reasoning_content,
         tool_calls,
         finish_reason,
         usage,
-        model: object
+        object
             .get("model")
             .and_then(Value::as_str)
             .map(ToString::to_string),
-        request_id: object
+        object
             .get("id")
             .and_then(Value::as_str)
             .map(ToString::to_string),
+        "content, reasoning_content veya tool_calls gerekli",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_parsed_response(
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Vec<ToolCallRequest>,
+    finish_reason: Option<String>,
+    usage: Option<Usage>,
+    model: Option<String>,
+    request_id: Option<String>,
+    empty_reason: &str,
+) -> Result<ChatResponse, ModelError> {
+    let (content, tool_calls) = apply_qwen_tool_calls(content, tool_calls)?;
+    let has_content = content.as_ref().is_some_and(|text| !text.trim().is_empty());
+    let has_reasoning = reasoning_content
+        .as_ref()
+        .is_some_and(|text| !text.trim().is_empty());
+    if !has_content && tool_calls.is_empty() && !has_reasoning {
+        return Err(ModelError::InvalidResponse(empty_reason.into()));
+    }
+    Ok(ChatResponse {
+        content,
+        reasoning_content,
+        tool_calls,
+        finish_reason,
+        usage,
+        model,
+        request_id,
     })
+}
+
+fn optional_text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
 }
 
 fn required_u32(object: &serde_json::Map<String, Value>, key: &str) -> Result<u32, ModelError> {

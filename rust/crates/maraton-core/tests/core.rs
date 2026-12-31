@@ -48,7 +48,7 @@ async fn core_opens_without_execution_or_model() {
 #[test]
 fn core_injects_configured_client_without_execution() {
     let root = std::env::temp_dir().join("maraton-core-di");
-    let mut core = MaratonCore::open_configured(&root).unwrap();
+    let mut core = MaratonCore::open_configured_with_roots(&root, &root.join("memory")).unwrap();
     assert!(core.execution_enabled());
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
@@ -91,7 +91,8 @@ fn core_injects_configured_client_without_execution() {
 #[test]
 fn test_injection_cannot_replace_production_qwen_client() {
     let root = std::env::temp_dir().join("maraton-core-prod-lock");
-    let mut production = MaratonCore::open_configured(&root).unwrap();
+    let mut production =
+        MaratonCore::open_configured_with_roots(&root, &root.join("memory-prod")).unwrap();
     assert!(production
         .set_model(Box::new(maraton_model::DisconnectedModelClient))
         .is_err());
@@ -114,7 +115,7 @@ fn test_injection_cannot_replace_production_qwen_client() {
 #[test]
 fn core_and_gateway_share_one_policy_engine() {
     let root = std::env::temp_dir().join("maraton-core-policy");
-    let core = MaratonCore::open_configured(&root).unwrap();
+    let core = MaratonCore::open_configured_with_roots(&root, &root.join("memory")).unwrap();
     assert!(core.shares_policy_with_gateway());
     assert_eq!(core.policy.version(), core.gateway.policy().version());
 }
@@ -141,6 +142,7 @@ fn core_validates_tool_calls_and_does_not_execute() {
         .unwrap();
     let response = maraton_model::ChatResponse {
         content: None,
+        reasoning_content: None,
         tool_calls: vec![maraton_model::ToolCallRequest {
             call_id: "call-1".into(),
             tool_id: "observe.status".into(),
@@ -170,6 +172,7 @@ fn core_validates_tool_calls_and_does_not_execute() {
 
     let unknown = maraton_model::ChatResponse {
         content: None,
+        reasoning_content: None,
         tool_calls: vec![maraton_model::ToolCallRequest {
             call_id: "call-unknown".into(),
             tool_id: "observe.status".into(),

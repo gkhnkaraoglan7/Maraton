@@ -680,21 +680,90 @@ pub fn looks_binary(bytes: &[u8]) -> bool {
 
 pub fn redact_secrets(text: &str) -> String {
     let lowered = text.to_ascii_lowercase();
-    for needle in [
-        "api_key",
-        "apikey",
-        "token=",
-        "password=",
-        "passwd=",
-        "secret=",
-        "authorization:",
-        "bearer ",
-    ] {
-        if lowered.contains(needle) {
-            return "[redacted]".into();
-        }
+    let mut spans = Vec::new();
+    collect_assignment_spans(&lowered, "api_key", &mut spans);
+    collect_assignment_spans(&lowered, "apikey", &mut spans);
+    collect_assignment_spans(&lowered, "api-key", &mut spans);
+    collect_assignment_spans(&lowered, "password", &mut spans);
+    collect_assignment_spans(&lowered, "passwd", &mut spans);
+    collect_assignment_spans(&lowered, "secret", &mut spans);
+    collect_assignment_spans(&lowered, "token", &mut spans);
+    collect_prefixed_spans(&lowered, "authorization:", &mut spans);
+    collect_prefixed_spans(&lowered, "bearer ", &mut spans);
+    if spans.is_empty() {
+        return text.to_string();
     }
-    text.to_string()
+    spans.sort_by_key(|span| span.0);
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for span in spans {
+        if let Some(last) = merged.last_mut() {
+            if span.0 <= last.1 {
+                last.1 = last.1.max(span.1);
+                continue;
+            }
+        }
+        merged.push(span);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in merged {
+        if start > text.len() || end > text.len() || start > end {
+            continue;
+        }
+        out.push_str(&text[cursor..start]);
+        out.push_str("[redacted]");
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn collect_assignment_spans(lowered: &str, key: &str, spans: &mut Vec<(usize, usize)>) {
+    let mut from = 0usize;
+    while let Some(rel) = lowered[from..].find(key) {
+        let start = from + rel;
+        let after_key = start + key.len();
+        let rest = &lowered[after_key..];
+        let trimmed = rest.trim_start();
+        let skipped = rest.len() - trimmed.len();
+        if let Some(sep) = trimmed.chars().next() {
+            if sep == '=' || sep == ':' {
+                let value_at = after_key + skipped + sep.len_utf8();
+                let value_rel = lowered[value_at..].len() - lowered[value_at..].trim_start().len();
+                let value_start = value_at + value_rel;
+                let value_end = secret_value_end(lowered, value_start);
+                if value_end > value_start {
+                    spans.push((value_start, value_end));
+                }
+            }
+        }
+        from = after_key;
+    }
+}
+
+fn collect_prefixed_spans(lowered: &str, prefix: &str, spans: &mut Vec<(usize, usize)>) {
+    let mut from = 0usize;
+    while let Some(rel) = lowered[from..].find(prefix) {
+        let value_start = from + rel + prefix.len();
+        let value_end = secret_value_end(lowered, value_start);
+        if value_end > value_start {
+            spans.push((from + rel, value_end));
+        }
+        from = value_start;
+    }
+}
+
+fn secret_value_end(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut index = start;
+    while index < bytes.len() {
+        let ch = bytes[index];
+        if ch.is_ascii_whitespace() || matches!(ch, b'"' | b'\'' | b'<' | b'>' | b',' | b';') {
+            break;
+        }
+        index += 1;
+    }
+    index
 }
 
 #[cfg(test)]
@@ -712,6 +781,20 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn docs_mentioning_api_key_name_are_not_fully_redacted() {
+        let text = "API anahtarı MARATON_MODEL_API_KEY ortam değişkeninden alınır.";
+        assert_eq!(redact_secrets(text), text);
+    }
+
+    #[test]
+    fn assigned_secret_values_are_redacted() {
+        let redacted = redact_secrets("api_key=supersecret-token and keep");
+        assert!(!redacted.contains("supersecret-token"));
+        assert!(redacted.contains("[redacted]"));
+        assert!(redacted.contains("keep"));
     }
 
     #[test]

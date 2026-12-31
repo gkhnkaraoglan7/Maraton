@@ -16,6 +16,7 @@ maraton-model = { path = "../maraton-model" }
 maraton-policy = { path = "../maraton-policy" }
 maraton-tools = { path = "../maraton-tools" }
 maraton-verification = { path = "../maraton-verification" }
+async-trait.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,6 +27,10 @@ uuid.workspace = true
 [[bin]]
 name = "maraton-parity"
 path = "src/bin/maraton_parity.rs"
+
+[[bin]]
+name = "maraton"
+path = "src/bin/maraton.rs"
 
 [dev-dependencies]
 tokio.workspace = true

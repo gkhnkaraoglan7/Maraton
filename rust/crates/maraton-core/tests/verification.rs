@@ -21,6 +21,7 @@ impl ModelClient for FixedModel {
     ) -> Result<ChatResponse, ModelError> {
         Ok(ChatResponse {
             content: Some(self.content.clone()),
+            reasoning_content: None,
             tool_calls: Vec::new(),
             finish_reason: Some("stop".into()),
             usage: None,

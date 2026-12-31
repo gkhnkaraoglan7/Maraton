@@ -29,4 +29,17 @@ pub trait ModelProvider: Send + Sync {
     ) -> Result<ChatResponse, ModelError>;
     async fn health_check(&self, cancellation: &CancellationToken) -> Result<(), ModelError>;
     async fn verify_ready(&self, cancellation: &CancellationToken) -> Result<(), ModelError>;
+    async fn server_context_limit(
+        &self,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<u32>, ModelError> {
+        Ok(None)
+    }
+    async fn count_prompt_tokens(
+        &self,
+        _request: &ChatRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<usize>, ModelError> {
+        Ok(None)
+    }
 }

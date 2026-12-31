@@ -1,7 +1,7 @@
 """MARATON paketi.
 
-Faz 5: Policy Engine, Tool Registry, güvenli çağrı kapısı ve kalıcı bellek vardır.
-Karar döngüsü, model bağlantısı ve gerçek araç yürütmesi yoktur.
+Python paketi referans katmandır. Üretim görev yürütmesi Rust Core üzerindedir.
+`python -m maraton` karar vermez.
 """
 
 __version__ = "0.1.0"

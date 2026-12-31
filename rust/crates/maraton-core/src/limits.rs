@@ -11,7 +11,7 @@ impl Default for AgentLimits {
     fn default() -> Self {
         Self {
             max_turns: 8,
-            task_timeout_ms: 120_000,
+            task_timeout_ms: 240_000,
             model_timeout_ms: 120_000,
             max_repeated_decisions: 2,
         }

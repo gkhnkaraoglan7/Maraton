@@ -12,14 +12,14 @@ Faz	İçerik	Kod	Test	Canlı doğrulama	Durum
 4.1	Modelin araçları keşfetmesi ve araç kataloğu	tamamlandı	tamamlandı	uygulandı	tamamlandı
 5	Memory Engine: SQLite, FTS5, yedi hafıza kategorisi, sürümleme	tamamlandı	tamamlandı	uygulandı	tamamlandı
 5.5	Python altyapısının Rust'a taşınması	tamamlandı	tamamlandı	uygulandı	tamamlandı
-6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	tamamlandı	mock/birim testleri geçti	bekliyor	kod tamamlandı; canlı Qwen doğrulaması bekliyor
+6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	tamamlandı	mock/birim testleri geçti	canlı bağlantı denendi	kod tamamlandı; faz `live_verified` kapanışı yapılmadı
 
 Faz 6 kabul kriteri: istemci yalnızca yerel `Qwen3.5-9B` `Q4_K_M` kullanır; cloud ve fallback reddedilir. Canlı `llama-server` kimlik, streaming ve tool-call doğrulaması yapılmadan faz `live_verified` olmaz.
 
 BÖLÜM 2 – MARATON'un merkezi beyni
 Faz 7 – Autonomous Core & Agent Loop
-Durum: kod ve testler tamamlandı; canlı Qwen Agent Loop doğrulaması bekliyor.
-Kod: tamamlandı. Test: mock/scripted `ModelClient` ile geçti. Canlı doğrulama: bekliyor. `live_verified` değildir.
+Durum: kod ve testler tamamlandı; canlı Qwen Agent Loop senaryoları çalıştı. Faz `live_verified` kapanışı yapılmadı.
+Kod: tamamlandı. Test: mock/scripted `ModelClient` ile geçti. Canlı doğrulama: yerel Qwen ile denendi. `live_verified` değildir.
 
 MARATON'un bütün sistemi yöneten merkezi karar mekanizması.
 - Qwen'in merkezi akıl yürütme motoru olması.

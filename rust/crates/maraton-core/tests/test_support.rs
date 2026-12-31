@@ -15,7 +15,8 @@ fn test_support_allows_mock_model_injection() {
 #[test]
 fn test_support_cannot_change_production_core_model() {
     let root = std::env::temp_dir().join("maraton-core-test-support-lock");
-    let mut production = MaratonCore::open_configured(&root).unwrap();
+    let mut production =
+        MaratonCore::open_configured_with_roots(&root, &root.join("memory")).unwrap();
     assert!(production
         .set_model(Box::new(DisconnectedModelClient))
         .is_err());

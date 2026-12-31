@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
 import uuid
@@ -70,13 +71,32 @@ class MemoryEngine:
             Path(db_path) if db_path is not None else self.root / "index" / "maraton_memory.sqlite3"
         )
         self._ensure_layout()
+        self._lock_file = self._acquire_writer_lock()
         self._connection = sqlite3.connect(self.db_path)
         self._connection.row_factory = sqlite3.Row
         apply_migrations(self._connection)
         self._connection.commit()
 
+    def _acquire_writer_lock(self):
+        lock_path = self.root / "index" / "writer.lock"
+        handle = open(lock_path, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            handle.close()
+            raise MemoryStorageError(
+                "MemoryEngine yazıcı kilidi alınamadı; eşzamanlı yazma yasaktır"
+            ) from exc
+        return handle
+
     def close(self) -> None:
         self._connection.close()
+        if getattr(self, "_lock_file", None) is not None:
+            try:
+                fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+            finally:
+                self._lock_file.close()
+                self._lock_file = None
 
     def __enter__(self) -> MemoryEngine:
         return self

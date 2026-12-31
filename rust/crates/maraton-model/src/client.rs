@@ -19,6 +19,19 @@ pub trait ModelClient: Send + Sync {
     ) -> Result<ChatResponse, ModelError>;
     async fn health_check(&self, cancellation: &CancellationToken) -> Result<(), ModelError>;
     async fn verify_ready(&self, cancellation: &CancellationToken) -> Result<(), ModelError>;
+    async fn server_context_limit(
+        &self,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<u32>, ModelError> {
+        Ok(None)
+    }
+    async fn count_prompt_tokens(
+        &self,
+        _request: &ChatRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<usize>, ModelError> {
+        Ok(None)
+    }
     fn cancel(&self, cancellation: &CancellationToken) {
         cancellation.cancel();
     }
@@ -50,6 +63,21 @@ impl<T: ModelProvider> ModelClient for T {
 
     async fn verify_ready(&self, cancellation: &CancellationToken) -> Result<(), ModelError> {
         ModelProvider::verify_ready(self, cancellation).await
+    }
+
+    async fn server_context_limit(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<u32>, ModelError> {
+        ModelProvider::server_context_limit(self, cancellation).await
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        request: &ChatRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<usize>, ModelError> {
+        ModelProvider::count_prompt_tokens(self, request, cancellation).await
     }
 
     fn provider_status(&self) -> ProviderStatus {

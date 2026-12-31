@@ -79,6 +79,7 @@ impl ModelClient for ScriptedModel {
 fn text(content: &str) -> ChatResponse {
     ChatResponse {
         content: Some(content.into()),
+        reasoning_content: None,
         tool_calls: Vec::new(),
         finish_reason: Some("stop".into()),
         usage: None,
@@ -90,6 +91,7 @@ fn text(content: &str) -> ChatResponse {
 fn tool() -> ChatResponse {
     ChatResponse {
         content: None,
+        reasoning_content: None,
         tool_calls: vec![ToolCallRequest {
             call_id: "call-1".into(),
             tool_id: "observe.status".into(),
@@ -145,7 +147,8 @@ async fn core_feeds_tool_result_back_to_model_and_continues() {
     ]);
     let seen = std::ptr::addr_of!(model.seen_tool_messages);
     let _ = seen;
-    let mut core = MaratonCore::open_with_model(&temp_root("feed"), Box::new(model), 4096).unwrap();
+    let mut core =
+        MaratonCore::open_with_model(&temp_root("feed"), Box::new(model), 16384).unwrap();
     register(&mut core, Arc::new(EchoOkHandler));
     let task_id = core.create_task("gözle").unwrap();
     let task = core
@@ -169,7 +172,7 @@ async fn handler_error_is_returned_to_core_without_crashing_loop() {
             tool(),
             text(r#"{"decision":"final_answer","answer":"hata sonrası karar"}"#),
         ])),
-        4096,
+        16384,
     )
     .unwrap();
     register(&mut core, Arc::new(FailHandler));
@@ -189,7 +192,7 @@ async fn tool_success_alone_does_not_set_verified_success() {
     let mut core = MaratonCore::open_with_model(
         &temp_root("verify"),
         Box::new(ScriptedModel::new(vec![tool(), text("tamamlandı")])),
-        4096,
+        16384,
     )
     .unwrap();
     register(&mut core, Arc::new(EchoOkHandler));
@@ -208,7 +211,7 @@ async fn cancelled_task_cannot_start_new_tool_execution() {
     let mut core = MaratonCore::open_with_model(
         &temp_root("cancel-exec"),
         Box::new(ScriptedModel::new(vec![tool(), text("geç")])),
-        4096,
+        16384,
     )
     .unwrap();
     register(&mut core, Arc::new(SleepHandler { delay_ms: 300 }));
@@ -231,7 +234,7 @@ async fn task_remains_visible_for_status_and_cancel_apis() {
             tool(),
             text(r#"{"decision":"final_answer","answer":"görünür kaldı"}"#),
         ])),
-        4096,
+        16384,
     )
     .unwrap();
     register(&mut core, Arc::new(EchoOkHandler));
@@ -255,7 +258,7 @@ async fn task_remains_visible_for_status_and_cancel_apis() {
     let mut cancel_core = MaratonCore::open_with_model(
         &temp_root("visible-cancel"),
         Box::new(ScriptedModel::new(vec![text("hazır")])),
-        4096,
+        16384,
     )
     .unwrap();
     let cancel_id = cancel_core.create_task("iptal görünür").unwrap();
@@ -274,7 +277,7 @@ async fn execution_timeout_does_not_crash_agent_loop() {
             tool(),
             text(r#"{"decision":"final_answer","answer":"zaman aşımı sonrası"}"#),
         ])),
-        4096,
+        16384,
     )
     .unwrap();
     core.gateway

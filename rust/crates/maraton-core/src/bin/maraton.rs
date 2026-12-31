@@ -1,0 +1,155 @@
+use maraton_core::{default_memory_root, default_project_root, MaratonCore, TaskStatus};
+use maraton_model::CancellationToken;
+use serde_json::json;
+use std::collections::HashSet;
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn run() -> Result<ExitCode, String> {
+    let mut args = env::args().skip(1);
+    let mut project = default_project_root();
+    let mut memory = default_memory_root();
+    let mut goal = None;
+    let mut permissions = HashSet::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--project" => {
+                project = PathBuf::from(args.next().ok_or("--project değeri gerekli")?);
+            }
+            "--memory" => {
+                memory = PathBuf::from(args.next().ok_or("--memory değeri gerekli")?);
+            }
+            "--goal" => {
+                goal = Some(args.next().ok_or("--goal değeri gerekli")?);
+            }
+            "--permission" => {
+                permissions.insert(args.next().ok_or("--permission değeri gerekli")?);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe]"
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            other if goal.is_none() && !other.starts_with('-') => {
+                goal = Some(other.to_string());
+            }
+            other => return Err(format!("bilinmeyen argüman: {other}")),
+        }
+    }
+    let Some(goal) = goal.filter(|value| !value.trim().is_empty()) else {
+        println!(
+            "MARATON üretim CLI. Görev için --goal verin. Karar döngüsü Rust Core ve yerel Qwen3.5-9B üzerindedir."
+        );
+        return Ok(ExitCode::SUCCESS);
+    };
+    if permissions.is_empty() {
+        permissions.insert("observe".into());
+    }
+    let mut core =
+        MaratonCore::open_with_roots(&project, &memory).map_err(|err| err.to_string())?;
+    let task_id = core.create_task(goal).map_err(|err| err.to_string())?;
+    let task = match core
+        .run_task(&task_id, permissions, &CancellationToken::default())
+        .await
+    {
+        Ok(task) => task,
+        Err(err) => {
+            let text = err.to_string();
+            if is_model_unavailable(&text) {
+                return Err(format!("ModelUnavailable: {text}"));
+            }
+            return Err(text);
+        }
+    };
+    if let Some(error) = task.error.as_deref() {
+        if is_model_unavailable(error) {
+            eprintln!("ModelUnavailable: {error}");
+        }
+    }
+    let tools = task
+        .execution_results
+        .iter()
+        .map(|item| {
+            json!({
+                "call_id": item.call_id,
+                "tool_id": item.tool_id,
+                "status": item.status.as_str(),
+                "reason": item.reason,
+                "arguments": item.gateway.validated_arguments,
+                "execution_performed": item.execution_performed,
+                "output": item.output,
+                "error": item.error,
+            })
+        })
+        .collect::<Vec<_>>();
+    let second_request_messages = task
+        .request_message_history
+        .get(1)
+        .map(|messages| serde_json::to_value(messages).unwrap_or(json!([])));
+    let report = json!({
+        "task_id": task.id,
+        "status": format!("{:?}", task.status),
+        "goal": task.goal,
+        "model": "Qwen3.5-9B",
+        "core_context_limit": core.context_limit(),
+        "output_reserve": core.output_reserve(),
+        "model_answer": task.final_answer,
+        "completion_claim": task.completion_claim,
+        "verified_success": task.verified_success,
+        "verification_status": task.verification_status,
+        "verification_reason": task.verification_reason,
+        "model_turns": task.model_turns,
+        "model_calls": task.model_calls,
+        "decisions": task.step_history,
+        "reasoning_present": task.reasoning_present,
+        "message_tokens_approx": task.last_request_message_tokens,
+        "tool_catalog_tokens_approx": task.last_request_tool_tokens,
+        "output_token_limit": task.last_output_reserve,
+        "token_estimate_kind": "approximate",
+        "token_count_kind": task.token_count_kind,
+        "prompt_tokens_budget": task.last_prompt_tokens_budget,
+        "last_prompt_tokens_actual": task.last_prompt_tokens,
+        "last_completion_tokens_actual": task.last_completion_tokens,
+        "memory_hit_ids": task.memory_hit_ids,
+        "project_root": core.project_root(),
+        "memory_root": core.memory_root(),
+        "tool_results": tools,
+        "second_request_messages": second_request_messages,
+        "started_at": task.started_at,
+        "finished_at": task.finished_at,
+        "error": task.error,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into())
+    );
+    if task.error.as_deref().is_some_and(is_model_unavailable) {
+        Ok(ExitCode::from(2))
+    } else if task.status == TaskStatus::Failed {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn is_model_unavailable(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("bağlantı reddedildi")
+        || lower.contains("model kullanılamıyor")
+        || lower.contains("model bağlantısı yok")
+        || lower.contains("modelunavailable")
+        || lower.contains("connection refused")
+}

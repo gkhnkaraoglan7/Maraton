@@ -43,10 +43,10 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
         "idempotent",
     )?;
     for (id, desc) in [
-        ("fs.list_directory", "Proje dizinini listeler"),
-        ("fs.read_file", "Proje dosyasını sınırlı okur"),
-        ("fs.file_metadata", "Proje dosya bilgisini okur"),
-        ("fs.search_files", "Proje içinde dosya arar"),
+        ("fs.list_directory", "Proje dizinini listeler. Parametre: path"),
+        ("fs.read_file", "Proje dosyasını sınırlı okur. Zorunlu parametre: path. Dosya adı name değil path alanında verilir"),
+        ("fs.file_metadata", "Proje dosya bilgisini okur. Zorunlu parametre: path"),
+        ("fs.search_files", "Proje içinde dosya arar. Zorunlu parametre: query"),
         ("process.list", "Süreç listesini okur"),
         ("process.detail", "Süreç ayrıntısını okur"),
         ("process.status", "Süreç durumunu okur"),
@@ -65,7 +65,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
             registry,
             id,
             desc,
-            generic_input(),
+            tool_input(id),
             observe_out.clone(),
             vec!["observe".into()],
             "observation",
@@ -139,7 +139,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
             registry,
             id,
             desc,
-            generic_input(),
+            tool_input(id),
             observe_out.clone(),
             vec!["project".into()],
             risk,
@@ -302,14 +302,34 @@ impl ToolHandler for FsHandler {
         let result = match ctx.tool_id.as_str() {
             "fs.list_directory" => os_ops::list_directory(&self.scope, &path),
             "fs.read_file" => {
+                let Some(path) =
+                    arg_str(&ctx.arguments, "path").filter(|value| !value.trim().is_empty())
+                else {
+                    return Err(HandlerError::Failed(
+                        "path zorunludur; dosya adı path alanında verilmelidir".into(),
+                    ));
+                };
                 let max = ctx
                     .arguments
                     .get("max_bytes")
                     .and_then(Value::as_u64)
                     .unwrap_or(DEFAULT_OUTPUT_LIMIT as u64) as usize;
-                os_ops::read_file(&self.scope, &path, max)
+                os_ops::read_file(&self.scope, &path, max).map_err(|err| {
+                    if err == "not_a_file" {
+                        "not_a_file: path bir dosya olmalıdır".into()
+                    } else {
+                        err
+                    }
+                })
             }
-            "fs.file_metadata" => os_ops::file_metadata(&self.scope, &path),
+            "fs.file_metadata" => {
+                let Some(path) =
+                    arg_str(&ctx.arguments, "path").filter(|value| !value.trim().is_empty())
+                else {
+                    return Err(HandlerError::Failed("path zorunludur".into()));
+                };
+                os_ops::file_metadata(&self.scope, &path)
+            }
             "fs.search_files" => {
                 let query = arg_str(&ctx.arguments, "query").unwrap_or_default();
                 os_ops::search_files(&self.scope, &query, 50)
@@ -511,21 +531,87 @@ fn terminal_input() -> Value {
     })
 }
 
-fn generic_input() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "to": {"type": "string"},
-            "content": {"type": "string"},
-            "preview": {"type": "boolean"},
-            "query": {"type": "string"},
-            "name": {"type": "string"},
-            "pid": {"type": "integer"},
-            "max_bytes": {"type": "integer", "minimum": 1}
-        },
-        "additionalProperties": false
-    })
+fn tool_input(tool_id: &str) -> Value {
+    match tool_id {
+        "fs.list_directory" => json!({
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "additionalProperties": false
+        }),
+        "fs.read_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "max_bytes": {"type": "integer", "minimum": 1}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        "fs.file_metadata" | "fs.create_directory" | "fs.delete_file" => json!({
+            "type": "object",
+            "properties": {"path": {"type": "string", "minLength": 1}},
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        "fs.search_files" => json!({
+            "type": "object",
+            "properties": {"query": {"type": "string", "minLength": 1}},
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+        "fs.write_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "content": {"type": "string"},
+                "preview": {"type": "boolean"}
+            },
+            "required": ["path", "content"],
+            "additionalProperties": false
+        }),
+        "fs.move_file" | "fs.copy_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "to": {"type": "string", "minLength": 1}
+            },
+            "required": ["path", "to"],
+            "additionalProperties": false
+        }),
+        "process.list" => json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+        "process.detail" | "process.status" | "process.resources" | "process.exists"
+        | "process.kill" => json!({
+            "type": "object",
+            "properties": {"pid": {"type": "integer"}},
+            "required": ["pid"],
+            "additionalProperties": false
+        }),
+        "app.discover" | "app.exists" | "app.info" | "terminal.discover" | "package.inspect"
+        | "dependency.inspect" | "package.preview" | "package.install" | "package.remove" => {
+            json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "additionalProperties": false
+            })
+        }
+        "config.preview" | "config.apply" | "service.change" => json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "path": {"type": "string"}
+            },
+            "additionalProperties": false
+        }),
+        _ => json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+    }
 }
 
 fn terminal_output() -> Value {

@@ -1,10 +1,11 @@
-//! MARATON Core koordinasyonu. Varsayılan çalışma zamanı henüz Rust değildir.
+//! MARATON Core koordinasyonu. Üretim görev yürütmesi Rust Core ve yerel Qwen üzerindedir.
 //! Agent Loop model kararlarını işler. Araç yürütmesi Core → Gateway → Policy → Executor zincirindedir.
 
 mod agent_loop;
 mod decision;
 mod error;
 mod limits;
+mod memory_ctx;
 mod planner;
 mod prompt;
 mod task;
@@ -16,12 +17,14 @@ pub use planner::{ModelPlan, PlanStep, ValidatedPlan};
 pub use prompt::agent_system_prompt;
 pub use task::{StepRecord, Task, TaskStatus, ToolCallCandidate};
 
+use crate::memory_ctx::install_memory_search;
 use maraton_memory::MemoryEngine;
 #[cfg(feature = "test-support")]
 use maraton_model::DisconnectedModelClient;
 use maraton_model::{
     load_model_config, reject_unknown_parameters, validate_tool_call, ChatRequest, ChatResponse,
-    ConversationContext, ModelClient, ModelError, OpenAiCompatibleClient, ValidatedToolCall,
+    ConversationContext, DefaultHistoryCompactor, ModelClient, ModelError, OpenAiCompatibleClient,
+    ValidatedToolCall,
 };
 use maraton_policy::{load_policy_config, PolicyEngine};
 use maraton_tools::{
@@ -31,18 +34,21 @@ use maraton_tools::{
 use maraton_verification::{VerificationEngine, VerificationRule};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct MaratonCore {
     pub policy: Rc<PolicyEngine>,
     pub gateway: ToolGateway,
-    pub memory: MemoryEngine,
+    memory: Arc<Mutex<MemoryEngine>>,
     model: Box<dyn ModelClient>,
     context: ConversationContext,
     verifier: VerificationEngine,
     context_limit: usize,
+    output_reserve: usize,
+    project_root: PathBuf,
+    memory_root: PathBuf,
     agent_limits: AgentLimits,
     tasks: HashMap<String, Task>,
     #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
@@ -50,11 +56,18 @@ pub struct MaratonCore {
 }
 
 impl MaratonCore {
-    pub fn open(memory_root: &Path) -> Result<Self, CoreError> {
-        Self::open_configured(memory_root)
+    pub fn open(project_root: &Path) -> Result<Self, CoreError> {
+        Self::open_configured(project_root)
     }
 
-    pub fn open_configured(memory_root: &Path) -> Result<Self, CoreError> {
+    pub fn open_configured(project_root: &Path) -> Result<Self, CoreError> {
+        Self::open_configured_with_roots(project_root, &default_memory_root())
+    }
+
+    pub fn open_configured_with_roots(
+        project_root: &Path,
+        memory_root: &Path,
+    ) -> Result<Self, CoreError> {
         let model_config =
             load_model_config(None, None).map_err(|err| CoreError::Model(err.to_string()))?;
         if model_config.model != "Qwen3.5-9B" || model_config.provider_kind != "llama-cpp" {
@@ -65,46 +78,56 @@ impl MaratonCore {
         let client = OpenAiCompatibleClient::new(model_config.clone())
             .map_err(|err| CoreError::Model(err.to_string()))?;
         Self::assemble(
+            project_root,
             memory_root,
             Box::new(client),
             model_config.context_limit as usize,
+            model_config.max_tokens as usize,
             true,
         )
+    }
+
+    pub fn open_with_roots(project_root: &Path, memory_root: &Path) -> Result<Self, CoreError> {
+        Self::open_configured_with_roots(project_root, memory_root)
     }
 
     /// Test ve dependency injection içindir. Yalnızca `test-support` özelliğiyle derlenir.
     #[cfg(feature = "test-support")]
     pub fn open_with_model(
-        memory_root: &Path,
+        project_root: &Path,
         model: Box<dyn ModelClient>,
         context_limit: usize,
     ) -> Result<Self, CoreError> {
-        Self::assemble(memory_root, model, context_limit, false)
+        Self::assemble(project_root, project_root, model, context_limit, 512, false)
     }
 
     /// Bağlantısız istemci. Yalnızca test veya geliştirme kullanımı içindir.
     #[cfg(feature = "test-support")]
-    pub fn open_disconnected(memory_root: &Path) -> Result<Self, CoreError> {
-        Self::open_with_model(memory_root, Box::new(DisconnectedModelClient), 4096)
+    pub fn open_disconnected(project_root: &Path) -> Result<Self, CoreError> {
+        Self::open_with_model(project_root, Box::new(DisconnectedModelClient), 4096)
     }
 
     fn assemble(
+        project_root: &Path,
         memory_root: &Path,
         model: Box<dyn ModelClient>,
         context_limit: usize,
+        output_reserve: usize,
         production_locked: bool,
     ) -> Result<Self, CoreError> {
         let config = load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?;
         let policy = Rc::new(PolicyEngine::new(config));
         let mut gateway = ToolGateway::from_shared_policy(ToolRegistry::new(), Rc::clone(&policy));
         gateway
-            .open_execution_audit(memory_root)
+            .open_execution_audit(project_root)
             .map_err(CoreError::Task)?;
-        install_os_catalog(&mut gateway, memory_root).map_err(CoreError::Task)?;
-        install_browser_catalog(&mut gateway, memory_root).map_err(CoreError::Task)?;
-        let memory =
-            MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
-        let verifier = VerificationEngine::open(memory_root)
+        install_os_catalog(&mut gateway, project_root).map_err(CoreError::Task)?;
+        install_browser_catalog(&mut gateway, project_root).map_err(CoreError::Task)?;
+        let memory = Arc::new(Mutex::new(
+            MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?,
+        ));
+        install_memory_search(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
+        let verifier = VerificationEngine::open(project_root)
             .map_err(|err| CoreError::Verification(err.to_string()))?;
         Ok(Self {
             policy,
@@ -114,10 +137,51 @@ impl MaratonCore {
             context: ConversationContext::new(context_limit),
             verifier,
             context_limit,
+            output_reserve,
+            project_root: project_root.to_path_buf(),
+            memory_root: memory_root.to_path_buf(),
             agent_limits: AgentLimits::default(),
             tasks: HashMap::new(),
             production_locked,
         })
+    }
+
+    pub fn project_root(&self) -> &Path {
+        &self.project_root
+    }
+
+    pub fn memory_root(&self) -> &Path {
+        &self.memory_root
+    }
+
+    pub fn context_limit(&self) -> usize {
+        self.context_limit
+    }
+
+    pub fn output_reserve(&self) -> usize {
+        self.output_reserve
+    }
+
+    pub fn with_memory<T>(
+        &self,
+        f: impl FnOnce(&MemoryEngine) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let guard = self
+            .memory
+            .lock()
+            .map_err(|_| CoreError::Memory("bellek kilidi alınamadı".into()))?;
+        f(&guard)
+    }
+
+    pub fn with_memory_mut<T>(
+        &self,
+        f: impl FnOnce(&mut MemoryEngine) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let mut guard = self
+            .memory
+            .lock()
+            .map_err(|_| CoreError::Memory("bellek kilidi alınamadı".into()))?;
+        f(&mut guard)
     }
 
     pub fn model(&self) -> &dyn ModelClient {
@@ -229,7 +293,16 @@ impl MaratonCore {
         granted_permissions: HashSet<String>,
         cancellation: &maraton_model::CancellationToken,
     ) -> Result<ChatResponse, ModelError> {
-        let prepared = self.context.ensure_budget(None)?;
+        let tools = if self.model.provider_status().tool_calling {
+            self.model_tool_catalog(granted_permissions)
+        } else {
+            Vec::new()
+        };
+        let prepared = self.context.ensure_request_budget(
+            &tools,
+            self.output_reserve,
+            Some(&DefaultHistoryCompactor),
+        )?;
         let request = ChatRequest {
             messages: prepared.messages().to_vec(),
             model: {
@@ -240,14 +313,10 @@ impl MaratonCore {
                     Some(name)
                 }
             },
-            tools: if self.model.provider_status().tool_calling {
-                self.model_tool_catalog(granted_permissions)
-            } else {
-                Vec::new()
-            },
+            tools,
             tool_choice: Some(maraton_model::ToolChoice::Auto),
             temperature: None,
-            max_tokens: None,
+            max_tokens: Some(self.output_reserve as u32),
             timeout_ms: self.agent_limits.model_timeout_ms,
             stream: false,
         };
@@ -255,7 +324,23 @@ impl MaratonCore {
             return Err(ModelError::Invalid("konuşma bağlamı boş".into()));
         }
         self.model.verify_ready(cancellation).await?;
+        self.ensure_server_context(cancellation).await?;
         self.model.chat(&request, cancellation).await
+    }
+
+    pub(crate) async fn ensure_server_context(
+        &self,
+        cancellation: &maraton_model::CancellationToken,
+    ) -> Result<(), ModelError> {
+        if let Some(server_limit) = self.model.server_context_limit(cancellation).await? {
+            if (server_limit as usize) < self.context_limit {
+                return Err(ModelError::ModelUnavailable(format!(
+                    "llama-server context {server_limit} Core context_limit {} değerinden küçük",
+                    self.context_limit
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn parse_model_tool_calls(
@@ -286,6 +371,14 @@ impl MaratonCore {
         Ok(validated)
     }
 
+    pub(crate) fn visible_tool_ids(&self, granted_permissions: HashSet<String>) -> HashSet<String> {
+        self.gateway
+            .list_tools_for_model(granted_permissions, None)
+            .into_iter()
+            .map(|view| view.tool_id)
+            .collect()
+    }
+
     pub fn prepare_validated_calls(
         &mut self,
         calls: &[ValidatedToolCall],
@@ -306,4 +399,24 @@ impl MaratonCore {
             })
             .collect()
     }
+}
+
+pub fn default_memory_root() -> PathBuf {
+    if let Ok(value) = std::env::var("MARATON_MEMORY_ROOT") {
+        if !value.trim().is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    repo_root().join("data").join("memory")
+}
+
+pub fn default_project_root() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| repo_root())
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."))
 }

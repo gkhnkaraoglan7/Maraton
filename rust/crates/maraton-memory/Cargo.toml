@@ -8,6 +8,7 @@ description = "MARATON persistent memory engine with SQLite and FTS5"
 
 [dependencies]
 chrono.workspace = true
+libc.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

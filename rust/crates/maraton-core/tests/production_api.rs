@@ -18,7 +18,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
 #[test]
 fn production_core_uses_only_configured_qwen() {
     let root = temp_dir("maraton-core-prod-qwen");
-    let core = MaratonCore::open_configured(&root).unwrap();
+    let core = MaratonCore::open_configured_with_roots(&root, &root.join("memory")).unwrap();
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
     assert!(core.execution_enabled());
@@ -27,7 +27,7 @@ fn production_core_uses_only_configured_qwen() {
 #[test]
 fn production_open_matches_configured_qwen() {
     let root = temp_dir("maraton-core-prod-open");
-    let core = MaratonCore::open(&root).unwrap();
+    let core = MaratonCore::open_with_roots(&root, &root.join("memory")).unwrap();
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
 }

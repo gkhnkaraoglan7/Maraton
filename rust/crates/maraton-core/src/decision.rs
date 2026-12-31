@@ -10,6 +10,7 @@ pub enum ModelDecision {
     ToolCallRequested,
     NeedsUserInput { question: String },
     ModelError { message: String },
+    IncompleteReasoning,
     InvalidDecision { reason: String },
 }
 
@@ -21,6 +22,7 @@ impl ModelDecision {
             Self::ToolCallRequested => "ToolCallRequested",
             Self::NeedsUserInput { .. } => "NeedsUserInput",
             Self::ModelError { .. } => "ModelError",
+            Self::IncompleteReasoning => "IncompleteReasoning",
             Self::InvalidDecision { .. } => "InvalidDecision",
         }
     }
@@ -40,6 +42,7 @@ impl ModelDecision {
             Self::ToolCallRequested => "ToolCallRequested".into(),
             Self::NeedsUserInput { question } => format!("NeedsUserInput:{question}"),
             Self::ModelError { message } => format!("ModelError:{message}"),
+            Self::IncompleteReasoning => "IncompleteReasoning".into(),
             Self::InvalidDecision { reason } => format!("InvalidDecision:{reason}"),
         }
     }
@@ -57,12 +60,10 @@ pub fn classify_model_response(response: &ChatResponse) -> ModelDecision {
     if !response.tool_calls.is_empty() {
         return ModelDecision::ToolCallRequested;
     }
-    let Some(content) = response
-        .content
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    else {
+    let Some(content) = response.visible_content() else {
+        if response.is_reasoning_only() {
+            return ModelDecision::IncompleteReasoning;
+        }
         return ModelDecision::InvalidDecision {
             reason: "model boş veya eksik yanıt verdi".into(),
         };

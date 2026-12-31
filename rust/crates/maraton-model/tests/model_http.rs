@@ -421,7 +421,7 @@ fn context_budget_and_compaction_interface() {
     context.push_assistant("iki");
     context.push_tool("call-1", "observe.status", "{\"ok\":true}");
     assert_eq!(context.token_count_kind(), TokenCountKind::Approximate);
-    let mut tiny = ConversationContext::new(4);
+    let mut tiny = ConversationContext::new(270);
     tiny.set_system("hedef");
     tiny.push_user("cok uzun bir kullanici mesaji token butcesini asar");
     assert!(matches!(

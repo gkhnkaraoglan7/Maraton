@@ -101,6 +101,7 @@ impl ModelClient for ScriptedModel {
 fn text_response(content: &str) -> ChatResponse {
     ChatResponse {
         content: Some(content.into()),
+        reasoning_content: None,
         tool_calls: Vec::new(),
         finish_reason: Some("stop".into()),
         usage: None,
@@ -112,6 +113,7 @@ fn text_response(content: &str) -> ChatResponse {
 fn tool_response(tool_id: &str, arguments: serde_json::Value) -> ChatResponse {
     ChatResponse {
         content: None,
+        reasoning_content: None,
         tool_calls: vec![ToolCallRequest {
             call_id: "call-1".into(),
             tool_id: tool_id.into(),
@@ -135,7 +137,7 @@ fn temp_root(name: &str) -> std::path::PathBuf {
 }
 
 fn open_scripted(name: &str, model: ScriptedModel) -> MaratonCore {
-    MaratonCore::open_with_model(&temp_root(name), Box::new(model), 4096).unwrap()
+    MaratonCore::open_with_model(&temp_root(name), Box::new(model), 16384).unwrap()
 }
 
 fn register_observe(core: &mut MaratonCore) {
@@ -312,6 +314,7 @@ async fn broken_model_response_is_invalid() {
         "broken",
         ScriptedModel::new(vec![Ok(ChatResponse {
             content: None,
+            reasoning_content: None,
             tool_calls: Vec::new(),
             finish_reason: Some("stop".into()),
             usage: None,

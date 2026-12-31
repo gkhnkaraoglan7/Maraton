@@ -721,7 +721,9 @@ async fn file_localhost_ssrf_and_cross_origin_are_enforced() {
         observe(),
     )
     .await;
-    assert_eq!(secret.output.unwrap()["text"], "[redacted]");
+    let secret_text = secret.output.unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!secret_text.contains("supersecret-token"));
+    assert!(secret_text.contains("[redacted]"));
     invoke(&mut gateway, "browser.close", "end", json!({}), observe()).await;
 }
 

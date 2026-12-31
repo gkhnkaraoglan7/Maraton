@@ -24,6 +24,7 @@ pub struct MemoryEngine {
     pub root: PathBuf,
     pub db_path: PathBuf,
     connection: Connection,
+    lock_file: fs::File,
 }
 
 impl MemoryEngine {
@@ -37,6 +38,7 @@ impl MemoryEngine {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| root.join("index").join("maraton_memory.sqlite3"));
         ensure_layout(&root)?;
+        let lock_file = acquire_writer_lock(&root)?;
         let connection =
             Connection::open(&db_path).map_err(|err| MemoryError::storage(err.to_string()))?;
         apply_migrations(&connection)?;
@@ -44,6 +46,7 @@ impl MemoryEngine {
             root,
             db_path,
             connection,
+            lock_file,
         })
     }
 
@@ -734,6 +737,37 @@ fn allowed_transition(from: SkillLifecycle, to: SkillLifecycle) -> bool {
             | (SkillLifecycle::Verified, SkillLifecycle::Deprecated)
             | (SkillLifecycle::Active, SkillLifecycle::Deprecated)
     )
+}
+
+fn acquire_writer_lock(root: &Path) -> Result<fs::File, MemoryError> {
+    let lock_path = root.join("index").join("writer.lock");
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|err| MemoryError::storage(err.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            return Err(MemoryError::storage(
+                "MemoryEngine yazıcı kilidi alınamadı; eşzamanlı yazma yasaktır",
+            ));
+        }
+    }
+    Ok(lock_file)
+}
+
+impl Drop for MemoryEngine {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let _ = unsafe { libc::flock(self.lock_file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
 }
 
 fn ensure_layout(root: &Path) -> Result<(), MemoryError> {

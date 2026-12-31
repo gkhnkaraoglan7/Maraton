@@ -16,6 +16,9 @@ pub struct OpenAiCompatibleClient {
     chat_url: Url,
     health_url: Url,
     models_url: Url,
+    props_url: Url,
+    tokenize_url: Url,
+    template_url: Url,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleClient {
@@ -54,6 +57,9 @@ impl OpenAiCompatibleClient {
         let chat_url = join_under_base(&base, &config.chat_completions_path)?;
         let health_url = join_health(&base, &config.health_path)?;
         let models_url = join_under_base(&base, &config.models_path)?;
+        let props_url = join_health(&base, "/props")?;
+        let tokenize_url = join_health(&base, "/tokenize")?;
+        let template_url = join_health(&base, "/apply-template")?;
         let http = Client::builder()
             .connect_timeout(Duration::from_millis(config.connect_timeout_ms))
             .timeout(Duration::from_millis(config.request_timeout_ms))
@@ -67,6 +73,9 @@ impl OpenAiCompatibleClient {
             chat_url,
             health_url,
             models_url,
+            props_url,
+            tokenize_url,
+            template_url,
         })
     }
 
@@ -159,10 +168,8 @@ impl OpenAiCompatibleClient {
                         self.sleep_or_cancel(cancellation).await?;
                         continue;
                     }
-                    return Err(ModelError::HttpError {
-                        status: status.as_u16(),
-                        message: status.canonical_reason().unwrap_or("http").into(),
-                    });
+                    let body = response.text().await.unwrap_or_default();
+                    return Err(map_http_error(status.as_u16(), &body));
                 }
                 Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
                 Err(err)
@@ -336,6 +343,94 @@ impl ModelProvider for OpenAiCompatibleClient {
             )))
         }
     }
+
+    async fn server_context_limit(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<u32>, ModelError> {
+        if cancellation.is_cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+        let builder = self
+            .authorize(self.http.get(self.props_url.clone()))
+            .timeout(Duration::from_millis(self.config.request_timeout_ms));
+        let response = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ModelError::Cancelled),
+            result = builder.send() => result.map_err(map_reqwest_error)?,
+        };
+        if !response.status().is_success() {
+            return Err(ModelError::ModelUnavailable(
+                "model sunucusu context ayarı okunamadı".into(),
+            ));
+        }
+        let text = response.text().await.map_err(map_reqwest_error)?;
+        let payload: Value = serde_json::from_str(&text)
+            .map_err(|_| ModelError::InvalidJson("props yanıtı JSON değil".into()))?;
+        parse_server_n_ctx(&payload).map(Some)
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        request: &ChatRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<usize>, ModelError> {
+        if cancellation.is_cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+        let mut template_body = json!({
+            "messages": request.messages,
+            "add_generation_prompt": true,
+        });
+        if !request.tools.is_empty() {
+            template_body["tools"] = Value::Array(request.tools.clone());
+        }
+        let prompt = self
+            .post_json(&self.template_url, &template_body, cancellation)
+            .await?
+            .get("prompt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ModelError::InvalidResponse("apply-template prompt yok".into()))?
+            .to_string();
+        let tokens = self
+            .post_json(
+                &self.tokenize_url,
+                &json!({ "content": prompt }),
+                cancellation,
+            )
+            .await?;
+        let count = tokens
+            .get("tokens")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .ok_or_else(|| ModelError::InvalidResponse("tokenize yanıtı geçersiz".into()))?;
+        Ok(Some(count))
+    }
+}
+
+impl OpenAiCompatibleClient {
+    async fn post_json(
+        &self,
+        url: &Url,
+        body: &Value,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, ModelError> {
+        let builder = self
+            .authorize(self.http.post(url.clone()))
+            .timeout(Duration::from_millis(self.config.request_timeout_ms))
+            .json(body);
+        let response = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ModelError::Cancelled),
+            result = builder.send() => result.map_err(map_reqwest_error)?,
+        };
+        if !response.status().is_success() {
+            return Err(ModelError::ModelUnavailable(
+                "model sunucusu token sayımı yapılamadı".into(),
+            ));
+        }
+        let text = response.text().await.map_err(map_reqwest_error)?;
+        serde_json::from_str(&text)
+            .map_err(|_| ModelError::InvalidJson("token sayımı JSON değil".into()))
+    }
 }
 
 fn join_under_base(base: &Url, path: &str) -> Result<Url, ModelError> {
@@ -380,6 +475,51 @@ fn retryable_transport(err: &ModelError, retry_on_timeout: bool) -> bool {
         err,
         ModelError::ConnectionRefused | ModelError::ConnectionTimeout
     ) || (retry_on_timeout && matches!(err, ModelError::RequestTimeout))
+}
+
+fn map_http_error(status: u16, body: &str) -> ModelError {
+    let lowered = body.to_ascii_lowercase();
+    if lowered.contains("exceed_context_size")
+        || lowered.contains("context size")
+        || lowered.contains("n_ctx")
+        || lowered.contains("too many tokens")
+    {
+        return ModelError::ContextOverflow;
+    }
+    let snippet: String = body.chars().take(180).collect();
+    let message = if snippet.trim().is_empty() {
+        reqwest::StatusCode::from_u16(status)
+            .ok()
+            .and_then(|item| item.canonical_reason())
+            .unwrap_or("http")
+            .to_string()
+    } else {
+        snippet
+    };
+    ModelError::HttpError { status, message }
+}
+
+fn parse_server_n_ctx(payload: &Value) -> Result<u32, ModelError> {
+    let candidates = [
+        payload.get("n_ctx"),
+        payload
+            .get("default_generation_settings")
+            .and_then(|item| item.get("n_ctx")),
+        payload
+            .get("default_generation_settings")
+            .and_then(|item| item.get("params"))
+            .and_then(|item| item.get("n_ctx")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if let Some(value) = candidate.as_u64() {
+            if value > 0 && value <= u32::MAX as u64 {
+                return Ok(value as u32);
+            }
+        }
+    }
+    Err(ModelError::ModelUnavailable(
+        "model sunucusu n_ctx değeri yok".into(),
+    ))
 }
 
 fn redact_error(message: &str) -> String {

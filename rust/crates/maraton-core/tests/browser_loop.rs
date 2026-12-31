@@ -82,6 +82,7 @@ async fn agent_loop_returns_browser_tool_result_without_verified_success() {
     let model = ScriptedModel::new(vec![
         ChatResponse {
             content: None,
+            reasoning_content: None,
             tool_calls: vec![ToolCallRequest {
                 call_id: "call-browser-status".into(),
                 tool_id: "browser.status".into(),
@@ -94,6 +95,7 @@ async fn agent_loop_returns_browser_tool_result_without_verified_success() {
         },
         ChatResponse {
             content: Some(r#"{"decision":"final_answer","answer":"browser durumu okundu"}"#.into()),
+            reasoning_content: None,
             tool_calls: Vec::new(),
             finish_reason: Some("stop".into()),
             usage: None,
@@ -102,7 +104,7 @@ async fn agent_loop_returns_browser_tool_result_without_verified_success() {
         },
     ]);
     let root = temp_root("loop");
-    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 4096).unwrap();
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
     let catalog = core.model_tool_catalog(HashSet::from(["observe".into()]));
     assert!(catalog
         .iter()

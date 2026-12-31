@@ -12,13 +12,11 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Güncel geliştirme fazı **Faz 11 Browser Intelligence**'dır. Faz 9 kod/test kabulü tamamlandı; canlı Qwen doğrulaması yapılmamıştır. Faz 10 ve Faz 11 kod/test uygulandı; canlı doğrulama yapılmamıştır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 GUI başlatılmadı.
+Güncel geliştirme fazı **Faz 11 Browser Intelligence**'dır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 GUI başlatılmadı.
 
-Faz 7 Agent Loop için kod ve testler tamamlandı. Canlı Qwen Agent Loop doğrulaması hâlâ bekliyor. Faz 6 ModelClient kodu tamamlandı; canlı Qwen doğrulaması hâlâ bekliyor. Faz 5 bellek motoru ve önceki güvenlik katmanları durur.
+Faz 6–7 canlı kabul onarımları Agent Loop'u gerçek yerel Qwen3.5-9B ile çalıştırır. Faz kapanışı `live_verified` olarak işaretlenmedi; kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
 
-Kodun yazılması, testlerin geçmesi ve canlı sistemde doğrulanması ayrı durumlardır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
-
-Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altındadır. Python kodu silinmedi.
+Üretim görev yürütmesi Rust Core üzerindedir. `python -m maraton` karar vermez, Rust CLI'yi başlatır. Python kodu silinmedi.
 
 | Özellik | Durum |
 | --- | --- |
@@ -44,10 +42,10 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Konuşma bağlamı yönetimi | implemented |
 | Rust varsayılan runtime | not_implemented |
 | Gerçek araç yürütme | Rust kod/test uygulandı; canlı Qwen doğrulaması bekliyor |
-| Çalışan karar döngüsü | implemented, tested; canlı Qwen doğrulaması bekliyor |
-| Canlı Qwen Agent Loop doğrulaması | not_implemented |
-| Canlı Qwen ModelClient doğrulaması | not_implemented |
-| Gerçek model sunucusu bağlantısı | not_implemented |
+| Çalışan karar döngüsü | implemented, tested; canlı Qwen ile çalışır |
+| Canlı Qwen Agent Loop doğrulaması | canlı senaryolar çalıştı; faz `live_verified` kapanışı yapılmadı |
+| Canlı Qwen ModelClient doğrulaması | yerel Qwen3.5-9B bağlantısı canlı denendi |
+| Gerçek model sunucusu bağlantısı | yerel llama.cpp; fallback yok |
 | Bağımsız doğrulama motoru | Faz 8 geliştirme aşamasında; faz tamamlanmış değil |
 | Tool Executor | implemented, tested |
 | Terminal Execution Engine | kod/test uygulandı; canlı doğrulama bekliyor |
@@ -94,7 +92,14 @@ Localhost tek başına güvenlik sınırı kabul edilmez.
 
 ## Çalıştırma
 
-Bu fazda çalıştırılacak bir ajan yoktur. `python -m maraton` bir sunucu, model veya araç başlatmaz. Model sunucusunu siz başlatmadıkça istemci canlı modele bağlanmaz.
+Yerel `llama-server` çalışıyorsa görev şöyle başlatılır:
+
+```bash
+cd rust && cargo build -p maraton-core --bin maraton
+PYTHONPATH=src python3 -m maraton --goal "2+2 kaç eder?"
+```
+
+Python karar vermez. Model sunucusu kapalıysa `ModelUnavailable` döner. Cloud veya başka model fallback'i yoktur.
 
 Testler:
 

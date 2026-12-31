@@ -77,6 +77,21 @@ pub struct Task {
     pub(crate) last_fingerprint: Option<String>,
     pub(crate) repeated_decisions: u32,
     pub(crate) started_instant: Option<std::time::Instant>,
+    pub reasoning_present: bool,
+    pub(crate) reasoning_continuations: u32,
+    pub memory_hit_ids: Vec<String>,
+    pub last_request_message_tokens: usize,
+    pub last_request_tool_tokens: usize,
+    pub last_output_reserve: usize,
+    pub model_calls: u32,
+    pub last_prompt_tokens: Option<u32>,
+    pub last_completion_tokens: Option<u32>,
+    pub last_prompt_tokens_budget: Option<usize>,
+    pub token_count_kind: String,
+    pub request_message_history: Vec<Vec<maraton_model::ChatMessage>>,
+    pub(crate) used_call_ids: std::collections::HashSet<String>,
+    pub(crate) last_tool_fingerprint: Option<String>,
+    pub(crate) repeated_tool_calls: u32,
 }
 
 impl Task {
@@ -120,6 +135,21 @@ impl Task {
             last_fingerprint: None,
             repeated_decisions: 0,
             started_instant: None,
+            reasoning_present: false,
+            reasoning_continuations: 0,
+            memory_hit_ids: Vec::new(),
+            last_request_message_tokens: 0,
+            last_request_tool_tokens: 0,
+            last_output_reserve: 0,
+            model_calls: 0,
+            last_prompt_tokens: None,
+            last_completion_tokens: None,
+            last_prompt_tokens_budget: None,
+            token_count_kind: "approximate".into(),
+            request_message_history: Vec::new(),
+            used_call_ids: std::collections::HashSet::new(),
+            last_tool_fingerprint: None,
+            repeated_tool_calls: 0,
         }
     }
 

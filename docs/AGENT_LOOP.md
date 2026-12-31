@@ -4,7 +4,7 @@ Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, 
 
 Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir. Güncel geliştirme fazı Faz 11'dir. Faz 8 tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı. Faz 10 ve Faz 11 kod/test uygulandı; canlı doğrulama yok.
 
-Kod, test ve canlı doğrulama ayrı durumlardır. Canlı Qwen3.5-9B bağlantısı doğrulanmamıştır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
+Kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live_verified` anlamına gelmez. İstek bütçesi system prompt, geçmiş, araç kataloğu, çıktı rezervi ve güvenlik payını birlikte sayar. Token tahmini yaklaşıktır; üretimde llama.cpp tokenizer kullanılabilir. `reasoning_content` nihai cevap değildir. Assistant `tool_calls` geçmişte saklanır. Deny ve araç hataları modele yapılandırılmış tool mesajı olarak döner.
 
 ## Sorumluluk ayrımı
 

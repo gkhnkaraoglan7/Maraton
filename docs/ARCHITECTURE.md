@@ -2,9 +2,9 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir. Kod, test ve canlı doğrulama ayrı durumlardır.
 
-Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı; canlı Qwen doğrulaması yapılmamıştır. Faz 10 kod/test uygulandı; canlı doğrulama yapılmamıştır. Faz 11 kod/test uygulandı; canlı Qwen doğrulaması yapılmamıştır. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI adaptörü yoktur. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
+Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı. Faz 10 kod/test uygulandı. Faz 11 kod/test uygulandı. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI adaptörü yoktur. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
 
-Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
+Üretim görev yürütme yolu Rust Core ve yerel Qwen3.5-9B üzerindedir. `python -m maraton` karar vermez; derlenmiş Rust `maraton` CLI'yi başlatır. Python kodu silinmedi. `project_root` dosya/terminal kapsamıdır. `memory_root` SQLite bellek köküdür. İkisi ayrıdır.
 
 ## Tek karar merkezi
 
@@ -65,7 +65,7 @@ Gerekçe:
 
 İstek alanları: `messages`, `model`, `tools`, `tool_choice`, `temperature`, `max_tokens`, `timeout`.
 
-Yanıt alanları: `content`, `tool_calls`, `finish_reason`, `usage`, `model`, `request_id`.
+Yanıt alanları: `content`, `reasoning_content`, `tool_calls`, `finish_reason`, `usage`, `model`, `request_id`. `reasoning_content` nihai cevap değildir.
 
 `MaratonCore::open` ve `open_configured` üretim API'sidir. İkisi de yalnızca `config/models.toml` üzerinden yerel `Qwen3.5-9B` llama.cpp istemcisi oluşturur. `open_with_model`, `open_disconnected`, `set_model` ve `DisconnectedModelClient` üretim derlemesinde yoktur. Bunlar yalnızca varsayılan olmayan `test-support` özelliğiyle açılır. Üretim Core örneğinde model değişimi public API üzerinden yapılamaz. `ask_model` önce `verify_ready` çağırır. Bu tek tur uyumluluk yoludur. Çok turlu karar döngüsü `run_task` içindedir.
 
