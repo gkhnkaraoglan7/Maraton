@@ -37,8 +37,8 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir. Faz 7 kapanışında gerçek yürütme kapalıydı. Faz 9 Executor `execution_enabled()` değerini açar. Canlı A–H senaryoları gerçek yerel Qwen3.5-9B ile çalıştırıldı. Canlı test çalıştırılması fazın `live_verified` kapanışı değildir.
 
 Faz 8 – Independent Verification & Evidence Engine
-Durum: geliştirme aşamasında. Faz tamamlanmış değildir. Faz 8 `accepted` değildir.
-Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. Salt okunur GUI gözlem collector'ı vardır. Faz kapanışı yapılmadı. Faz 8 `live_verified` değildir.
+Durum: kod ve testler depoda vardır. Faz `accepted` değildir. Faz 8 `live_verified` değildir.
+Kod: Implemented. Test: Unit tested ve Integration tested. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: bu GNOME/Wayland makinede gerçek Qwen ile File, Command, Browser ve GUI senaryoları çalıştırıldı. Live tested, Accepted değildir. Ayrıntılı matris: [VERIFICATION.md](VERIFICATION.md).
 
 Faz 8 bağımsız doğrulama çekirdeği sınırı:
 - File Evidence Collector, Command Evidence Collector ve Browser Evidence Collector ayrı ayrı doğrulanır.

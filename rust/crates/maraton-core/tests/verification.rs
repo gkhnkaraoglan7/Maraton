@@ -159,6 +159,45 @@ async fn gui_rule_is_accepted_and_cannot_be_forced_by_model() {
     assert!(task.completion_claim);
     assert!(!task.verified_success);
     assert_ne!(task.verification_status, Some(VerificationStatus::Verified));
+    assert!(task
+        .verification_reason
+        .as_deref()
+        .is_some_and(|reason| !reason.trim().is_empty()));
+}
+
+#[tokio::test]
+async fn gui_collector_error_is_not_silently_dropped() {
+    let root = temp_root("gui-reason");
+    let mut core = MaratonCore::open_with_model(
+        &root,
+        Box::new(FixedModel {
+            content: "pencere açık".into(),
+        }),
+        4096,
+    )
+    .unwrap();
+    let task_id = core.create_task("pencereyi doğrula").unwrap();
+    core.set_task_verification_rules(
+        &task_id,
+        vec![VerificationRule::GuiState {
+            expected_window: "definitely-not-a-real-window-title-zz".into(),
+        }],
+    )
+    .unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert!(!task.verified_success);
+    let reason = task.verification_reason.unwrap_or_default();
+    assert!(!reason.trim().is_empty());
+    if task.verification_status != Some(VerificationStatus::Failed) {
+        assert!(
+            reason.contains("GUI collector:")
+                || reason.contains("GUI gözlemi yok")
+                || reason.contains("gözlenen pencere")
+        );
+    }
 }
 
 #[tokio::test]

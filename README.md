@@ -18,7 +18,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 
 - Faz 6: Yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi. `live_verified` kapanışı henüz yapılmadı.
 - Faz 7: Gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı. Model kararları, tool-call geçmişi, tool-result geri dönüşü, hata sonrası alternatif deneme ve memory erişimi test edildi. `live_verified` kapanışı henüz yapılmadı.
-- Faz 8: Geliştirme aşamasında. Gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir. Salt okunur GUI gözlem collector'ı vardır; GUI kontrolü yoktur. Faz kapanışı yoktur.
+- Faz 8: Kod ve testler vardır. Bu GNOME/Wayland makinede gerçek Qwen ile File, Command, Browser ve salt okunur GUI gözlem senaryoları çalıştırıldı. GUI kontrolü yoktur. Faz `accepted` veya `live_verified` değildir.
 - Faz 9: Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı.
 - Faz 10: Canlı testte proje dosya araçları kullanıldı. Bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz `live_verified` kapanışı yapılmadı.
 - Faz 11: Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor. Test sunucusunun test sonunda SIGTERM ile kapatılması normal temizliktir.
@@ -55,7 +55,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | Canlı Qwen Agent Loop doğrulaması | canlı senaryolar çalıştı; faz `live_verified` kapanışı yapılmadı |
 | Canlı Qwen ModelClient doğrulaması | yerel llama.cpp bağlantısı, streaming ve tool-call denendi; `live_verified` değil |
 | Gerçek model sunucusu bağlantısı | yerel llama.cpp üzerinde canlı bağlandı; fallback yok; `live_verified` kapanışı yok |
-| Bağımsız doğrulama motoru | Faz 8 geliştirme aşamasında; faz tamamlanmış değil |
+| Bağımsız doğrulama motoru | Faz 8 Implemented, tested; canlı senaryolar bu makinede çalıştı; Accepted değil |
 | Python Verification istemcisi | Rust motora bağlı `in_progress`; Python `Verified` üretemez; Faz 8 kapanışı yok |
 | Tool Executor | implemented, tested; canlı Qwen araç dönüşü denendi; `live_verified` değil |
 | Terminal Execution Engine | kod/test uygulandı; bütün terminal/host komutları canlı doğrulanmadı |
@@ -68,7 +68,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; Faz 8 kapanışı yok |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
 | Canlı browser doğrulaması | gerçek gözlem + BrowserSnapshot kuralı çalışır; Faz 8 kapanışı yok |
-| Canlı GUI doğrulaması | gözlem denenebilir; Faz 8 `live_verified` kapanışı yok |
+| Canlı GUI doğrulaması | GNOME/Wayland gözlemi denendi; diğer masaüstleri canlı doğrulanmadı; Faz 8 `live_verified` kapanışı yok |
 | Canlı komut doğrulaması | gerçek yürütme kanıtı ile CommandOutput kuralı çalışır; Faz 8 kapanışı yok |
 | Yerel API sunucusu | not_implemented |
 | Host kontrolü | not_implemented |

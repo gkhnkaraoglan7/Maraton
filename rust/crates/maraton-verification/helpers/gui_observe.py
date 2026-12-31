@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+SCREENSHOT_LIMIT = 16 * 1024 * 1024
 
 
 def fail(message: str) -> None:
@@ -69,6 +72,79 @@ def observe_windows() -> tuple[str, list[str], list[str]]:
     return focused, windows, elements
 
 
+def portal_source(uri: str) -> Path:
+    parsed = urlparse(uri)
+    if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
+        fail("screenshot URI geçersiz")
+    if parsed.query or parsed.fragment:
+        fail("screenshot URI geçersiz")
+    source = Path(unquote(parsed.path))
+    if not source.is_absolute() or ".." in source.parts:
+        fail("screenshot URI path traversal reddedildi")
+    try:
+        meta = source.lstat()
+    except OSError:
+        fail("screenshot kaynağı güvenli dosya değil")
+    if not stat_is_reg(meta) or source.is_symlink():
+        fail("screenshot kaynağı güvenli dosya değil")
+    return source
+
+
+def stat_is_reg(meta: os.stat_result) -> bool:
+    return (meta.st_mode & 0o170000) == 0o100000
+
+
+def read_nofollow(path: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        fail("screenshot kaynağı açılamadı")
+    try:
+        meta = os.fstat(fd)
+        if not stat_is_reg(meta):
+            fail("screenshot kaynağı güvenli dosya değil")
+        if meta.st_size > SCREENSHOT_LIMIT:
+            fail("screenshot boyut sınırını aşıyor")
+        chunks: list[bytes] = []
+        remaining = SCREENSHOT_LIMIT + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if len(data) > SCREENSHOT_LIMIT:
+        fail("screenshot boyut sınırını aşıyor")
+    if data[:8] != PNG_MAGIC:
+        fail("screenshot PNG değil")
+    return data
+
+
+def write_exclusive(path: Path, data: bytes) -> None:
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError:
+        fail("screenshot hedefi yazılamadı")
+    try:
+        written = 0
+        while written < len(data):
+            written += os.write(fd, data[written:])
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def capture_screenshot(dest: Path) -> Path:
     try:
         import dbus
@@ -77,6 +153,11 @@ def capture_screenshot(dest: Path) -> Path:
     except Exception as exc:  # noqa: BLE001
         fail(f"portal screenshot bağımlılığı yok: {exc}")
 
+    if dest.is_symlink() or not dest.is_dir():
+        fail("screenshot hedef dizini geçersiz")
+    dest = dest.resolve()
+    if dest.is_symlink() or not dest.is_dir():
+        fail("screenshot hedef dizini geçersiz")
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     portal = bus.get_object(
@@ -98,31 +179,26 @@ def capture_screenshot(dest: Path) -> Path:
     )
     GLib.timeout_add_seconds(12, loop.quit)
     loop.run()
-    if result.get("response") != 0 or not result.get("uri"):
+    response = result.get("response")
+    if response == 1:
+        fail("portal screenshot izni reddedildi")
+    if response != 0 or not result.get("uri"):
         fail("portal screenshot başarısız")
-    uri = str(result["uri"])
-    if not uri.startswith("file://"):
-        fail("screenshot URI geçersiz")
-    source = Path(uri[7:])
-    if not source.is_file():
-        fail("screenshot dosyası yok")
+    source = portal_source(str(result["uri"]))
+    data = read_nofollow(source)
     target = dest / "screenshot.png"
-    shutil.copyfile(source, target)
-    pictures = Path.home() / "Resimler"
-    pictures_en = Path.home() / "Pictures"
-    for folder in (pictures, pictures_en):
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or not target.is_file():
+            fail("screenshot hedefi güvenli dosya değil")
+        target.unlink()
+    write_exclusive(target, data)
+    if source.parent.name in {"Resimler", "Pictures"} and source.name.startswith(
+        "Screenshot"
+    ):
         try:
-            if source.parent.resolve() == folder.resolve() and source.name.startswith(
-                "Screenshot"
-            ):
-                source.unlink(missing_ok=True)
+            source.unlink(missing_ok=True)
         except OSError:
             pass
-    header = target.read_bytes()[:8]
-    if header != b"\x89PNG\r\n\x1a\n":
-        fail("screenshot PNG değil")
-    if target.stat().st_size > 16 * 1024 * 1024:
-        fail("screenshot boyut sınırını aşıyor")
     return target
 
 
@@ -131,6 +207,8 @@ def main() -> None:
         fail("hedef dizin gerekli")
     dest = Path(sys.argv[1])
     dest.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink() or not dest.is_dir():
+        fail("hedef dizin geçersiz")
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         fail("GUI oturumu yok")
     focused, windows, elements = observe_windows()

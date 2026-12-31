@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir. Kod, test ve canlı doğrulama ayrı durumlardır.
 
-Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 henüz başlatılmadı. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI kontrol adaptörü yoktur; salt okunur GUI gözlem collector'ı Verification Engine içindedir. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
+Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 kodu vardır; Accepted sayılmaz. Faz 12 henüz başlatılmadı. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI kontrol adaptörü yoktur; salt okunur GUI gözlem collector'ı Verification Engine içindedir. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
 
 Faz 8 çekirdeği File, Command, Browser ve salt okunur GUI gözlem collector'larıdır. GUI kontrolü, mouse ve klavye Faz 12 `phase_12_dependency`dir. GUI gözlemi yokken `GuiState` `Verified` üretmez. Faz 8 kapanışı otomatik değildir.
 
@@ -41,7 +41,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor, terminal/OS ve browser araçları; canlı Qwen araç dönüşü denendi; `live_verified` değil) |
 | Memory | verified | `maraton-memory` | implemented |
 | Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; kod tamamlandı; canlı bağlantı, streaming ve tool-call denendi; `live_verified` kapanışı yok) |
-| Verification | in_progress (Rust istemcisi; bağımsız motor değil) | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, file/command/browser collector; GUI collector yok; faz tamamlanmış değil) |
+| Verification | in_progress (Rust istemcisi; bağımsız motor değil) | `maraton-verification` | Faz 8 Implemented / Unit tested / Integration tested; GNOME/Wayland canlı collector denendi; `accepted` ve `live_verified` değil |
 | API | not_implemented | `maraton-api` | implemented (sunucu yok) |
 | Adapters | not_implemented | yok | not_implemented |
 | Learn | not_implemented | bellek skill yaşam döngüsü | implemented (kod çalıştıran skill yok) |
@@ -201,7 +201,7 @@ Core Agent Loop ile Verification Engine ayrı bileşenlerdir.
 | Bileşen | Kod | Test | Canlı doğrulama | Faz durumu |
 | --- | --- | --- | --- | --- |
 | Agent Loop | tamamlandı | mock/scripted testler geçti | A–H canlı senaryolar çalıştı | Faz 7 kod/test tamam; `live_verified` kapanışı yok |
-| Verification Engine | geliştirme aşamasında | mevcut birim/güvenlik testleri var | dosya hash `Verified` görüldü; collector eksikleri duruyor | Faz 8 tamamlanmış değil |
+| Verification Engine | Implemented | Unit tested, Integration tested | File/Command/Browser/GUI canlı senaryolar bu makinede çalıştı | Faz 8 Accepted değil; `live_verified` kapanışı yok |
 
 Ayrıntı: [AGENT_LOOP.md](AGENT_LOOP.md).
 
@@ -215,7 +215,7 @@ Canlı Qwen3.5-9B ile Agent Loop A–H senaryoları çalıştırılmıştır. Mo
 
 ## Doğrulama motoru
 
-Verification Engine: Faz 8 geliştirme aşamasında.
+Verification Engine: Faz 8 kodu vardır; faz Accepted değildir.
 
 Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Python paketi bu motorun `ctypes` istemcisidir; ayrı karar vermez. Collector kimliği string'i tek başına güven vermez. Komut ve browser kanıtı Gateway makbuzu, execution audit eşleşmesi ve payload SHA-256 receipt bağı olmadan güven kazanmaz. Migration eski command veya browser kayıtlarını otomatik güvenilir yapmaz. SHA-256, iki deponun birlikte değiştirilebildiği ortamda kimlik doğrulama sağlamaz.
 

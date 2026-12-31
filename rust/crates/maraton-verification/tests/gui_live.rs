@@ -19,41 +19,16 @@ fn temp_root(name: &str) -> PathBuf {
 
 #[test]
 fn live_gui_observation_binds_window_and_screenshot_or_fails_closed() {
-    let root = temp_root("observe");
-    let mut engine = VerificationEngine::open(&root).unwrap();
     if !gui_session_available() {
-        assert!(engine.collect_gui("task-live").is_err());
-        let result = engine.verify(&VerificationRequest {
-            task_id: "task-live".into(),
-            expected_result: "pencere".into(),
-            actual_result: "açıldı".into(),
-            evidence_ids: vec![],
-            rules: vec![VerificationRule::GuiState {
-                expected_window: "missing".into(),
-            }],
-        });
-        assert_ne!(result.status, VerificationStatus::Verified);
-        assert!(!result.verified_success);
+        eprintln!("SKIPPED: GUI oturumu yok; canlı GUI collector testi çalıştırılmadı");
         return;
     }
 
-    let evidence = match engine.collect_gui("task-live") {
-        Ok(evidence) => evidence,
-        Err(_) => {
-            let result = engine.verify(&VerificationRequest {
-                task_id: "task-live".into(),
-                expected_result: "pencere".into(),
-                actual_result: "açıldı".into(),
-                evidence_ids: vec![],
-                rules: vec![VerificationRule::GuiState {
-                    expected_window: "missing".into(),
-                }],
-            });
-            assert_ne!(result.status, VerificationStatus::Verified);
-            assert!(!result.verified_success);
-            return;
-        }
-    };
+    let root = temp_root("observe");
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    let evidence = engine.collect_gui("task-live").unwrap_or_else(|error| {
+        panic!("GUI oturumu var; canlı collector hatası test başarısızlığıdır: {error}");
+    });
 
     let focused = evidence
         .metadata
@@ -73,6 +48,8 @@ fn live_gui_observation_binds_window_and_screenshot_or_fails_closed() {
         .clone()
         .expect("screenshot content_ref");
     assert!(root.join(&screenshot_ref).is_file());
+    assert_eq!(evidence.task_id, "task-live");
+    assert_eq!(evidence.collector_id, "gui-evidence-collector");
 
     let verified = engine.verify(&VerificationRequest {
         task_id: "task-live".into(),

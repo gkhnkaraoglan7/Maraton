@@ -24,6 +24,28 @@ fn write_workspace_file(root: &Path, name: &str, content: &str) -> String {
 }
 
 #[test]
+fn changed_file_after_collect_cannot_verify() {
+    let root = temp_root("mutate");
+    let digest = write_workspace_file(&root, "note.txt", "ilk içerik");
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    let evidence = engine.collect_file("task-1", "note.txt").unwrap();
+    write_workspace_file(&root, "note.txt", "sonraki içerik");
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-1".into(),
+        expected_result: "dosya".into(),
+        actual_result: "tamam".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::FileHash {
+            relative_path: "note.txt".into(),
+            expected_sha256: digest,
+            expected_content: Some("ilk içerik".into()),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
+}
+
+#[test]
 fn matching_file_hash_is_verified() {
     let root = temp_root("hash-ok");
     let digest = write_workspace_file(&root, "out.txt", "beklenen içerik");

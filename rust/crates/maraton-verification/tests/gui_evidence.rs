@@ -264,6 +264,276 @@ fn live_gui_collection_without_session_never_verifies() {
 }
 
 #[test]
+fn screenshot_symlink_and_path_escape_are_rejected() {
+    let root = temp_root("symlink");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let outside = root.join("outside.png");
+    fs::write(&outside, TINY_PNG).unwrap();
+    fs::remove_file(&screenshot).unwrap();
+    std::os::unix::fs::symlink(&outside, &screenshot).unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Failed);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn tampered_screenshot_bytes_cannot_verify() {
+    let root = temp_root("shot-tamper");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    fs::write(&screenshot, b"\x89PNG\r\n\x1a\nforged").unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Failed);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn tampered_receipt_or_timestamp_cannot_verify() {
+    let root = temp_root("receipt");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    con.execute(
+        "UPDATE gui_observation_receipt SET payload_sha256 = ?1",
+        params![sha256_hex(b"forged-receipt")],
+    )
+    .unwrap();
+    drop(con);
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let receipt = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![evidence.evidence_id.clone()],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(receipt.status, VerificationStatus::Failed);
+
+    let root = temp_root("time");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    con.execute(
+        "UPDATE evidence SET collected_at = ?1 WHERE evidence_id = ?2",
+        params!["2099-01-01T00:00:00.000Z", evidence.evidence_id],
+    )
+    .unwrap();
+    drop(con);
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let future = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_ne!(future.status, VerificationStatus::Verified);
+    assert!(!future.verified_success);
+}
+
+#[test]
+fn session_change_rejects_previous_gui_evidence() {
+    let root = temp_root("session");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let mut engine = VerificationEngine::open_with_gui_observer(
+        &root,
+        Arc::new(
+            FakeGuiObserver::ready(observation("Maraton"))
+                .with_session(sha256_hex(b"other-session")),
+        ),
+    )
+    .unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Failed);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn future_gui_timestamp_is_rejected_at_collect() {
+    let root = temp_root("future");
+    let mut future = observation("Maraton");
+    future.collected_at = "2099-01-01T00:00:00.000Z".into();
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(future));
+    assert!(engine.collect_gui("task-gui").is_err());
+}
+
+#[test]
+fn failed_gui_collect_leaves_no_orphan_receipt_or_screenshot() {
+    let root = temp_root("orphan");
+    let mut broken = observation("Maraton");
+    broken.screenshot_png.clear();
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(broken));
+    assert!(engine.collect_gui("task-gui").is_err());
+    let gui_dir = root.join("evidence").join("gui");
+    if gui_dir.exists() {
+        let leftovers: Vec<_> = fs::read_dir(&gui_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "yarım screenshot kaldı: {leftovers:?}"
+        );
+    }
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    let receipts: i64 = con
+        .query_row("SELECT COUNT(*) FROM gui_observation_receipt", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let evidence: i64 = con
+        .query_row("SELECT COUNT(*) FROM evidence", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(receipts, 0);
+    assert_eq!(evidence, 0);
+}
+
+#[test]
+fn missing_gui_receipt_cannot_verify() {
+    let root = temp_root("noreceipt");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    con.execute("DELETE FROM gui_observation_receipt", [])
+        .unwrap();
+    drop(con);
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Failed);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn duplicate_gui_receipt_id_is_rejected() {
+    let root = temp_root("dup-receipt");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let observation_id = evidence
+        .metadata
+        .get("observation_id")
+        .and_then(|value| value.as_str())
+        .unwrap()
+        .to_string();
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    let duplicate = con.execute(
+        "INSERT INTO gui_observation_receipt (
+            observation_id, task_id, payload_sha256, screenshot_sha256, session_id_hash, collected_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            observation_id,
+            "task-gui",
+            sha256_hex(b"dup"),
+            sha256_hex(b"dup-shot"),
+            sha256_hex(b"test-session"),
+            maraton_verification::now_rfc3339()
+        ],
+    );
+    assert!(duplicate.is_err());
+}
+
+#[test]
+fn gui_receipt_from_another_task_cannot_verify() {
+    let root = temp_root("receipt-task");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-a").unwrap();
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    con.execute(
+        "UPDATE gui_observation_receipt SET task_id = ?1",
+        params!["task-b"],
+    )
+    .unwrap();
+    drop(con);
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-a".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Failed);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn sqlite_corruption_is_error_not_verified() {
+    let root = temp_root("corrupt");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let _ = engine.collect_gui("task-gui").unwrap();
+    drop(engine);
+    let db = evidence_db(&root);
+    let _ = fs::remove_file(db.with_extension("sqlite3-wal"));
+    let _ = fs::remove_file(db.with_extension("sqlite3-shm"));
+    fs::write(&db, b"not-a-sqlite-database").unwrap();
+    let opened = VerificationEngine::open_with_gui_observer(
+        &root,
+        Arc::new(FakeGuiObserver::ready(observation("Maraton"))),
+    );
+    assert!(opened.is_err());
+}
+
+#[test]
+fn unavailable_gui_collector_is_not_implemented() {
+    let root = temp_root("unavailable");
+    let mut engine = engine_with(&root, FakeGuiObserver::unavailable("collector yok"));
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert!(!result.verified_success);
+}
+
+#[test]
 fn computer_use_is_not_part_of_gui_collector_phase() {
     assert_eq!(
         maraton_verification::GUI_CONTROL_PHASE,

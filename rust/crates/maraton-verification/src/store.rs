@@ -160,6 +160,19 @@ impl EvidenceStore {
         Ok(())
     }
 
+    pub(crate) fn delete_gui_receipt(
+        &mut self,
+        observation_id: &str,
+    ) -> Result<(), VerificationError> {
+        self.connection
+            .execute(
+                "DELETE FROM gui_observation_receipt WHERE observation_id = ?1",
+                params![observation_id],
+            )
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        Ok(())
+    }
+
     pub(crate) fn gui_receipt(
         &self,
         observation_id: &str,

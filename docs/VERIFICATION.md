@@ -4,7 +4,7 @@ Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, 
 
 Bir işlem, model tamamlandığını söyledi diye başarılı kabul edilmez. Sonucu ayrı Verification Engine doğrular.
 
-Faz 8 Independent Verification & Evidence Engine geliştirme aşamasındadır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 tamamlanmış değildir. Kodda bulunmayan özellik `implemented` yazılmaz.
+Faz 8 Independent Verification & Evidence Engine kod ve testleri depoda vardır; bağımsız inceleme ve formal kabul ayrıdır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 `accepted` veya `live_verified` değildir. Kodda bulunmayan özellik `implemented` yazılmaz. Canlı senaryonun çalışması faz kapanışı değildir.
 
 Bağımsız doğrulama çekirdeği File, Command, Browser ve salt okunur GUI gözlem kanıtını kapsar. GUI collector `GUI_COLLECTOR_PHASE=phase_8_observation` ile canlı oturumdan AT-SPI pencere durumu ve portal screenshot toplar. Mouse, klavye, ekran kontrolü ve Computer Use `GUI_CONTROL_PHASE=phase_12_dependency` olarak Faz 12'de kalır. `GuiEvidenceCollector::collect_live` task_id olmadan kanıt üretmez. Kanıtsız, sahte, eski, başka göreve ait veya değiştirilmiş GUI kaydı `Verified` üretmez. Bu, Faz 8 kapanışı veya `live_verified` işareti değildir.
 
@@ -60,10 +60,10 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 
 | Collector | Mevcut kod | Durum |
 | --- | --- | --- |
-| File Evidence Collector | ProjectScope directory FD üzerinden `openat2` ile scope içi dosya açar; `fstat`, boyut sınırı, SHA-256, symlink, magic link ve nested mount kontrolü yapar | `in_progress`; birim testleri var; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
-| Process/Command Evidence | Gateway gerçek `terminal.run` sonucundan mühürlü makbuz üretir; collector kanonik payload üretir ve SHA-256 özetini execution receipt kaydına bağlar. Yeniden yüklemede runtime bellek gerekmez; bağ ve audit kaydı doğrulanır. `ingest_stored` ve dış JSON güvenilir kanıt yapmaz; shell yok | `in_progress`; kalıcı provenance testleri gerçek ToolExecutor hattını kapsar; Faz 8 kapanışı yok |
-| Browser Evidence | Gateway gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz üretir. Collector kanonik payload üretir ve SHA-256 özetini `browser_execution_receipt` kaydına bağlar. Navigation, click, type veya upload tek başına sayfa kanıtı üretmez. Sayfa içeriği `untrusted` kalır | `in_progress`; canlı Firefox kanıt testleri vardır; GUI collector ve Faz 8 kapanışı yok |
-| GUI Evidence | Canlı oturumdan AT-SPI pencere listesi, odak penceresi, UI öğeleri ve PNG screenshot toplanır. Kanıt `task_id`, oturum kimliği, zaman, içerik hash'i ve `gui-evidence-collector` kökenine bağlanır. Mouse/klavye yoktur | gözlem collector `in_progress`; birim/integration testleri vardır; bu makinede canlı gözlem denendi; Faz 8 `live_verified` kapanışı yok |
+| File Evidence Collector | ProjectScope directory FD üzerinden `openat2` ile scope içi dosya açar; `fstat`, boyut sınırı, SHA-256, symlink, magic link ve nested mount kontrolü yapar | Implemented; Unit/Integration tested; canlı hash `Verified` üretti; Accepted değil |
+| Process/Command Evidence | Gateway gerçek `terminal.run` sonucundan mühürlü makbuz üretir; collector kanonik payload üretir ve SHA-256 özetini execution receipt kaydına bağlar. Yeniden yüklemede runtime bellek gerekmez; bağ ve audit kaydı doğrulanır. `ingest_stored` ve dış JSON güvenilir kanıt yapmaz; shell yok | Implemented; Unit/Integration tested; canlı Qwen + gerçek `uname` `Verified` üretti; Accepted değil |
+| Browser Evidence | Gateway gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz üretir. Collector kanonik payload üretir ve SHA-256 özetini `browser_execution_receipt` kaydına bağlar. Navigation, click, type veya upload tek başına sayfa kanıtı üretmez. Sayfa içeriği `untrusted` kalır | Implemented; Unit/Integration tested; canlı Firefox `browser.get_page` `Verified` üretti; Accepted değil |
+| GUI Evidence | Canlı oturumdan AT-SPI pencere listesi, odak penceresi, UI öğeleri ve PNG screenshot toplanır. Kanıt `task_id`, observation_id, oturum kimliği, zaman, içerik hash'i, screenshot hash'i ve `gui-evidence-collector` kökenine bağlanır. Mouse/klavye yoktur | Implemented; Unit tested; Integration tested; bu GNOME/Wayland makinede Live tested. Accepted değil; Faz 8 `live_verified` kapanışı yok |
 
 `BrowserSnapshot` kuralı gerçek Browser Evidence üzerindeki gözlenen URL'yi beklenen URL ile karşılaştırır. Eşleştirme: baştaki/sondaki boşluk kırpılır, şema ve host küçük harfe çevrilir, HTTP(S) için boş path `/` kabul edilir, path/query/fragment aynen kalır. Modelin URL iddiası kanıt değildir. Browser gözlemi yoksa kural `NotImplemented` döner. Yanlış URL, başka görevin kanıtı, timeout, cancellation veya bozuk kayıt `Verified` üretmez. `GuiState` kuralı gerçek GUI Evidence üzerindeki pencere başlığını beklenen pencere ile karşılaştırır. GUI gözlemi yoksa kural `NotImplemented` döner. Yanlış pencere, eski kanıt, başka görevin kanıtı veya bozuk hash `Verified` üretmez. `CommandOutput` kuralı gerçek Command Evidence üzerinde exit code ve stdout koşullarını, `task_id` / `execution_id` bağını, hash ve provenance bütünlüğünü kontrol eder. Başka görevin kanıtı, timeout, cancellation, kesilmiş stdout veya sahte kayıt `Verified` üretmez. Komut çalıştırılmadıysa kural `NotImplemented` döner. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur. Üretim Browser URL Policy localhost ve özel ağı engeller; testler yalnızca açık loopback iznini kullanır.
 
@@ -151,3 +151,28 @@ Bu senaryolar canlı kabul içindir. Birim testinin geçmesi canlı kabul değil
 4. Yanlış pencere `Failed` üretir.
 5. Eski, başka göreve yazılmış, hash'i bozulmuş veya model kaynaklı kayıt `Verified` üretmez.
 6. Mouse, klavye veya Computer Use bu senaryolarda çalıştırılmaz.
+
+Canlı GUI testi oturum yoksa `SKIPPED` yazar. Oturum varken collector hatası testi düşürür. Fake observer testi canlı test sayılmaz. Screenshot içeriği loglanmaz.
+
+## Masaüstü ortamları
+
+Bu depodaki canlı GUI gözlemi GNOME/Wayland üzerinde AT-SPI ve `xdg-desktop-portal` Screenshot ile denendi. Gerekli bağımlılıklar: çalışan grafik oturumu (`WAYLAND_DISPLAY` veya `DISPLAY`), oturum D-Bus, AT-SPI, `python3-gi`, portal Screenshot. gnome-shell dahili Screenshot API veya `xwd` bu yolda kullanılmaz.
+
+GNOME/Wayland dışındaki ortamlar bu makinede canlı doğrulanmadı. X11, KDE, wlroots veya portalsız oturumlarda collector fail-closed kalır; `Verified` üretmez. Destek iddiası ancak o ortamda gerçek gözlem yapıldıktan sonra yazılır.
+
+## Faz 8 kabul matrisi
+
+Durumlar ayrıdır: Implemented, Unit tested, Integration tested, Live tested, Accepted. Accepted bu belgede işaretlenmez.
+
+| Kriter | Implemented | Unit tested | Integration tested | Live tested | Accepted |
+| --- | --- | --- | --- | --- | --- |
+| Bağımsız Rust Verification Engine | evet | evet | evet | evet | hayır |
+| File collector ve SHA-256 | evet | evet | evet | evet, gerçek dosya | hayır |
+| Command collector, gerçek `terminal.run` makbuzu | evet | evet | evet | evet, gerçek Qwen + `uname` | hayır |
+| Browser collector, gerçek Firefox gözlemi | evet | evet | evet | evet, `https://example.com` + `browser.get_page` | hayır |
+| GUI observation collector, AT-SPI + portal PNG | evet | evet | evet | evet, GNOME/Wayland | hayır |
+| Model `Verified` / `verified_success` belirleyemez | evet | evet | evet | evet | hayır |
+| Sahte collector, dış JSON, başka task kanıtı | evet | evet | evet | kısmen canlı tamper | hayır |
+| Fail-closed: kanıt yok, oturum yok, hash uyuşmazlığı | evet | evet | evet | evet | hayır |
+| Computer Use / mouse / klavye | Faz 12 | — | — | çalıştırılmadı | hayır |
+| GNOME/Wayland dışı masaüstü | belgelendi | hayır | hayır | bu makinede yok | hayır |

@@ -1009,13 +1009,16 @@ impl MaratonCore {
             return;
         };
         let rules = task.verification_rules.clone();
+        let mut collect_error = None;
         if rules.iter().any(|rule| {
             matches!(
                 rule,
                 maraton_verification::VerificationRule::GuiState { .. }
             )
         }) {
-            let _ = self.verifier.collect_gui(task_id);
+            if let Err(error) = self.verifier.collect_gui(task_id) {
+                collect_error = Some(error);
+            }
         }
         let request = maraton_verification::VerificationRequest {
             task_id: task.id.clone(),
@@ -1024,7 +1027,32 @@ impl MaratonCore {
             evidence_ids: Vec::new(),
             rules,
         };
-        let result = self.verifier.verify(&request);
+        let mut result = self.verifier.verify(&request);
+        if let Some(error) = collect_error {
+            let status = match error {
+                maraton_verification::VerificationError::NotImplemented => {
+                    maraton_verification::VerificationStatus::NotImplemented
+                }
+                maraton_verification::VerificationError::Io(_)
+                | maraton_verification::VerificationError::Storage(_) => {
+                    maraton_verification::VerificationStatus::Error
+                }
+                _ => maraton_verification::VerificationStatus::Failed,
+            };
+            let reason = match error {
+                maraton_verification::VerificationError::NotImplemented => {
+                    if maraton_verification::gui_session_available() {
+                        "GUI collector: GUI collector kullanılamıyor; canlı gözlem alınamadı"
+                            .to_string()
+                    } else {
+                        "GUI collector: GUI oturumu yok; canlı collector çalışmadı".to_string()
+                    }
+                }
+                other => format!("GUI collector: {other}"),
+            };
+            result = maraton_verification::VerificationResult::new(status, reason, Vec::new());
+            result.verified_success = false;
+        }
         if let Some(task) = self.tasks.get_mut(task_id) {
             task.verification_status = Some(result.status);
             task.verification_reason = Some(result.reason);

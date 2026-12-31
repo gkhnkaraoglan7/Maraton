@@ -1,7 +1,7 @@
 use crate::audit::VerificationAuditRecord;
 use crate::collectors::{
-    resolve_in_scope, BrowserEvidenceCollector, CommandEvidenceCollector, EvidenceCollector,
-    FileEvidenceCollector, GuiEvidenceCollector,
+    resolve_in_scope, BrowserEvidenceCollector, CommandEvidenceCollector, FileEvidenceCollector,
+    GuiEvidenceCollector,
 };
 use crate::error::VerificationError;
 use crate::gui::{default_observer, observation_is_stale, GuiObserver};
@@ -119,7 +119,12 @@ impl VerificationEngine {
             return Err(VerificationError::Invalid("task_id zorunludur".into()));
         }
         if !self.gui_observer.live_available() {
-            let _ = self.audit(task_id, "evidence_rejected", "GUI oturumu yok");
+            let reason = if crate::gui::gui_session_available() {
+                "GUI collector kullanılamıyor"
+            } else {
+                "GUI oturumu yok"
+            };
+            let _ = self.audit(task_id, "evidence_rejected", reason);
             return Err(VerificationError::NotImplemented);
         }
         let observation_id = format!("gui-{}", Uuid::new_v4().simple());
@@ -132,6 +137,17 @@ impl VerificationEngine {
                 return Err(error);
             }
         };
+        if observation.session_id_hash != self.gui_observer.session_binding() {
+            let _ = self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor");
+            return Err(VerificationError::Rejected(
+                "GUI gözlemi mevcut oturuma ait değil".into(),
+            ));
+        }
+        if let Err(error) = crate::gui::validate_observation(&observation) {
+            let _ = fs::remove_file(gui_dir.join("screenshot.png"));
+            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            return Err(error);
+        }
         let screenshot_name = format!("{observation_id}.png");
         let screenshot_path = gui_dir.join(&screenshot_name);
         if let Err(error) = fs::write(&screenshot_path, &observation.screenshot_png) {
@@ -143,32 +159,46 @@ impl VerificationEngine {
             let _ = fs::remove_file(helper_shot);
         }
         let screenshot_ref = format!("evidence/gui/{screenshot_name}");
-        match self.gui_collector.collect_from_observation(
+        let collected = self.gui_collector.collect_from_observation(
             task_id,
             &observation_id,
             &observation,
             &screenshot_ref,
-        ) {
-            Ok(evidence) => {
-                self.store.insert_gui_receipt(
-                    &observation_id,
-                    task_id,
-                    &evidence.content_hash,
-                    &sha256_hex(&observation.screenshot_png),
-                    &observation.session_id_hash,
-                    &observation.collected_at,
-                )?;
-                self.revalidate_gui_evidence(&evidence)?;
-                self.ingest_evidence(evidence.clone())?;
-                self.audit(task_id, "evidence_collected", "gui")?;
-                Ok(evidence)
-            }
+        );
+        let evidence = match collected {
+            Ok(evidence) => evidence,
             Err(error) => {
                 let _ = fs::remove_file(&screenshot_path);
                 self.audit(task_id, "evidence_rejected", &error.to_string())?;
-                Err(error)
+                return Err(error);
             }
+        };
+        if let Err(error) = self.store.insert_gui_receipt(
+            &observation_id,
+            task_id,
+            &evidence.content_hash,
+            &sha256_hex(&observation.screenshot_png),
+            &observation.session_id_hash,
+            &observation.collected_at,
+        ) {
+            let _ = fs::remove_file(&screenshot_path);
+            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            return Err(error);
         }
+        if let Err(error) = self.revalidate_gui_evidence(&evidence) {
+            let _ = self.store.delete_gui_receipt(&observation_id);
+            let _ = fs::remove_file(&screenshot_path);
+            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            return Err(error);
+        }
+        if let Err(error) = self.ingest_evidence(evidence.clone()) {
+            let _ = self.store.delete_gui_receipt(&observation_id);
+            let _ = fs::remove_file(&screenshot_path);
+            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            return Err(error);
+        }
+        self.audit(task_id, "evidence_collected", "gui")?;
+        Ok(evidence)
     }
 
     pub fn collect_file(
@@ -1350,12 +1380,15 @@ impl VerificationEngine {
         expected_window: &str,
         evidence: &[Evidence],
     ) -> Result<Vec<String>, VerificationResult> {
-        if !self.gui_observer.live_available()
-            && !self.live_collection_supported(EvidenceType::GuiState)
-        {
+        if !self.gui_observer.live_available() {
+            let reason = if crate::gui::gui_session_available() {
+                "GUI collector kullanılamıyor; canlı gözlem alınamadı"
+            } else {
+                "GUI oturumu yok; canlı collector çalışmadı"
+            };
             return Err(VerificationResult::new(
                 VerificationStatus::NotImplemented,
-                "GUI oturumu yok; canlı collector çalışmadı",
+                reason,
                 Vec::new(),
             ));
         }
@@ -1501,11 +1534,18 @@ impl VerificationEngine {
                 "eski GUI kanıtı doğrulanmış başarı üretmez".into(),
             ));
         }
+        let current_session = self.gui_observer.session_binding();
+        if current_session.is_empty() || current_session != session {
+            return Err(VerificationError::Rejected(
+                "GUI kanıtı mevcut oturum veya kullanıcı ile uyuşmuyor".into(),
+            ));
+        }
         let screenshot_ref = payload
             .get("screenshot_ref")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if screenshot_ref.trim().is_empty()
+        let expected_ref = format!("evidence/gui/{observation_id}.png");
+        if screenshot_ref != expected_ref
             || screenshot_ref.contains("..")
             || Path::new(screenshot_ref).is_absolute()
         {
@@ -1513,9 +1553,14 @@ impl VerificationEngine {
                 "GUI screenshot referansı geçersiz".into(),
             ));
         }
+        if evidence.content_ref.as_deref() != Some(screenshot_ref) {
+            return Err(VerificationError::Rejected(
+                "GUI screenshot referansı kanıt kaydıyla uyuşmuyor".into(),
+            ));
+        }
+        let gui_dir = self.execution_root.join("evidence").join("gui");
         let screenshot_path = self.execution_root.join(screenshot_ref);
-        let bytes = fs::read(&screenshot_path)
-            .map_err(|_| VerificationError::Rejected("GUI screenshot dosyası yok".into()))?;
+        let bytes = crate::gui::read_png_nofollow(&gui_dir, &screenshot_path)?;
         let screenshot_hash = sha256_hex(&bytes);
         if payload.get("screenshot_hash").and_then(Value::as_str) != Some(screenshot_hash.as_str())
         {
@@ -1544,15 +1589,6 @@ impl VerificationEngine {
             ));
         }
         Ok(())
-    }
-
-    fn live_collection_supported(&self, evidence_type: EvidenceType) -> bool {
-        match evidence_type {
-            EvidenceType::File => self.file_collector.live_collection_supported(),
-            EvidenceType::CommandOutput => self.command_collector.live_collection_supported(),
-            EvidenceType::BrowserSnapshot => self.browser_collector.live_collection_supported(),
-            EvidenceType::GuiState => self.gui_collector.live_collection_supported(),
-        }
     }
 
     fn audit(&mut self, task_id: &str, event: &str, detail: &str) -> Result<(), VerificationError> {
