@@ -132,3 +132,4 @@ cd rust && cargo test --workspace
 - [docs/VERIFICATION.md](docs/VERIFICATION.md)
 - [docs/TERMINAL_OS.md](docs/TERMINAL_OS.md)
 - [docs/BROWSER_INTELLIGENCE.md](docs/BROWSER_INTELLIGENCE.md)
+- [docs/INVENTORY.md](docs/INVENTORY.md)

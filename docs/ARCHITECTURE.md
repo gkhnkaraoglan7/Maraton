@@ -188,7 +188,7 @@ Bellek motoru bağımsız çalışır. Konuşma bağlamı bellek kayıtlarından
 
 Rutin bellek işlemleri onay istemez. Yüksek etkili araç çağrıları Policy Engine üzerinden kalır.
 
-Gerçek araç yürütmesi Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`; Python Gateway hâlâ hazırlık kapısıdır. Canlı Qwen senaryolarında araç yürütme ve tool-result dönüşü denendi. Terminal/OS araçları Faz 10 kod/test kapsamındadır; canlıda proje dosya araçları kullanıldı, bütün terminal/host komutları doğrulanmadı. Browser araçları Faz 11 kod/test kapsamındadır; gerçek Firefox + Qwen canlı denendi. GUI adaptörü `not_implemented`; Faz 12 henüz başlatılmadı. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
+Gerçek araç yürütmesi Rust Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`. Python Gateway hazırlık kapısı olarak referans katmanda durur; üretim CLI onu kullanmaz. Canlı Qwen senaryolarında araç yürütme ve tool-result dönüşü denendi. Terminal/OS araçları Faz 10 kod/test kapsamındadır; canlıda proje dosya araçları kullanıldı, bütün terminal/host komutları doğrulanmadı. Browser araçları Faz 11 kod/test kapsamındadır; gerçek Firefox + Qwen canlı denendi. GUI adaptörü `not_implemented`; Faz 12 henüz başlatılmadı. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 
 ## Karar döngüsü
 

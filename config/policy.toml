@@ -1,6 +1,6 @@
 # Merkezi güvenlik politikası.
-# Her araç çağrısı, ileride, yürütülmeden önce bu politikaya göre değerlendirilecektir.
-# Bu fazda Policy Engine çalışmaz. Değerler varsayılan sözleşmedir.
+# Her araç çağrısı yürütülmeden önce Policy Engine tarafından değerlendirilir.
+# Değerler güvenlik sözleşmesidir; gevşetilmez.
 
 [defaults]
 unknown_tools = "deny"

@@ -73,7 +73,7 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - Kanıtsız görev `InsufficientEvidence`, desteklenmeyen canlı collector `NotImplemented`, collector/IO hatası `Error` üretir.
 - Sahte kaynak, taklit collector kimliği, bozuk hash, path traversal, mükerrer ve çelişkili kanıt `Verified` üretmez.
 - Model `verified_success` değerini doğrudan değiştiremez.
-- Gerçek araç yürütmesi, terminal, browser ve GUI kontrolü bu fazda kapalı kalır.
+- GUI kontrolü Faz 12 `phase_12_dependency` olarak açıktır; GUI collector bu fazda tamamlanmış sayılmaz. Terminal ve browser yürütmesi sonraki fazlarda açılmıştır; Faz 8 kapanışı bu yüzden otomatik değildir.
 
 Faz 9 – Real Tool Execution Engine
 Durum: kod ve test kabulü tamamlandı. Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı. Faz 8 hâlâ geliştirme aşamasındadır.

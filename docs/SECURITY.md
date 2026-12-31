@@ -4,7 +4,7 @@ Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
 Politika değerleri `config/policy.toml` içindedir. Bu dosya Faz 4'te gevşetilmemiştir.
 
-Python Policy Engine varsayılan güvenlik uygulamasıdır. Rust `maraton-policy` aynı kararları üretir. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Executor yalnızca Policy allow sonrası çalışır.
+Üretim güvenlik kapısı Rust `maraton-policy` ve Rust Gateway'dir. Python Policy Engine referans uygulamadır; `python -m maraton` karar vermez. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Executor yalnızca Policy allow sonrası çalışır. Python verification FFI ayrı bir Core değildir; komut ve tarayıcı kanıtı yine Rust Gateway üzerinden üretilir.
 
 ## Merkezi politika
 
@@ -63,7 +63,7 @@ Güvenli varsayılanlar:
 - Onay gerektiren ve sınıfı açık işlemde onay yoksa: `requires_approval`
 - Onay doğrulanamıyorsa: `deny`
 
-`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dizini `/` descriptor'ından bileşen bileşen `openat2` ile açılır; symlink takip edilmez. Canonical path ile `open` arasındaki yarışa güvenilmez. Kök mount noktası olabilir. Alt çözümlemede `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` uygulanır; nested veya bind mount geçişi `mount_crossing` döner. Regular file okuma ve kopya kaynağı `st_nlink > 1` ise `hardlink_rejected` ile durur. Hard link hedefi path tahminiyle bulunmaz. Yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa veya platform Linux değilse güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı Qwen senaryolarında proje dosya araçları kullanıldı; dosya güvenliği `live_verified` kapanışı yapılmadı.
+`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dizini `/` descriptor'ından bileşen bileşen `openat2` ile açılır; symlink takip edilmez. Canonical path ile `open` arasındaki yarışa güvenilmez. Kök mount noktası olabilir. Alt çözümlemede `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` uygulanır; nested veya bind mount geçişi `mount_crossing` döner. Regular file okuma ve kopya kaynağı `st_nlink > 1` ise `hardlink_rejected` ile durur. Hard link hedefi path tahminiyle bulunmaz. Yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa veya platform Linux değilse güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Etkin yazmada `preview_required` uygulanır; önizlemesiz `fs.write_file` handler çalıştırmaz. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı Qwen senaryolarında proje dosya araçları kullanıldı; dosya güvenliği `live_verified` kapanışı yapılmadı.
 
 Kalan sınır: terminal komutları doğrulanmış yol metnini child sürece verir. `st_nlink > 1` reddi, her iki ad da proje içinde olsa bile regular file okumasını durdurur.
 

@@ -4,7 +4,7 @@ Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
 MARATON'un kendi belleği birincil veri kaynağıdır. Ana depo SQLite'tır. Letta bağdaştırıcısı yoktur.
 
-Python Memory Engine varsayılan uygulamadır. Rust `maraton-memory` aynı şemayı okur. İki motor aynı dosyaya eşzamanlı yazmamalıdır. Bu fazda tek yazıcı kuralı geçerlidir. Mevcut veritabanı silinmedi.
+Üretim bellek yolu Rust `maraton-memory` ve MemoryHub'dır. Python Memory Engine referans uygulamadır ve aynı şemayı okur. İki motor aynı dosyaya eşzamanlı yazmamalıdır. Bu fazda tek yazıcı kuralı geçerlidir. Mevcut veritabanı silinmedi.
 
 Rutin okuma, yazma, arama ve güncelleme kullanıcı onayı istemez. Onay, yüksek etkili araç işlemleri içindir.
 
@@ -80,7 +80,7 @@ Rust Memory Engine `create_memory`, `update_memory`, `search_memory` ve `record_
 
 ## Deneyim ve skill
 
-Başarısız görev deneyimi hata, araçlar, neden, denenen çözüm, sonuç ve çıkarım kaydeder. Başarılı görev yöntem, kanıt ve koşulları kaydeder.
+Başarısız görev deneyimi hata, araçlar, neden, denenen çözüm, sonuç ve çıkarım kaydeder. Başarı deneyimi yalnızca `verified_success=true` olduğunda yazılır. Doğrulanmamış `Completed` başarı kaydı üretmez.
 
 Deneyim otomatik doğrulanmış skill olmaz.
 

@@ -159,7 +159,7 @@ Faz 8 provenance sınırı değiştirilmedi. Ayrıntı: [VERIFICATION.md](VERIFI
 | URL/SSRF/file/localhost politikası | implemented | tested | üretim `localhost_blocked` duruyor; test harness loopback izni verdi |
 | Upload/download | implemented, varsayılan deny | tested | yapılmadı |
 | Prompt injection işareti | implemented (`untrusted`) | tested | yapılmadı |
-| Canlı browser evidence collector | not_implemented | NotImplemented testleri | yapılmadı |
+| Canlı browser evidence collector | implemented (gerçek Firefox gözlem makbuzu) | gerçek Firefox evidence testleri | Faz 8 kapanışı yok; `live_verified` değil |
 | Faz 11 genel | kod/test uygulandı | yerel sunucu + gerçek Firefox | gerçek Firefox + Qwen canlı döngü denendi; ilk deneme başarısız, ikinci başarılı; `live_verified` değil |
 | Faz 12 GUI | not_implemented | — | henüz başlatılmadı |
 

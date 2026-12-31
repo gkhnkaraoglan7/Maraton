@@ -35,7 +35,7 @@ Python sabit görev rotaları karar merkezi değildir.
 7. Araç çağrısı varsa parser, Registry, şema, Policy Engine, onay ve Executor sırası uygulanır.
 8. Görev yürütme sırasında `AwaitingToolExecution` olur. Sonuç tool mesajı olarak bağlama yazılır ve döngü `Running` ile sürer. `terminal.run` handler çalıştıysa Core Gateway makbuzundan komut kanıtı toplar. Gerçek sayfa gözlem aracı handler çalıştıysa Core Gateway makbuzundan browser kanıtı toplar.
 9. Nihai cevap `Completed` ve `completion_claim=true` üretir.
-10. Core Verification Engine'i çağırır. `verified_success` yalnızca `Verified` sonucunda true olur. Tool sonucu verification yerine geçmez. Model kanıt üretemez.
+10. Core Verification Engine'i çağırır. `verified_success` yalnızca `Verified` sonucunda true olur. Tool sonucu verification yerine geçmez. Model kanıt üretemez. Belleğe başarı deneyimi yalnızca `verified_success=true` olduğunda yazılır; doğrulanmamış `Completed` başarı sayılmaz.
 
 ## Görev durumları
 
@@ -108,4 +108,4 @@ Canlı G senaryosunda test harness `allow_browser_loopback_for_tests()` kulland�
 
 `completion_claim` ile `verified_success` aynı şey değildir. Tool sonucu bağımsız verification yerine geçmez.
 
-Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Gerçek dosya hash doğrulaması `Verified` üretebildi. Canlı Browser, GUI ve Process collector tamamlanmış değildir. Faz 12 henüz başlatılmadı.
+Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir. GUI collector `not_implemented` ve `phase_12_dependency`dir. Python verification istemcisi Rust motora bağlıdır. Faz 12 henüz başlatılmadı.
