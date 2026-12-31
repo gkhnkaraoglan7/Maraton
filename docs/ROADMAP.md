@@ -71,6 +71,7 @@ Bu fazda canlı collector durumu:
 - Process/Command: gerçek `terminal.run` yürütmesinden mühürlü makbuz ve Command Evidence üretilebilir; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz. Faz 8 kapanışı yoktur.
 - Browser: gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz ve Browser Evidence üretilebilir; navigation tek başına kanıt sayılmaz; model URL iddiası kanıt değildir. Faz 8 kapanışı yoktur.
 - GUI: salt okunur gözlem collector'ı pencere durumu ve screenshot kanıtı üretir; mouse/klavye/ekran kontrolü yoktur. Faz 8 kapanışı ve `live_verified` işareti yoktur.
+- GUI test ayrımı: birim/bütünleşme testleri GUI oturumu istemez. Canlı GUI testi varsayılan `cargo test` içinde `ignored` / `SKIPPED` kalır; GNOME/Wayland canlı doğrulaması `MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored` ile çalışır. Atlanmış canlı test başarılı canlı doğrulama sayılmaz.
 
 Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağımsız kanıt olmadan başarılı saymamalı.
 Ölçülebilir kabul:

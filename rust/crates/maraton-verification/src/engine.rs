@@ -150,9 +150,15 @@ impl VerificationEngine {
         }
         let screenshot_name = format!("{observation_id}.png");
         let screenshot_path = gui_dir.join(&screenshot_name);
-        if let Err(error) = fs::write(&screenshot_path, &observation.screenshot_png) {
-            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
-            return Err(VerificationError::Io(error.to_string()));
+        match crate::gui::write_exclusive_private_file(
+            &screenshot_path,
+            &observation.screenshot_png,
+        ) {
+            Ok(file) => drop(file),
+            Err(error) => {
+                let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+                return Err(error);
+            }
         }
         let helper_shot = gui_dir.join("screenshot.png");
         if helper_shot != screenshot_path {

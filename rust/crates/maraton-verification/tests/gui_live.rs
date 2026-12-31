@@ -17,11 +17,17 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
+/// Canlı GUI collector testi. Varsayılan `cargo test` bu testi ignored olarak raporlar.
+/// GNOME/Wayland canlı doğrulama:
+/// `MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture`
 #[test]
+#[ignore = "canlı GUI testi; SKIPPED/IGNORED. Çalıştırmak için: MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture"]
 fn live_gui_observation_binds_window_and_screenshot_or_fails_closed() {
+    if std::env::var_os("MARATON_GUI_LIVE").is_none() {
+        panic!("canlı GUI testi açık komut olmadan çalıştırılamaz");
+    }
     if !gui_session_available() {
-        eprintln!("SKIPPED: GUI oturumu yok; canlı GUI collector testi çalıştırılmadı");
-        return;
+        panic!("GUI oturumu yok; canlı GUI testi başarılı sayılamaz");
     }
 
     let root = temp_root("observe");

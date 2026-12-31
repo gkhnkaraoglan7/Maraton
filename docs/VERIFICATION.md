@@ -152,7 +152,13 @@ Bu senaryolar canlı kabul içindir. Birim testinin geçmesi canlı kabul değil
 5. Eski, başka göreve yazılmış, hash'i bozulmuş veya model kaynaklı kayıt `Verified` üretmez.
 6. Mouse, klavye veya Computer Use bu senaryolarda çalıştırılmaz.
 
-Canlı GUI testi oturum yoksa `SKIPPED` yazar. Oturum varken collector hatası testi düşürür. Fake observer testi canlı test sayılmaz. Screenshot içeriği loglanmaz.
+Birim ve bütünleşme testleri GUI oturumu gerektirmez. Varsayılan `cargo test` canlı GUI collector testini çalıştırmaz; test raporu bunu `ignored` / `SKIPPED` olarak ayırır. Canlı GNOME/Wayland doğrulaması ayrı komutla yapılır:
+
+```bash
+MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
+```
+
+Oturum varken collector hatası bu canlı testi düşürür. GUI oturumu yokken canlı test başarılı sayılamaz ve atlanmış canlı test, geçmiş birim testi değildir. Fake observer testi canlı test sayılmaz. Screenshot içeriği loglanmaz. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
 
 ## Masaüstü ortamları
 

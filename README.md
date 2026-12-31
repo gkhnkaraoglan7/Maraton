@@ -18,7 +18,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 
 - Faz 6: Yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi. `live_verified` kapanışı henüz yapılmadı.
 - Faz 7: Gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı. Model kararları, tool-call geçmişi, tool-result geri dönüşü, hata sonrası alternatif deneme ve memory erişimi test edildi. `live_verified` kapanışı henüz yapılmadı.
-- Faz 8: Kod ve testler vardır. Bu GNOME/Wayland makinede gerçek Qwen ile File, Command, Browser ve salt okunur GUI gözlem senaryoları çalıştırıldı. GUI kontrolü yoktur. Faz `accepted` veya `live_verified` değildir.
+- Faz 8: Kod ve testler vardır. Bu GNOME/Wayland makinede gerçek Qwen ile File, Command, Browser ve salt okunur GUI gözlem senaryoları çalıştırıldı. GUI kontrolü yoktur. Varsayılan test koşusu canlı GUI testini `ignored` / `SKIPPED` bırakır; canlı doğrulama ayrı komuttur. Faz `accepted` veya `live_verified` değildir.
 - Faz 9: Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı.
 - Faz 10: Canlı testte proje dosya araçları kullanıldı. Bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz `live_verified` kapanışı yapılmadı.
 - Faz 11: Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor. Test sunucusunun test sonunda SIGTERM ile kapatılması normal temizliktir.
@@ -121,6 +121,14 @@ Testler:
 python3 -m pytest tests/unit tests/security
 cd rust && cargo test --workspace
 ```
+
+Birim ve bütünleşme testleri GUI oturumu gerektirmez. Canlı GUI collector testi varsayılan `cargo test` içinde `ignored` / `SKIPPED` olarak kalır ve başarılı canlı test sayılmaz. GNOME/Wayland canlı doğrulaması ayrı komutla çalışır:
+
+```bash
+MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
+```
+
+GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
 
 ## Belgeler
 

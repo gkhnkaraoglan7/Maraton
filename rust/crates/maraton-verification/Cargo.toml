@@ -12,6 +12,7 @@ test-support = []
 
 [dependencies]
 chrono.workspace = true
+libc.workspace = true
 maraton-tools = { path = "../maraton-tools" }
 rusqlite.workspace = true
 serde.workspace = true

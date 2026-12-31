@@ -390,6 +390,133 @@ fn future_gui_timestamp_is_rejected_at_collect() {
 }
 
 #[test]
+fn helper_create_failure_leaves_no_orphan_receipt_or_evidence() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("helper-write-fail");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    if maraton_verification::gui_session_available() {
+        let mut permissions = fs::metadata(&gui_dir).unwrap().permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(&gui_dir, permissions).unwrap();
+    }
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    assert!(engine.collect_gui("task-gui").is_err());
+    if gui_dir.exists() {
+        let mut restore = fs::metadata(&gui_dir).unwrap().permissions();
+        restore.set_mode(0o700);
+        let _ = fs::set_permissions(&gui_dir, restore);
+        let leftovers: Vec<_> = fs::read_dir(&gui_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with("observe_helper") || name.ends_with(".png")
+                    })
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "helper veya screenshot artığı kaldı: {leftovers:?}"
+        );
+    }
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    let receipts: i64 = con
+        .query_row("SELECT COUNT(*) FROM gui_observation_receipt", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let evidence: i64 = con
+        .query_row("SELECT COUNT(*) FROM evidence", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(receipts, 0);
+    assert_eq!(evidence, 0);
+}
+
+#[test]
+fn screenshot_write_failure_leaves_no_orphan_receipt_or_evidence() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("shot-write-fail");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let mut permissions = fs::metadata(&gui_dir).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&gui_dir, permissions).unwrap();
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    assert!(engine.collect_gui("task-gui").is_err());
+    let mut restore = fs::metadata(&gui_dir).unwrap().permissions();
+    restore.set_mode(0o700);
+    fs::set_permissions(&gui_dir, restore).unwrap();
+    let leftovers: Vec<_> = fs::read_dir(&gui_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "yazılamayan screenshot artığı kaldı: {leftovers:?}"
+    );
+    let con = Connection::open(evidence_db(&root)).unwrap();
+    let receipts: i64 = con
+        .query_row("SELECT COUNT(*) FROM gui_observation_receipt", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let evidence: i64 = con
+        .query_row("SELECT COUNT(*) FROM evidence", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(receipts, 0);
+    assert_eq!(evidence, 0);
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn matching_gui_screenshot_is_created_with_bound_hash() {
+    let root = temp_root("shot-ok");
+    let mut engine = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation("Maraton Settings")),
+    );
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let bytes = fs::read(&screenshot).unwrap();
+    assert_eq!(bytes, TINY_PNG);
+    assert_eq!(
+        evidence
+            .metadata
+            .get("screenshot_hash")
+            .and_then(|value| value.as_str())
+            .unwrap(),
+        sha256_hex(&bytes)
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere açık".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton Settings".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Verified);
+    assert!(result.verified_success);
+}
+
+#[test]
 fn failed_gui_collect_leaves_no_orphan_receipt_or_screenshot() {
     let root = temp_root("orphan");
     let mut broken = observation("Maraton");

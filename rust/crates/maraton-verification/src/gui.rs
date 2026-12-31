@@ -2,14 +2,16 @@ use crate::error::VerificationError;
 use crate::hash::sha256_hex;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 pub const GUI_SCREENSHOT_BYTE_LIMIT: usize = 16 * 1024 * 1024;
 pub const GUI_EVIDENCE_MAX_AGE_SECS: i64 = 300;
@@ -62,20 +64,24 @@ impl GuiObserver for LiveGuiObserver {
         if !self.live_available() {
             return Err(VerificationError::NotImplemented);
         }
-        fs::create_dir_all(screenshot_dir).map_err(|err| VerificationError::Io(err.to_string()))?;
-        let helper = screenshot_dir.join("observe_helper.py");
-        write_private_file(&helper, HELPER_SOURCE.as_bytes())?;
+        fs::create_dir_all(screenshot_dir)
+            .map_err(|_| VerificationError::Io("GUI gözlem dizini hazırlanamadı".into()))?;
+        let helper = screenshot_dir.join(format!("observe_helper_{}.py", Uuid::new_v4().simple()));
+        let helper_file = write_exclusive_private_file(&helper, HELPER_SOURCE.as_bytes())?;
+        let helper_guard = HelperFileGuard {
+            file: Some(helper_file),
+            path: helper,
+        };
+        keep_fd_inheritable(helper_guard.file.as_ref().expect("helper fd"))?;
+        let helper_fd = helper_guard.file.as_ref().expect("helper fd").as_raw_fd();
         let mut child = Command::new(PYTHON)
-            .arg(&helper)
+            .arg(format!("/proc/self/fd/{helper_fd}"))
             .arg(screenshot_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|err| {
-                let _ = fs::remove_file(&helper);
-                VerificationError::Io(err.to_string())
-            })?;
+            .map_err(|_| VerificationError::Io("GUI gözlem yardımcısı başlatılamadı".into()))?;
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
         let stdout_reader = thread::spawn(move || read_pipe(stdout_pipe));
@@ -89,25 +95,27 @@ impl GuiObserver for LiveGuiObserver {
                     let _ = child.wait();
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
-                    cleanup_helper_artifacts(screenshot_dir, &helper);
+                    let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
                     return Err(VerificationError::Io(
                         "GUI gözlem yardımcısı zaman aşımına uğradı".into(),
                     ));
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(40)),
-                Err(err) => {
+                Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
-                    cleanup_helper_artifacts(screenshot_dir, &helper);
-                    return Err(VerificationError::Io(err.to_string()));
+                    let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+                    return Err(VerificationError::Io(
+                        "GUI gözlem yardımcısı beklenemedi".into(),
+                    ));
                 }
             }
         };
         let stdout = stdout_reader.join().unwrap_or_default();
         let _stderr = stderr_reader.join().unwrap_or_default();
-        let _ = fs::remove_file(&helper);
+        drop(helper_guard);
         if !status.success() {
             let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
             return Err(VerificationError::Io(helper_failure_message(&stdout)));
@@ -357,11 +365,11 @@ pub fn read_png_nofollow(scope_dir: &Path, candidate: &Path) -> Result<Vec<u8>, 
 }
 
 fn libc_o_nofollow() -> i32 {
-    0o400000
+    libc::O_NOFOLLOW
 }
 
 fn libc_e_loop() -> i32 {
-    40
+    libc::ELOOP
 }
 
 fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
@@ -372,22 +380,86 @@ fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
     bytes
 }
 
-fn cleanup_helper_artifacts(screenshot_dir: &Path, helper: &Path) {
-    let _ = fs::remove_file(helper);
-    let _ = fs::remove_file(screenshot_dir.join("screenshot.png"));
+struct HelperFileGuard {
+    file: Option<File>,
+    path: PathBuf,
 }
 
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), VerificationError> {
-    fs::write(path, bytes).map_err(|err| VerificationError::Io(err.to_string()))?;
-    let mut permissions = fs::metadata(path)
-        .map_err(|err| VerificationError::Io(err.to_string()))?
-        .permissions();
-    #[cfg(unix)]
+impl Drop for HelperFileGuard {
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub(crate) fn write_exclusive_private_file(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<File, VerificationError> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc_o_nofollow())
+        .open(path)
+        .map_err(|err| {
+            if err.raw_os_error() == Some(libc::EEXIST) || err.raw_os_error() == Some(libc::ELOOP) {
+                VerificationError::Security("hedef dosya zaten var veya symlink".into())
+            } else {
+                VerificationError::Io("güvenli dosya oluşturulamadı".into())
+            }
+        })?;
+    if let Err(_err) = force_private_mode(&file)
+        .and_then(|_| {
+            file.write_all(bytes)
+                .map_err(|_| VerificationError::Io("güvenli dosya yazılamadı".into()))
+        })
+        .and_then(|_| {
+            file.sync_all()
+                .map_err(|_| VerificationError::Io("güvenli dosya yazılamadı".into()))
+        })
     {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(0o600);
-        fs::set_permissions(path, permissions)
-            .map_err(|err| VerificationError::Io(err.to_string()))?;
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(VerificationError::Io("güvenli dosya yazılamadı".into()));
+    }
+    let opened = file
+        .metadata()
+        .map_err(|_| VerificationError::Io("güvenli dosya doğrulanamadı".into()))?;
+    if !opened.is_file() || opened.nlink() != 1 {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(VerificationError::Security(
+            "hedef düzenli tek bağlantılı dosya değil".into(),
+        ));
+    }
+    Ok(file)
+}
+
+fn force_private_mode(file: &File) -> Result<(), VerificationError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = file
+        .metadata()
+        .map_err(|_| VerificationError::Io("güvenli dosya doğrulanamadı".into()))?
+        .permissions();
+    permissions.set_mode(0o600);
+    file.set_permissions(permissions)
+        .map_err(|_| VerificationError::Io("güvenli dosya izni ayarlanamadı".into()))
+}
+
+fn keep_fd_inheritable(file: &File) -> Result<(), VerificationError> {
+    let fd = file.as_raw_fd();
+    // SAFETY: fd is an open File owned by this process; F_GETFD/F_SETFD do not
+    // close the descriptor and only adjust close-on-exec.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(VerificationError::Io("helper fd okunamadı".into()));
+    }
+    // SAFETY: same open File; clearing FD_CLOEXEC is required so the child can
+    // execute /proc/self/fd/N without reopening the helper path.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
+        return Err(VerificationError::Io("helper fd hazırlanamadı".into()));
     }
     Ok(())
 }
@@ -403,4 +475,115 @@ fn helper_failure_message(stdout: &[u8]) -> String {
 
 pub fn default_observer() -> Arc<dyn GuiObserver> {
     Arc::new(LiveGuiObserver::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::sha256_hex;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "maraton-gui-write-{name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file_hash(path: &Path) -> String {
+        sha256_hex(&fs::read(path).unwrap())
+    }
+
+    #[test]
+    fn helper_symlink_target_is_unchanged() {
+        let dir = temp_dir("helper-symlink");
+        let victim = dir.join("victim.py");
+        fs::write(&victim, b"original-helper-bytes").unwrap();
+        let before = file_hash(&victim);
+        let helper = dir.join("observe_helper.py");
+        symlink(&victim, &helper).unwrap();
+        let err = write_exclusive_private_file(&helper, b"forged-helper").unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert_eq!(file_hash(&victim), before);
+        assert_eq!(fs::read(&victim).unwrap(), b"original-helper-bytes");
+        assert!(fs::symlink_metadata(&helper)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn existing_helper_file_is_not_overwritten() {
+        let dir = temp_dir("helper-exists");
+        let helper = dir.join("observe_helper.py");
+        fs::write(&helper, b"already-present-helper").unwrap();
+        let before = file_hash(&helper);
+        let err = write_exclusive_private_file(&helper, b"replacement-helper").unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert_eq!(file_hash(&helper), before);
+        assert_eq!(fs::read(&helper).unwrap(), b"already-present-helper");
+    }
+
+    #[test]
+    fn screenshot_symlink_target_is_unchanged() {
+        let dir = temp_dir("shot-symlink");
+        let victim = dir.join("victim.png");
+        fs::write(&victim, b"original-screenshot-bytes").unwrap();
+        let before = file_hash(&victim);
+        let screenshot = dir.join("gui-observation.png");
+        symlink(&victim, &screenshot).unwrap();
+        let err = write_exclusive_private_file(&screenshot, b"forged-png").unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert_eq!(file_hash(&victim), before);
+        assert_eq!(fs::read(&victim).unwrap(), b"original-screenshot-bytes");
+        assert!(fs::symlink_metadata(&screenshot)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn existing_screenshot_file_is_not_overwritten() {
+        let dir = temp_dir("shot-exists");
+        let screenshot = dir.join("gui-observation.png");
+        fs::write(&screenshot, b"already-present-png").unwrap();
+        let before = file_hash(&screenshot);
+        let err = write_exclusive_private_file(&screenshot, b"replacement-png").unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert_eq!(file_hash(&screenshot), before);
+        assert_eq!(fs::read(&screenshot).unwrap(), b"already-present-png");
+    }
+
+    #[test]
+    fn exclusive_private_file_create_succeeds() {
+        let dir = temp_dir("shot-ok");
+        let path = dir.join("observe_helper_ok.py");
+        let payload = b"print('ok')\n";
+        let file = write_exclusive_private_file(&path, payload).unwrap();
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        assert_eq!(file_hash(&path), sha256_hex(payload));
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn helper_create_failure_on_unwritable_dir_creates_no_file() {
+        let dir = temp_dir("helper-unwritable");
+        let mut permissions = fs::metadata(&dir).unwrap().permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(&dir, permissions).unwrap();
+        let helper = dir.join("observe_helper_blocked.py");
+        let err = write_exclusive_private_file(&helper, b"blocked").unwrap_err();
+        assert!(matches!(err, VerificationError::Io(_)));
+        assert!(!helper.exists());
+        let mut restore = fs::metadata(&dir).unwrap().permissions();
+        restore.set_mode(0o700);
+        fs::set_permissions(&dir, restore).unwrap();
+    }
 }
