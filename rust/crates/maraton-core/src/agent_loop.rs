@@ -674,6 +674,7 @@ impl MaratonCore {
             };
             let result = self.gateway.invoke_call(request, &exec_cancel).await;
             watcher.abort();
+            self.collect_task_command_evidence(&result)?;
             gateway_results.push(result.gateway.clone());
             {
                 let mut message = result.tool_message();

@@ -62,9 +62,11 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | Süreç gözlemi ve uygulama keşfi | kod/test uygulandı; kill/servis/GUI açma yok |
 | Browser Intelligence | kod/test uygulandı; Firefox izole profil; gerçek Firefox + Qwen canlı denendi; üretim `localhost_blocked` duruyor; `live_verified` değil |
 | File Evidence Collector | geliştirme kapsamında; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
-| Process/Browser/GUI Evidence arayüzleri | arayüz hazır; canlı collector not_implemented |
+| Process/Command Evidence Collector | gerçek terminal.run yürütmesinden kanıt üretir; Faz 8 kapanışı yok |
+| Browser/GUI Evidence arayüzleri | arayüz hazır; canlı collector not_implemented |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
-| Canlı browser/GUI/komut doğrulaması | not_implemented; CommandOutput kuralı NotImplemented |
+| Canlı browser/GUI doğrulaması | not_implemented |
+| Canlı komut doğrulaması | gerçek yürütme kanıtı ile CommandOutput kuralı çalışır; Faz 8 kapanışı yok |
 | Yerel API sunucusu | not_implemented |
 | Host kontrolü | not_implemented |
 | Harici ajanlar | not_implemented |

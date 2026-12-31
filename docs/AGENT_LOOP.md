@@ -33,9 +33,9 @@ Python sabit görev rotaları karar merkezi değildir.
 5. Yanıt sınıflandırılır.
 6. Plan varsa Core doğrular. Doğrulanmamış serbest metin plan sayılmaz.
 7. Araç çağrısı varsa parser, Registry, şema, Policy Engine, onay ve Executor sırası uygulanır.
-8. Görev yürütme sırasında `AwaitingToolExecution` olur. Sonuç tool mesajı olarak bağlama yazılır ve döngü `Running` ile sürer.
+8. Görev yürütme sırasında `AwaitingToolExecution` olur. Sonuç tool mesajı olarak bağlama yazılır ve döngü `Running` ile sürer. `terminal.run` handler çalıştıysa Core Gateway makbuzundan komut kanıtı toplar.
 9. Nihai cevap `Completed` ve `completion_claim=true` üretir.
-10. Core Verification Engine'i çağırır. `verified_success` yalnızca `Verified` sonucunda true olur. Tool sonucu verification yerine geçmez.
+10. Core Verification Engine'i çağırır. `verified_success` yalnızca `Verified` sonucunda true olur. Tool sonucu verification yerine geçmez. Model kanıt üretemez.
 
 ## Görev durumları
 

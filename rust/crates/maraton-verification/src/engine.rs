@@ -11,6 +11,7 @@ use crate::types::{
     trusted_collector, untrusted_source, Evidence, EvidenceType, IntegrityStatus,
     VerificationRequest, VerificationResult, VerificationRule, VerificationStatus,
 };
+use maraton_tools::{ExecutionAuditStore, SqliteExecutionAuditStore};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ pub struct VerificationEngine {
     command_collector: CommandEvidenceCollector,
     browser_collector: BrowserEvidenceCollector,
     gui_collector: GuiEvidenceCollector,
+    execution_root: PathBuf,
 }
 
 impl VerificationEngine {
@@ -37,6 +39,7 @@ impl VerificationEngine {
             command_collector: CommandEvidenceCollector,
             browser_collector: BrowserEvidenceCollector,
             gui_collector: GuiEvidenceCollector,
+            execution_root: root.to_path_buf(),
         })
     }
 
@@ -52,6 +55,24 @@ impl VerificationEngine {
         validate_sha256_hex(expected_sha256)?;
         let _ = resolve_in_scope(self.file_collector.scope_root(), relative_path)?;
         Ok(())
+    }
+
+    pub fn collect_command(
+        &mut self,
+        receipt: &maraton_tools::CommandExecutionReceipt,
+    ) -> Result<Evidence, VerificationError> {
+        match self.command_collector.collect_from_receipt(receipt) {
+            Ok(evidence) => {
+                self.revalidate_command_evidence(&evidence)?;
+                self.ingest_evidence(evidence.clone())?;
+                self.audit(receipt.task_id(), "evidence_collected", "command")?;
+                Ok(evidence)
+            }
+            Err(error) => {
+                self.audit(receipt.task_id(), "evidence_rejected", &error.to_string())?;
+                Err(error)
+            }
+        }
     }
 
     pub fn collect_file(
@@ -192,12 +213,32 @@ impl VerificationEngine {
                         );
                     }
                 }
-                EvidenceType::CommandOutput
-                | EvidenceType::BrowserSnapshot
-                | EvidenceType::GuiState => {
-                    // SQLite provenance güven üretmez. Canlı collector yokken kayıt Untrusted
-                    // kalır ve ilgili kural NotImplemented üretebilir. Güven ileride yalnızca
-                    // gerçek collector doğrulamasından kurulur.
+                EvidenceType::CommandOutput => {
+                    if item.provenance() == EvidenceProvenance::CommandCollector
+                        && item.provenance_matches_collector()
+                        && trusted_collector(&item.collector_id)
+                    {
+                        if let Err(error) = self.revalidate_command_evidence(item) {
+                            let _ = self.audit(
+                                &request.task_id,
+                                "evidence_rejected",
+                                &error.to_string(),
+                            );
+                            return VerificationResult::new(
+                                VerificationStatus::Failed,
+                                error.to_string(),
+                                Vec::new(),
+                            );
+                        }
+                    } else {
+                        let _ = self.audit(
+                            &request.task_id,
+                            "evidence_rejected",
+                            "canlı collector doğrulaması yok; kayıt güvenilir sayılmadı",
+                        );
+                    }
+                }
+                EvidenceType::BrowserSnapshot | EvidenceType::GuiState => {
                     if item.provenance().is_trusted()
                         || self.live_collection_supported(item.evidence_type)
                     {
@@ -424,35 +465,37 @@ impl VerificationEngine {
 
     fn evaluate_command_rule(
         &self,
-        _task_id: &str,
+        task_id: &str,
         expected_exit_code: i32,
         stdout_contains: Option<&str>,
         evidence: &[Evidence],
     ) -> Result<Vec<String>, VerificationResult> {
-        if !self.command_collector.live_collection_supported() {
-            return Err(VerificationResult::new(
-                VerificationStatus::NotImplemented,
-                "canlı komut collector yok; kalıcı command provenance tek başına doğrulanamaz",
-                Vec::new(),
-            ));
-        }
-        let stored: Vec<&Evidence> = evidence
+        let trusted: Vec<&Evidence> = evidence
             .iter()
             .filter(|item| {
                 item.evidence_type == crate::types::EvidenceType::CommandOutput
-                    && item.provenance() == EvidenceProvenance::StoredCommandCollector
+                    && item.task_id == task_id
+                    && item.provenance() == EvidenceProvenance::CommandCollector
                     && item.provenance_matches_collector()
             })
             .collect();
-        if stored.is_empty() {
+        if trusted.is_empty() {
             return Err(VerificationResult::new(
                 VerificationStatus::NotImplemented,
-                "canlı komut çalıştırma yok; doğrulanmış saklanmış komut kanıtı da yok",
+                "canlı komut çalıştırma yok; doğrulanmış komut kanıtı da yok",
                 Vec::new(),
             ));
         }
-        let mut ids = Vec::new();
-        for item in stored {
+        let mut matched = Vec::new();
+        let mut last_failure = None;
+        for item in &trusted {
+            if let Err(error) = self.revalidate_command_evidence(item) {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    error.to_string(),
+                    vec![item.evidence_id.clone()],
+                ));
+            }
             let payload: Value = serde_json::from_str(item.content.as_deref().unwrap_or(""))
                 .map_err(|_| {
                     VerificationResult::new(
@@ -461,6 +504,44 @@ impl VerificationEngine {
                         vec![item.evidence_id.clone()],
                     )
                 })?;
+            if payload.get("task_id").and_then(Value::as_str) != Some(task_id) {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "kanıt farklı göreve ait",
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            let execution_id = payload
+                .get("execution_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if execution_id.is_empty() {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "komut kanıtında execution_id yok",
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            let timed_out = payload
+                .get("timed_out")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cancelled = payload
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if timed_out || cancelled {
+                last_failure = Some(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    if timed_out {
+                        "zaman aşımına uğrayan komut doğrulanmış başarı üretmez"
+                    } else {
+                        "iptal edilen komut doğrulanmış başarı üretmez"
+                    },
+                    vec![item.evidence_id.clone()],
+                ));
+                continue;
+            }
             let exit_code = payload
                 .get("exit_code")
                 .and_then(Value::as_i64)
@@ -472,25 +553,55 @@ impl VerificationEngine {
                     )
                 })?;
             if exit_code != i64::from(expected_exit_code) {
-                return Err(VerificationResult::new(
+                last_failure = Some(VerificationResult::new(
                     VerificationStatus::Failed,
                     "komut çıkış kodu uyuşmuyor",
                     vec![item.evidence_id.clone()],
                 ));
+                continue;
             }
             if let Some(needle) = stdout_contains {
+                let stdout_truncated = payload
+                    .get("stdout_truncated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let output_complete = payload
+                    .get("output_complete")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!stdout_truncated);
+                if stdout_truncated || !output_complete {
+                    last_failure = Some(VerificationResult::new(
+                        VerificationStatus::Failed,
+                        "kesilmiş komut çıktısı tam çıktı olarak doğrulanamaz",
+                        vec![item.evidence_id.clone()],
+                    ));
+                    continue;
+                }
                 let stdout = payload.get("stdout").and_then(Value::as_str).unwrap_or("");
                 if !stdout.contains(needle) {
-                    return Err(VerificationResult::new(
+                    last_failure = Some(VerificationResult::new(
                         VerificationStatus::Failed,
                         "komut çıktısı beklenen metni içermiyor",
                         vec![item.evidence_id.clone()],
                     ));
+                    continue;
                 }
             }
-            ids.push(item.evidence_id.clone());
+            matched.push(item.evidence_id.clone());
         }
-        Ok(ids)
+        if matched.is_empty() {
+            return Err(last_failure.unwrap_or_else(|| {
+                VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "komut kanıtı kuralı sağlamadı",
+                    trusted
+                        .iter()
+                        .map(|item| item.evidence_id.clone())
+                        .collect(),
+                )
+            }));
+        }
+        Ok(matched)
     }
 
     fn validate_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {
@@ -506,16 +617,27 @@ impl VerificationEngine {
                 "sahte veya güvenilir olmayan kanıt kaynağı".into(),
             ));
         }
-        if evidence.provenance() != EvidenceProvenance::FileCollector {
-            return Err(VerificationError::Rejected(
-                "doğrulanmamış collector kökeni kabul edilmez".into(),
-            ));
+        match evidence.provenance() {
+            EvidenceProvenance::FileCollector => {
+                if !evidence.has_payload() {
+                    return Err(VerificationError::Rejected("boş kanıt reddedildi".into()));
+                }
+                self.ensure_integrity(evidence)?;
+                self.revalidate_file_evidence(evidence)?;
+            }
+            EvidenceProvenance::CommandCollector => {
+                if !evidence.has_payload() {
+                    return Err(VerificationError::Rejected("boş kanıt reddedildi".into()));
+                }
+                self.ensure_integrity(evidence)?;
+                self.revalidate_command_evidence(evidence)?;
+            }
+            _ => {
+                return Err(VerificationError::Rejected(
+                    "doğrulanmamış collector kökeni kabul edilmez".into(),
+                ));
+            }
         }
-        if !evidence.has_payload() {
-            return Err(VerificationError::Rejected("boş kanıt reddedildi".into()));
-        }
-        self.ensure_integrity(evidence)?;
-        self.revalidate_file_evidence(evidence)?;
         Ok(())
     }
 
@@ -532,12 +654,101 @@ impl VerificationEngine {
                 evidence.collector_id = "file-evidence-collector".into();
                 Ok(evidence)
             }
-            EvidenceType::CommandOutput
-            | EvidenceType::BrowserSnapshot
-            | EvidenceType::GuiState => Err(VerificationError::Rejected(
-                "kalıcı kayıt collector yeniden doğrulaması olmadan güven kazanamaz".into(),
-            )),
+            EvidenceType::CommandOutput => {
+                self.ensure_integrity(&evidence)?;
+                self.revalidate_command_evidence(&evidence)?;
+                evidence.provenance = EvidenceProvenance::CommandCollector;
+                evidence.collector_id = "command-evidence-collector".into();
+                Ok(evidence)
+            }
+            EvidenceType::BrowserSnapshot | EvidenceType::GuiState => {
+                Err(VerificationError::Rejected(
+                    "kalıcı kayıt collector yeniden doğrulaması olmadan güven kazanamaz".into(),
+                ))
+            }
         }
+    }
+
+    fn revalidate_command_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {
+        if evidence.evidence_type != EvidenceType::CommandOutput {
+            return Err(VerificationError::Rejected(
+                "komut kökeni komut kanıtı gerektirir".into(),
+            ));
+        }
+        if evidence.collector_id != "command-evidence-collector"
+            && evidence.collector_id != "stored-command-evidence"
+        {
+            return Err(VerificationError::Rejected(
+                "komut collector kimliği geçersiz".into(),
+            ));
+        }
+        if evidence.collector_id == "stored-command-evidence" {
+            return Err(VerificationError::Rejected(
+                "saklanmış komut çıktısı canlı collector olmadan güven kazanamaz".into(),
+            ));
+        }
+        let payload: Value = serde_json::from_str(evidence.content.as_deref().unwrap_or(""))
+            .map_err(|_| VerificationError::Rejected("komut kanıtı bozuk".into()))?;
+        let execution_id = payload
+            .get("execution_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| VerificationError::Rejected("execution_id yok".into()))?;
+        let payload_task = payload.get("task_id").and_then(Value::as_str).unwrap_or("");
+        if payload_task != evidence.task_id {
+            return Err(VerificationError::Rejected(
+                "komut kanıtı task_id uyuşmuyor".into(),
+            ));
+        }
+        let argv_hash = payload
+            .get("argv_hash")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if argv_hash.len() != 64 || !argv_hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err(VerificationError::Rejected(
+                "komut kanıtında argv hash yok".into(),
+            ));
+        }
+        let started_at = payload
+            .get("started_at")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let finished_at = payload
+            .get("finished_at")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if started_at.is_empty() || finished_at.is_empty() {
+            return Err(VerificationError::Rejected(
+                "komut kanıtında başlangıç veya bitiş zamanı yok".into(),
+            ));
+        }
+        let stdout = payload.get("stdout").and_then(Value::as_str).unwrap_or("");
+        let stderr = payload.get("stderr").and_then(Value::as_str).unwrap_or("");
+        if payload.get("stdout_hash").and_then(Value::as_str)
+            != Some(sha256_hex(stdout.as_bytes()).as_str())
+            || payload.get("stderr_hash").and_then(Value::as_str)
+                != Some(sha256_hex(stderr.as_bytes()).as_str())
+        {
+            return Err(VerificationError::Rejected(
+                "komut çıktı hash değeri uyuşmuyor".into(),
+            ));
+        }
+        let store = SqliteExecutionAuditStore::open(&self.execution_root)
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let records = store
+            .records()
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let matched = records.iter().any(|record| {
+            record.execution_id == execution_id
+                && record.task_id == evidence.task_id
+                && record.tool_id == "terminal.run"
+                && record.handler_invoked
+        });
+        if !matched {
+            return Err(VerificationError::Rejected(
+                "execution audit kaydı komut kanıtıyla eşleşmiyor".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn revalidate_file_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {

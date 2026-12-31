@@ -62,7 +62,7 @@ MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 
 Bu fazda canlı collector durumu:
 - File Evidence Collector: geliştirme kapsamında dosya varlığı, okuma, boyut, SHA-256 ve path scope kontrolü.
-- Process/Command: arayüz vardır; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz.
+- Process/Command: gerçek `terminal.run` yürütmesinden mühürlü makbuz ve Command Evidence üretilebilir; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz. Faz 8 kapanışı yoktur.
 - Browser: arayüz ve kanıt modeli; Firefox açılmaz; canlı collector tamamlanmış değildir.
 - GUI: arayüz ve kanıt modeli; mouse/klavye/ekran kontrolü yoktur; canlı collector tamamlanmış değildir.
 

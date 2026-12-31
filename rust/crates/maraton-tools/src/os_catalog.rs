@@ -252,7 +252,8 @@ impl ToolHandler for TerminalRunHandler {
     }
 
     async fn run(&self, ctx: HandlerContext) -> Result<Value, HandlerError> {
-        let request = parse_command(&ctx)?;
+        let mut request = parse_command(&ctx)?;
+        request.operation_id = ctx.execution_id.clone();
         let runtime = self.runtime.lock().expect("runtime").clone();
         match runtime.run(request, &ctx.cancel).await {
             Ok(outcome) if outcome.cancelled => Err(HandlerError::Cancelled),
@@ -632,7 +633,9 @@ fn terminal_output() -> Value {
             "error_category": {"type": "string"},
             "timed_out": {"type": "boolean"},
             "cancelled": {"type": "boolean"},
-            "termination": {"type": "string"}
+            "termination": {"type": "string"},
+            "started_at": {"type": "string"},
+            "finished_at": {"type": "string"}
         },
         "required": ["ok", "executable", "exit_code", "stdout", "stderr"],
         "additionalProperties": false

@@ -1,5 +1,6 @@
 use crate::audit_store::{record_from_result, ExecutionAuditStore, SqliteExecutionAuditStore};
 use crate::cancel::ExecutionCancel;
+use crate::command_receipt::{outcome_from_output, CommandExecutionReceipt};
 use crate::discovery::{discover_tools_for_model, ModelToolView};
 use crate::execution::{ExecutionResult, ExecutionStatus, InvokeRequest};
 use crate::executor::ToolExecutor;
@@ -180,6 +181,48 @@ impl ToolGateway {
             Some(store) => store.records().map_err(|err| err.0),
             None => Ok(Vec::new()),
         }
+    }
+
+    pub fn issue_command_receipt(
+        &self,
+        result: &ExecutionResult,
+    ) -> Result<CommandExecutionReceipt, String> {
+        let records = self.execution_audit_records()?;
+        let audit_matched = records.iter().any(|record| {
+            record.execution_id == result.execution_id
+                && record.task_id == result.task_id
+                && record.tool_id == result.tool_id
+                && record.handler_invoked
+        });
+        let recorded = self
+            .recorded_command_outcome(&result.execution_id)
+            .ok_or_else(|| "gerçek komut çıktısı olmadan makbuz üretilemez".to_string())?;
+        if let Some(output) = result.output.as_ref() {
+            let from_output = outcome_from_output(output)
+                .ok_or_else(|| "komut çıktısı makbuz için geçersiz".to_string())?;
+            if from_output.stdout != recorded.stdout
+                || from_output.stderr != recorded.stderr
+                || from_output.exit_code != recorded.exit_code
+                || from_output.executable != recorded.executable
+                || from_output.timed_out != recorded.timed_out
+                || from_output.cancelled != recorded.cancelled
+            {
+                return Err("çağıran çıktısı gerçek yürütme kaydıyla uyuşmuyor".into());
+            }
+        }
+        CommandExecutionReceipt::issue(result, &recorded, audit_matched)
+    }
+
+    fn recorded_command_outcome(
+        &self,
+        execution_id: &str,
+    ) -> Option<crate::terminal::CommandOutcome> {
+        self.os_runtime.as_ref().and_then(|runtime| {
+            runtime
+                .lock()
+                .ok()
+                .and_then(|guard| guard.recorded_outcome(execution_id))
+        })
     }
 
     pub fn policy(&self) -> &PolicyEngine {

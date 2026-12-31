@@ -1,10 +1,12 @@
 use crate::cancel::ExecutionCancel;
 use crate::os_scope::{redact_secrets, ProjectScope};
+use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
@@ -63,6 +65,8 @@ pub struct CommandOutcome {
     pub timed_out: bool,
     pub cancelled: bool,
     pub termination: String,
+    pub started_at: String,
+    pub finished_at: String,
 }
 
 impl CommandOutcome {
@@ -83,6 +87,8 @@ impl CommandOutcome {
             "timed_out": self.timed_out,
             "cancelled": self.cancelled,
             "termination": self.termination,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
         })
     }
 }
@@ -91,6 +97,7 @@ impl CommandOutcome {
 pub struct TerminalRuntime {
     pub scope: ProjectScope,
     extra_executables: HashMap<String, PathBuf>,
+    outcomes: Arc<Mutex<HashMap<String, CommandOutcome>>>,
 }
 
 struct ProcessGroupGuard {
@@ -124,6 +131,20 @@ impl TerminalRuntime {
         Self {
             scope,
             extra_executables: HashMap::new(),
+            outcomes: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn recorded_outcome(&self, operation_id: &str) -> Option<CommandOutcome> {
+        self.outcomes
+            .lock()
+            .ok()
+            .and_then(|store| store.get(operation_id).cloned())
+    }
+
+    fn remember_outcome(&self, operation_id: &str, outcome: &CommandOutcome) {
+        if let Ok(mut store) = self.outcomes.lock() {
+            store.insert(operation_id.to_string(), outcome.clone());
         }
     }
 
@@ -211,6 +232,7 @@ impl TerminalRuntime {
         let timeout = request.timeout.min(Duration::from_millis(MAX_TIMEOUT_MS));
         let limit = request.output_limit.clamp(1, MAX_OUTPUT_LIMIT);
         let started = Instant::now();
+        let started_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut command = Command::new(&resolved);
         command
             .args(&argv)
@@ -263,7 +285,7 @@ impl TerminalRuntime {
                 let (stdout, stdout_truncated) = join_output(stdout_task).await;
                 let (stderr, stderr_truncated) = join_output(stderr_task).await;
                 let code = status.code().unwrap_or(-1) as i64;
-                Ok(CommandOutcome {
+                let outcome = CommandOutcome {
                     ok: status.success(),
                     executable: request.executable,
                     resolved_path: Some(resolved.display().to_string()),
@@ -283,7 +305,11 @@ impl TerminalRuntime {
                     timed_out: false,
                     cancelled: false,
                     termination: "exited".into(),
-                })
+                    started_at,
+                    finished_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                };
+                self.remember_outcome(&request.operation_id, &outcome);
+                Ok(outcome)
             }
             WaitEnd::TimedOut | WaitEnd::Cancelled => {
                 let cancelled = matches!(finished, WaitEnd::Cancelled);
@@ -294,7 +320,7 @@ impl TerminalRuntime {
                     guard.disarm();
                 }
                 let uncertain = termination == "uncertain";
-                Ok(CommandOutcome {
+                let outcome = CommandOutcome {
                     ok: false,
                     executable: request.executable,
                     resolved_path: Some(resolved.display().to_string()),
@@ -316,7 +342,11 @@ impl TerminalRuntime {
                     timed_out: !cancelled && !uncertain,
                     cancelled: cancelled && !uncertain,
                     termination,
-                })
+                    started_at,
+                    finished_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                };
+                self.remember_outcome(&request.operation_id, &outcome);
+                Ok(outcome)
             }
         }
     }

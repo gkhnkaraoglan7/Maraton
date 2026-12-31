@@ -232,6 +232,7 @@ pub fn trusted_collector(collector_id: &str) -> bool {
     matches!(
         collector_id,
         "file-evidence-collector"
+            | "command-evidence-collector"
             | "stored-command-evidence"
             | "stored-browser-evidence"
             | "stored-gui-evidence"

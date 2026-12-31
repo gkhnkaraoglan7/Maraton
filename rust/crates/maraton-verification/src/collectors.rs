@@ -2,7 +2,7 @@ use crate::error::VerificationError;
 use crate::hash::sha256_hex;
 use crate::provenance::EvidenceProvenance;
 use crate::types::{Evidence, EvidenceType};
-use maraton_tools::{read_file_bytes, ProjectScope};
+use maraton_tools::{read_file_bytes, CommandExecutionReceipt, ProjectScope};
 use serde_json::json;
 use std::path::{Component, Path, PathBuf};
 
@@ -106,7 +106,60 @@ pub struct CommandEvidenceCollector;
 
 impl CommandEvidenceCollector {
     pub fn collect_live(&self) -> Result<Evidence, VerificationError> {
-        Err(VerificationError::NotImplemented)
+        Err(VerificationError::Rejected(
+            "komut kanıtı yalnızca gerçek yürütme makbuzundan üretilebilir".into(),
+        ))
+    }
+
+    pub fn collect_from_receipt(
+        &self,
+        receipt: &CommandExecutionReceipt,
+    ) -> Result<Evidence, VerificationError> {
+        if !receipt.audit_matched() || !receipt.handler_invoked() {
+            return Err(VerificationError::Rejected(
+                "audit kaydı olmadan komut kanıtı üretilemez".into(),
+            ));
+        }
+        if receipt.task_id().trim().is_empty() || receipt.execution_id().trim().is_empty() {
+            return Err(VerificationError::Invalid(
+                "task_id ve execution_id zorunludur".into(),
+            ));
+        }
+        let payload = command_payload(receipt);
+        let content = serde_json::to_string(&payload)
+            .map_err(|err| VerificationError::Invalid(err.to_string()))?;
+        let mut evidence = Evidence::issue(
+            receipt.task_id(),
+            EvidenceType::CommandOutput,
+            receipt.tool_id(),
+            self.collector_id(),
+            content,
+            EvidenceProvenance::CommandCollector,
+        );
+        evidence.metadata = json!({
+            "task_id": receipt.task_id(),
+            "execution_id": receipt.execution_id(),
+            "tool_id": receipt.tool_id(),
+            "executable": receipt.executable(),
+            "resolved_path": receipt.resolved_path(),
+            "argv_hash": receipt.argv_hash(),
+            "exit_code": receipt.exit_code(),
+            "stdout_hash": receipt.stdout_hash(),
+            "stderr_hash": receipt.stderr_hash(),
+            "stdout_truncated": receipt.stdout_truncated(),
+            "stderr_truncated": receipt.stderr_truncated(),
+            "output_complete": !receipt.stdout_truncated() && !receipt.stderr_truncated(),
+            "started_at": receipt.started_at(),
+            "finished_at": receipt.finished_at(),
+            "timed_out": receipt.timed_out(),
+            "cancelled": receipt.cancelled(),
+            "termination": receipt.termination(),
+            "execution_status": receipt.execution_status(),
+            "execution_performed": receipt.execution_performed(),
+            "handler_invoked": receipt.handler_invoked(),
+            "audit_matched": receipt.audit_matched(),
+        });
+        Ok(evidence)
     }
 
     pub fn ingest_stored(
@@ -124,12 +177,39 @@ impl CommandEvidenceCollector {
 
 impl EvidenceCollector for CommandEvidenceCollector {
     fn collector_id(&self) -> &'static str {
-        "stored-command-evidence"
+        "command-evidence-collector"
     }
 
     fn live_collection_supported(&self) -> bool {
-        false
+        true
     }
+}
+
+pub(crate) fn command_payload(receipt: &CommandExecutionReceipt) -> serde_json::Value {
+    json!({
+        "task_id": receipt.task_id(),
+        "execution_id": receipt.execution_id(),
+        "tool_id": receipt.tool_id(),
+        "executable": receipt.executable(),
+        "resolved_path": receipt.resolved_path(),
+        "argv_hash": receipt.argv_hash(),
+        "exit_code": receipt.exit_code(),
+        "stdout": receipt.stdout(),
+        "stderr": receipt.stderr(),
+        "stdout_hash": receipt.stdout_hash(),
+        "stderr_hash": receipt.stderr_hash(),
+        "stdout_truncated": receipt.stdout_truncated(),
+        "stderr_truncated": receipt.stderr_truncated(),
+        "output_complete": !receipt.stdout_truncated() && !receipt.stderr_truncated(),
+        "started_at": receipt.started_at(),
+        "finished_at": receipt.finished_at(),
+        "timed_out": receipt.timed_out(),
+        "cancelled": receipt.cancelled(),
+        "termination": receipt.termination(),
+        "execution_status": receipt.execution_status(),
+        "execution_performed": receipt.execution_performed(),
+        "handler_invoked": receipt.handler_invoked(),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -68,7 +68,7 @@ Bütün araçlar Registry'dedir: input/output schema, permissions, risk_level, t
 
 Policy Engine tek karar merkezidir. Model risk belirleyemez, izin ekleyemez, onay üretemez, araç açamaz, Gateway'i atlayamaz.
 
-Execution audit ve idempotency Faz 9 deposunu kullanır. Tool sonucu `verified_success` üretmez. Command collector canlı olmadığı için doğrulama `NotImplemented` kalır.
+Execution audit ve idempotency Faz 9 deposunu kullanır. Tool sonucu `verified_success` üretmez. Command Evidence yalnızca gerçek `terminal.run` yürütmesi ve audit eşleşmesinden üretilir. Komut çalışmadıysa doğrulama `NotImplemented` kalır.
 
 ## Durum
 

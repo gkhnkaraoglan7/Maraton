@@ -6,7 +6,7 @@ Bir işlem, model tamamlandığını söyledi diye başarılı kabul edilmez. So
 
 Faz 8 Independent Verification & Evidence Engine geliştirme aşamasındadır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 tamamlanmış değildir. Kodda bulunmayan özellik `implemented` yazılmaz.
 
-Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Bu, Faz 8 kapanışı değildir. Browser/GUI/process collector eksikleri devam ediyor. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir.
+Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, komut collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Gerçek `terminal.run` yürütmesinden Command Evidence toplanabilir; bu, Faz 8 kapanışı değildir. Browser/GUI collector eksikleri devam ediyor. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir. Exit code 0 görev başarısı değildir.
 
 ## Temel ayrım
 
@@ -50,7 +50,7 @@ Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanınd
 
 Collector kimliği string olarak yazılmak güven sınırı değildir. Güven, crate içindeki provenance mührüne bağlıdır. Dış çağıran `Evidence` üreterek veya `collector_id` alanını doldurarak güvenilir köken oluşturamaz. `Evidence::trusted` public API değildir.
 
-Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Canlı command collector henüz yoktur; bu nedenle kalıcı command provenance, hash doğru olsa bile `Verified` üretemez. `CommandOutput` kuralı bu aşamada `NotImplemented` döner. Hash bütünlüğü bozulmuş kayıt `Failed` kalır. Eski migration kayıtları doğrulanamazsa `Untrusted` kalır.
+Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Komut kanıtı ancak gerçek yürütme makbuzu, SHA-256 bütünlüğü ve execution audit eşleşmesinden sonra güven kazanır. Dış JSON, model çıktısı veya `ingest_stored` güvenilir Command Evidence üretemez. Komut hiç çalıştırılmadıysa `CommandOutput` kuralı `NotImplemented` döner. Hash bütünlüğü bozulmuş kayıt `Failed` kalır. Eski migration kayıtları doğrulanamazsa `Untrusted` kalır.
 
 `model`, `llm` ve `assistant` kaynakları collector kimliği güvenilir görünse bile reddedilir.
 
@@ -59,11 +59,11 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 | Collector | Mevcut kod | Durum |
 | --- | --- | --- |
 | File Evidence Collector | ProjectScope directory FD üzerinden `openat2` ile scope içi dosya açar; `fstat`, boyut sınırı, SHA-256, symlink, magic link ve nested mount kontrolü yapar | `in_progress`; birim testleri var; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
-| Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok; canlı collector yoktur | arayüz `implemented`; canlı collector `not_implemented` |
+| Process/Command Evidence | Gateway gerçek `terminal.run` sonucundan mühürlü makbuz üretir; collector bu makbuzdan `task_id`, `execution_id`, executable kimliği, argv hash, exit code, stdout/stderr ve hash, zaman, timeout/cancellation ve bütünlük kaydı üretir. `ingest_stored` ve dış JSON güvenilir kanıt yapmaz; shell yok | `in_progress`; birim ve güvenlik testleri gerçek ToolExecutor hattını kapsar; Faz 8 kapanışı yok |
 | Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır. Faz 11 Firefox runtime verification collector değildir | arayüz `implemented`; canlı collector `not_implemented` |
 | GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
 
-Browser kuralı mevcut kodda her durumda `NotImplemented` döner. GUI kuralı `NotImplemented` döner. Command collector henüz canlı değildir; bu nedenle `CommandOutput` kuralı saklanmış komut kanıtı olsun olmasın `NotImplemented` döner. Kalıcı command evidence veya dışarıdan sağlanan komut çıktısı güvenilir kanıt sayılmaz. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur.
+Browser kuralı mevcut kodda her durumda `NotImplemented` döner. GUI kuralı `NotImplemented` döner. `CommandOutput` kuralı gerçek Command Evidence üzerinde exit code ve stdout koşullarını, `task_id` / `execution_id` bağını, hash ve provenance bütünlüğünü kontrol eder. Başka görevin kanıtı, timeout, cancellation, kesilmiş stdout veya sahte kayıt `Verified` üretmez. Komut çalıştırılmadıysa kural `NotImplemented` döner. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur.
 
 Kod test sonuçlarının, terminal işlemlerinin, tarayıcı ve GUI işlemlerinin canlı doğrulanması bu belgede tamamlanmış gösterilmez.
 
@@ -93,7 +93,7 @@ Kayıtlar EvidenceStore içindedir. Model bunları değiştiremez.
 
 1. Model final answer üretir.
 2. Core `completion_claim=true` kaydeder.
-3. Core `VerificationRequest` oluşturur. Kurallar görev üzerinde Core tarafından tutulur. Üretim CLI kuralları yalnızca kullanıcının `--verify-file` / `--verify-sha256` çiftiyle verir. Model kural üretemez. Core dosya kanıtı, dosya araçlarıyla aynı proje kökünden toplanır.
+3. Core `VerificationRequest` oluşturur. Kurallar görev üzerinde Core tarafından tutulur. Üretim CLI kuralları yalnızca kullanıcının `--verify-file` / `--verify-sha256` çiftiyle verir. Model kural üretemez. Core dosya kanıtı, dosya araçlarıyla aynı proje kökünden toplanır. `terminal.run` gerçekten handler çalıştırdıysa Core Gateway makbuzundan komut kanıtı toplar.
 4. Engine kanıtları değerlendirir.
 5. Sonuç Core'a döner.
 6. `verified_success` yalnızca `Verified` ise true olur.
@@ -112,4 +112,4 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Qwen3.5-9B dışı model
 - Faz 8'in tamamlandığı iddiası
 
-Faz 9 kod/test kabulü tamamlandı ve canlı Qwen araç yürütmesi denendi; faz `live_verified` kapanışı yapılmadı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; canlı testte proje dosya araçları kullanıldı, bütün terminal/host komutları canlı doğrulanmadı. Faz 11 Firefox aracı çalıştırabilir; gerçek Firefox + Qwen canlı döngü denendi. Bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Process/Command Evidence Collector canlı değildir; `CommandOutput` kuralı `NotImplemented` döner. Browser Evidence Collector canlı değildir; `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı güvenilir collector ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir. Faz 12 henüz başlatılmadı.
+Faz 9 kod/test kabulü tamamlandı ve canlı Qwen araç yürütmesi denendi; faz `live_verified` kapanışı yapılmadı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; canlı testte proje dosya araçları kullanıldı, bütün terminal/host komutları canlı doğrulanmadı. Faz 11 Firefox aracı çalıştırabilir; gerçek Firefox + Qwen canlı döngü denendi. Bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Command Evidence yalnızca MARATON yürütme hattından üretilir; model veya dış JSON bu kanıtı mint edemez. Browser Evidence Collector canlı değildir; `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı güvenilir collector ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir. Faz 12 henüz başlatılmadı.

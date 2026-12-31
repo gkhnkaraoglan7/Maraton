@@ -213,19 +213,19 @@ Canlı Qwen3.5-9B ile Agent Loop A–H senaryoları çalıştırılmıştır. Mo
 
 Verification Engine: Faz 8 geliştirme aşamasında.
 
-Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Process/Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Collector kimliği string'i tek başına güven vermez.
+Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Collector kimliği string'i tek başına güven vermez. Komut kanıtı Gateway makbuzu ve execution audit eşleşmesi olmadan güven kazanmaz.
 
 Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
-- Canlı process/command collector ve shell çalıştırma
+- Shell çalıştırma; komut kanıtı executable + argv yürütmesinden gelir
 - Canlı browser collector (Firefox açmak verification collector değildir)
 - Canlı GUI collector, screenshot alma ve girdi kontrolü
 - Kod test sonuçlarının canlı doğrulanması
 - Gerçek araç çıktısıyla `live_verified` doğrulama
 - Python `src/maraton/verify` uygulaması
 
-Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Command collector henüz canlı değildir; `CommandOutput` kuralı saklanmış çıktı olsun olmasın `NotImplemented` üretir. Kalıcı command provenance `Verified` üretemez.
+Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. `CommandOutput` kuralı gerçek Command Evidence yoksa `NotImplemented` üretir. Dışarıdan sağlanan veya saklanmış doğrulanmamış komut çıktısı güvenilir kanıt sayılmaz.
 
-Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç yürütmesi denendi; `live_verified` kapanışı yapılmadı. Faz 10 terminal sonucu ve Faz 11 browser sonucu ExecutionResult üretir; VerificationResult ayrı kalır. Command collector canlı olmadığı için `CommandOutput` kuralı `NotImplemented` döner. Browser collector canlı olmadığı için `BrowserSnapshot` kuralı `NotImplemented` döner. Tool sonucu `verified_success` üretmez.
+Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç yürütmesi denendi; `live_verified` kapanışı yapılmadı. Faz 10 terminal sonucu ve Faz 11 browser sonucu ExecutionResult üretir; VerificationResult ayrı kalır. Command collector gerçek yürütme makbuzundan kanıt üretir; komut çalışmadıysa `CommandOutput` kuralı `NotImplemented` döner. Browser collector canlı olmadığı için `BrowserSnapshot` kuralı `NotImplemented` döner. Tool sonucu `verified_success` üretmez.
 
 ## Araç yürütme
 

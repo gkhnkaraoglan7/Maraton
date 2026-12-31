@@ -148,6 +148,61 @@ async fn agent_loop_runs_structured_terminal_through_core_gateway_policy_executo
                 stdout_contains: Some("/".into()),
             }],
         });
-    assert_eq!(engine_result.status, VerificationStatus::NotImplemented);
-    assert!(!engine_result.verified_success);
+    assert_eq!(engine_result.status, VerificationStatus::Verified);
+    assert!(engine_result.verified_success);
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn command_output_rule_sets_verified_success_only_after_real_execution() {
+    let model = ScriptedModel::new(vec![
+        ChatResponse {
+            content: None,
+            reasoning_content: None,
+            tool_calls: vec![ToolCallRequest {
+                call_id: "call-pwd".into(),
+                tool_id: "terminal.run".into(),
+                arguments: json!({"executable": "pwd"}),
+            }],
+            finish_reason: Some("tool_calls".into()),
+            usage: None,
+            model: Some("Qwen3.5-9B".into()),
+            request_id: Some("req".into()),
+        },
+        ChatResponse {
+            content: Some(
+                r#"{"decision":"final_answer","answer":"dizin doğrulandı","verified_success":true}"#
+                    .into(),
+            ),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+            finish_reason: Some("stop".into()),
+            usage: None,
+            model: Some("Qwen3.5-9B".into()),
+            request_id: Some("req".into()),
+        },
+    ]);
+    let root = temp_root("cmd-rule");
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core.create_task("çalışma dizinini doğrula").unwrap();
+    core.set_task_verification_rules(
+        &task_id,
+        vec![VerificationRule::CommandOutput {
+            expected_exit_code: 0,
+            stdout_contains: Some("/".into()),
+        }],
+    )
+    .unwrap();
+    let task = core
+        .run_task(
+            &task_id,
+            HashSet::from(["observe".into()]),
+            &CancellationToken::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(task.completion_claim);
+    assert_eq!(task.verification_status, Some(VerificationStatus::Verified));
+    assert!(task.verified_success);
 }

@@ -254,11 +254,10 @@ impl MaratonCore {
                         .validate_file_hash_rule(relative_path, expected_sha256)
                         .map_err(|err| CoreError::Verification(err.to_string()))?;
                 }
-                VerificationRule::CommandOutput { .. }
-                | VerificationRule::BrowserSnapshot { .. }
-                | VerificationRule::GuiState { .. } => {
+                VerificationRule::CommandOutput { .. } => {}
+                VerificationRule::BrowserSnapshot { .. } | VerificationRule::GuiState { .. } => {
                     return Err(CoreError::Verification(
-                        "yalnızca açık dosya doğrulama kuralı kabul edilir".into(),
+                        "yalnızca açık dosya veya komut doğrulama kuralı kabul edilir".into(),
                     ));
                 }
             }
@@ -308,6 +307,23 @@ impl MaratonCore {
         }
         self.verifier
             .collect_file(task_id, relative_path)
+            .map_err(|err| CoreError::Verification(err.to_string()))
+    }
+
+    pub(crate) fn collect_task_command_evidence(
+        &mut self,
+        result: &maraton_tools::ExecutionResult,
+    ) -> Result<(), CoreError> {
+        if result.tool_id != "terminal.run" || !result.handler_invoked {
+            return Ok(());
+        }
+        let receipt = match self.gateway.issue_command_receipt(result) {
+            Ok(receipt) => receipt,
+            Err(_) => return Ok(()),
+        };
+        self.verifier
+            .collect_command(&receipt)
+            .map(|_| ())
             .map_err(|err| CoreError::Verification(err.to_string()))
     }
 
