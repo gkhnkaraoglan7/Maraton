@@ -38,7 +38,7 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: geliştirme aşamasında. Faz tamamlanmış değildir.
-Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. GUI collector eksiktir. Faz kapanışı yapılmadı.
+Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. GUI collector eksiktir. Faz kapanışı yapılmadı.
 
 MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 - Independent Verification Engine.

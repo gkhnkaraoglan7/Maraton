@@ -852,6 +852,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "maraton-verify-ffi"
+version = "0.1.0"
+dependencies = [
+ "maraton-policy",
+ "maraton-tools",
+ "maraton-verification",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

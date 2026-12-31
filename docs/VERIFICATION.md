@@ -6,7 +6,7 @@ Bir işlem, model tamamlandığını söyledi diye başarılı kabul edilmez. So
 
 Faz 8 Independent Verification & Evidence Engine geliştirme aşamasındadır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 tamamlanmış değildir. Kodda bulunmayan özellik `implemented` yazılmaz.
 
-Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, komut collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `not_implemented`. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Gerçek `terminal.run` yürütmesinden Command Evidence ve gerçek Firefox sayfa gözleminden Browser Evidence toplanabilir; GUI collector eksiktir. Bu, Faz 8 kapanışı değildir. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir. Exit code 0 görev başarısı değildir.
+Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, komut collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `in_progress`. Python paketi ikinci bir Verification Engine değildir; `ctypes` ile `maraton-verify-ffi` üzerinden aynı Rust motorunu çağırır. Python model çıktısı, collector kimliği veya dış JSON ile `Verified` üretemez. Rust kütüphanesi yoksa sonuç `Error` olur ve başarı sayılmaz. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Gerçek `terminal.run` yürütmesinden Command Evidence ve gerçek Firefox sayfa gözleminden Browser Evidence toplanabilir; GUI collector eksiktir. Bu, Faz 8 kapanışı değildir. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir. Exit code 0 görev başarısı değildir.
 
 ## Temel ayrım
 
@@ -89,6 +89,10 @@ Verification audit olayları mevcut kodda şunları içerir: `verification_start
 
 Kayıtlar EvidenceStore içindedir. Model bunları değiştiremez.
 
+## Python istemcisi
+
+Python `src/maraton/verify` karar vermez. Çağrı zinciri: Python `VerificationEngine` → `libmaraton_verify_ffi.so` `maraton_verify_call` → Rust `VerificationEngine` / Gateway makbuzu. `collect_file` Rust File collector'a gider. `collect_command` gerçek `terminal.run` sonrası mühürlü komut makbuzundan kanıt üretir. `collect_browser` gerçek sayfa gözlem makbuzundan kanıt üretir. `ingest_evidence` Python veya dış JSON'u reddeder. `verify` ve audit kayıtları Rust depoda kalır. Durumlar `Verified`, `Failed`, `InsufficientEvidence`, `NotImplemented` ve `Error` kayıpsız taşınır. `verified_success` yalnızca Rust `Verified` sonucundan gelir. Üretim FFI localhost açmaz; loopback yalnızca `test-support` derlemesi ve açık test bayrağı ile kullanılabilir. Bu istemci Faz 8 kapanışı değildir.
+
 ## Core akışı
 
 1. Model final answer üretir.
@@ -110,6 +114,8 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Sahte collector başarısı
 - Cloud model veya fallback
 - Qwen3.5-9B dışı model
+- Python tarafında ikinci Verification Engine
+- Python JSON veya model çıktısıyla `Verified`
 - Faz 8'in tamamlandığı iddiası
 
 Faz 9 kod/test kabulü tamamlandı ve canlı Qwen araç yürütmesi denendi; faz `live_verified` kapanışı yapılmadı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; canlı testte proje dosya araçları kullanıldı, bütün terminal/host komutları canlı doğrulanmadı. Faz 11 Firefox aracı çalıştırabilir; gerçek Firefox + Qwen canlı döngü denendi. Bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Command Evidence yalnızca MARATON yürütme hattından üretilir; model veya dış JSON bu kanıtı mint edemez. Browser Evidence yalnızca gerçek MARATON Browser Runtime gözleminden üretilir; model URL'si, dış JSON veya `ingest_stored` güvenilir Browser Evidence mint edemez. Browser gözlemi yoksa `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı makbuz, audit bağı ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. GUI Evidence Collector bu adımda uygulanmamıştır. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir. Faz 12 henüz başlatılmadı.

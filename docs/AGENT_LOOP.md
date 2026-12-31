@@ -16,7 +16,7 @@ Kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live
 | MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | kod/test: implemented, tested; canlı Qwen A–H senaryoları çalıştı; `live_verified` kapanışı yok |
 | Policy Engine | Araç izni ve risk kararı | implemented |
 | Tool Gateway | Çağrıyı hazırlar; `invoke_call` ile Executor'a verir | implemented, tested |
-| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; dosya hash `Verified` görüldü; browser/GUI/process collector eksik; faz tamamlanmış değil |
+| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; dosya hash `Verified` görüldü; GUI collector eksik; Python istemci Rust motora bağlıdır; faz tamamlanmış değil |
 | Tool Executor | İzinli handler'ı çalıştırır | implemented, tested; canlı Qwen araç dönüşü denendi; `live_verified` değil |
 | Terminal / OS araçları | Yapılandırılmış komut ve proje dosya/süreç/uygulama gözlemi | Faz 10 kod/test; canlıda proje dosya araçları kullanıldı; tüm host komutları doğrulanmadı |
 | Browser araçları | Firefox gezinme, okuma ve etkileşim | Faz 11 kod/test; gerçek Firefox + Qwen denendi; üretim `localhost_blocked` duruyor; `live_verified` değil |

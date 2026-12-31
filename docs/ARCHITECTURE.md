@@ -4,7 +4,7 @@ Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, 
 
 Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 henüz başlatılmadı. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI adaptörü yoktur. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
 
-Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. Faz 6: yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi; `live_verified` kapanışı henüz yapılmadı. Faz 7: gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı; `live_verified` kapanışı henüz yapılmadı. Faz 8: gerçek dosya hash doğrulaması `Verified` üretebildi; browser/GUI/process collector eksikleri devam ediyor. Faz 9: gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi; `live_verified` kapanışı yapılmadı. Faz 10: canlı testte proje dosya araçları kullanıldı; bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz 11: gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı; ilk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor.
+Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. Faz 6: yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi; `live_verified` kapanışı henüz yapılmadı. Faz 7: gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı; `live_verified` kapanışı henüz yapılmadı. Faz 8: gerçek dosya hash doğrulaması `Verified` üretebildi; Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir; GUI collector eksiktir; Python istemci Rust motora bağlıdır; faz kapanışı yoktur. Faz 9: gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi; `live_verified` kapanışı yapılmadı. Faz 10: canlı testte proje dosya araçları kullanıldı; bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz 11: gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı; ilk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor.
 
 Üretim görev yürütmesi Rust Core CLI ve yerel Qwen3.5-9B üzerindedir. `python -m maraton` karar vermez; derlenmiş Rust `maraton` CLI'yi başlatır. Python kodu silinmedi; bütün sistem tamamen Rust'a taşınmış değildir. `project_root` dosya/terminal kapsamıdır. `memory_root` SQLite bellek köküdür. İkisi ayrıdır.
 
@@ -37,7 +37,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor, terminal/OS ve browser araçları; canlı Qwen araç dönüşü denendi; `live_verified` değil) |
 | Memory | verified | `maraton-memory` | implemented |
 | Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; kod tamamlandı; canlı bağlantı, streaming ve tool-call denendi; `live_verified` kapanışı yok) |
-| Verification | not_implemented | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, dosya collector ve depo üzerinde çalışılıyor; canlı hash testi `Verified` üretebildi; canlı browser/GUI/process collector yok; faz tamamlanmış değil) |
+| Verification | in_progress (Rust istemcisi; bağımsız motor değil) | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, file/command/browser collector; GUI collector yok; faz tamamlanmış değil) |
 | API | not_implemented | `maraton-api` | implemented (sunucu yok) |
 | Adapters | not_implemented | yok | not_implemented |
 | Learn | not_implemented | bellek skill yaşam döngüsü | implemented (kod çalıştıran skill yok) |
@@ -213,14 +213,14 @@ Canlı Qwen3.5-9B ile Agent Loop A–H senaryoları çalıştırılmıştır. Mo
 
 Verification Engine: Faz 8 geliştirme aşamasında.
 
-Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Collector kimliği string'i tek başına güven vermez. Komut ve browser kanıtı Gateway makbuzu, execution audit eşleşmesi ve payload SHA-256 receipt bağı olmadan güven kazanmaz. Migration eski command veya browser kayıtlarını otomatik güvenilir yapmaz. SHA-256, iki deponun birlikte değiştirilebildiği ortamda kimlik doğrulama sağlamaz.
+Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Python paketi bu motorun `ctypes` istemcisidir; ayrı karar vermez. Collector kimliği string'i tek başına güven vermez. Komut ve browser kanıtı Gateway makbuzu, execution audit eşleşmesi ve payload SHA-256 receipt bağı olmadan güven kazanmaz. Migration eski command veya browser kayıtlarını otomatik güvenilir yapmaz. SHA-256, iki deponun birlikte değiştirilebildiği ortamda kimlik doğrulama sağlamaz.
 
 Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 - Shell çalıştırma; komut kanıtı executable + argv yürütmesinden gelir
 - Canlı GUI collector, screenshot alma ve girdi kontrolü
 - Kod test sonuçlarının canlı doğrulanması
 - Gerçek araç çıktısıyla `live_verified` doğrulama
-- Python `src/maraton/verify` uygulaması
+- Python `src/maraton/verify` Rust istemcisi `in_progress`; ikinci Python Verification Engine yoktur; Faz 8 kapanışı yoktur
 
 Canlı olmayan collector `Verified` döndürmez. GUI kuralı `NotImplemented` üretir. `CommandOutput` kuralı gerçek Command Evidence yoksa `NotImplemented` üretir. `BrowserSnapshot` kuralı gerçek Browser Evidence yoksa `NotImplemented` üretir. Dışarıdan sağlanan veya saklanmış doğrulanmamış komut veya sayfa çıktısı güvenilir kanıt sayılmaz.
 

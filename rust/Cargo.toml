@@ -8,6 +8,7 @@ members = [
     "crates/maraton-verification",
     "crates/maraton-api",
     "crates/maraton-core",
+    "crates/maraton-verify-ffi",
 ]
 
 [workspace.package]

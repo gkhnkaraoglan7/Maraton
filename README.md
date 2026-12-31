@@ -56,6 +56,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | Canlı Qwen ModelClient doğrulaması | yerel llama.cpp bağlantısı, streaming ve tool-call denendi; `live_verified` değil |
 | Gerçek model sunucusu bağlantısı | yerel llama.cpp üzerinde canlı bağlandı; fallback yok; `live_verified` kapanışı yok |
 | Bağımsız doğrulama motoru | Faz 8 geliştirme aşamasında; faz tamamlanmış değil |
+| Python Verification istemcisi | Rust motora bağlı `in_progress`; Python `Verified` üretemez; Faz 8 kapanışı yok |
 | Tool Executor | implemented, tested; canlı Qwen araç dönüşü denendi; `live_verified` değil |
 | Terminal Execution Engine | kod/test uygulandı; bütün terminal/host komutları canlı doğrulanmadı |
 | Proje dosya araçları | kod/test uygulandı; canlı Qwen senaryolarında kullanıldı; yazma varsayılan kapalı; silme kapalı |
