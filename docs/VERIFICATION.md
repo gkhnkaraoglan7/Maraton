@@ -87,7 +87,7 @@ Migration tablosu vardır. Memory şema sürümü 1 ve mevcut `memories` tablola
 
 ## Audit
 
-Verification audit olayları mevcut kodda şunları içerir: `verification_started`, `evidence_collected`, `evidence_rejected`, `hash_checked`, `verification_succeeded`, `verification_failed`, `insufficient_evidence`, `verification_error`, `verification_not_implemented`.
+Verification audit olayları mevcut kodda şunları içerir: `verification_started`, `evidence_collected`, `evidence_rejected`, `evidence_cleanup_failed`, `evidence_rollback_failed`, `hash_checked`, `verification_succeeded`, `verification_failed`, `insufficient_evidence`, `verification_error`, `verification_not_implemented`. Cleanup veya rollback başarısızlığı sessizce yutulmaz.
 
 Kayıtlar EvidenceStore içindedir. Model bunları değiştiremez.
 
@@ -140,6 +140,12 @@ Güvenilir GUI kanıtı şu alanları taşır:
 - `provenance=gui-collector`
 
 Screenshot `{root}/evidence/gui/{observation_id}.png` altında tutulur. Model, Python JSON veya `ingest_stored` bu kaydı üretemez.
+
+GUI dosya güvenliği Linux'a özgüdür. Collector önce `{observation_id}.capture.png` dosyasını `O_CREAT|O_EXCL|O_NOFOLLOW` ve `0600` ile kendi file descriptor'ı üzerinden oluşturur. Helper `/usr/bin/python3` ile `/proc/self/fd/N` üzerinden bu açık descriptor'a yazar; helper capture yolunu oluşturmaz ve `path.unlink()` ile silmez. Child başladıktan sonra descriptor'a yeniden `FD_CLOEXEC` konur. Kalıcı screenshot aynı exclusive/no-follow yolla yazılır. Normal dosya ve `nlink == 1` doğrulanır. Symlink takip edilmez; var olan dosyanın üzerine yazılmaz.
+
+Temizlik path adına göre yapılmaz. Sahiplik açık descriptor ve `dev`/`ino` kimliğiyle tutulur. Silme `fstatat(..., AT_SYMLINK_NOFOLLOW)` sonrası yalnızca aynı inode için `unlinkat` ile yapılır. Önceden var olan capture dosyası, symlink veya başka observation'ın screenshot'ı hata akışında silinmez. Helper yazma hatasında Python `unlink_owned` yalnızca kendi oluşturduğu inode'u siler; başka sürecin dosyası korunur. Yarım capture, helper artığı, receipt veya evidence başarılı kanıt sayılmaz. Temizlik başarısız olursa `evidence_cleanup_failed` audit kaydı yazılır.
+
+CLI testleri üretim `config/models.toml` içindeki `http://127.0.0.1:8080/v1` uç noktasını değiştirmez. Test ikilisi geçici loopback porta bağlanır ve `MARATON_MODELS_CONFIG` ile ayrı bir models.toml yükler. Bu ortam değişkeni yoksa Core üretim dosyasını okur. Override yine loopback, `Qwen3.5-9B` ve `llama-cpp` kilidine tabidir.
 
 ## GUI canlı kabul senaryoları
 

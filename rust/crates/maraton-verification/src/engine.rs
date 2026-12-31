@@ -35,6 +35,8 @@ pub struct VerificationEngine {
     fail_gui_collected_audit: bool,
     #[cfg(any(test, feature = "test-support"))]
     fail_gui_rollback: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    forced_gui_observation_id: Option<String>,
 }
 
 impl VerificationEngine {
@@ -57,6 +59,8 @@ impl VerificationEngine {
             fail_gui_collected_audit: false,
             #[cfg(any(test, feature = "test-support"))]
             fail_gui_rollback: false,
+            #[cfg(any(test, feature = "test-support"))]
+            forced_gui_observation_id: None,
         })
     }
 
@@ -78,6 +82,11 @@ impl VerificationEngine {
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next_gui_rollback(&mut self) {
         self.fail_gui_rollback = true;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn force_gui_observation_id(&mut self, observation_id: impl Into<String>) {
+        self.forced_gui_observation_id = Some(observation_id.into());
     }
 
     pub fn file_scope_root(&self) -> &Path {
@@ -142,45 +151,42 @@ impl VerificationEngine {
             } else {
                 "GUI oturumu yok"
             };
-            let _ = self.audit(task_id, "evidence_rejected", reason);
+            self.audit(task_id, "evidence_rejected", reason)?;
             return Err(VerificationError::NotImplemented);
         }
-        let observation_id = format!("gui-{}", Uuid::new_v4().simple());
+        let observation_id = self.next_gui_observation_id()?;
         crate::gui::validate_observation_id(&observation_id)?;
         let gui_dir = self.execution_root.join("evidence").join("gui");
         fs::create_dir_all(&gui_dir).map_err(|err| VerificationError::Io(err.to_string()))?;
-        let capture_path = crate::gui::expected_capture_path(&gui_dir, &observation_id);
         let observation = match self.gui_observer.observe(&gui_dir, &observation_id) {
             Ok(observation) => observation,
             Err(error) => {
-                let _ = fs::remove_file(&capture_path);
-                let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+                self.audit_gui_observe_error(task_id, &error)?;
                 return Err(error);
             }
         };
-        let _ = fs::remove_file(&capture_path);
         if observation.session_id_hash != self.gui_observer.session_binding() {
-            let _ = self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor");
+            self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor")?;
             return Err(VerificationError::Rejected(
                 "GUI gözlemi mevcut oturuma ait değil".into(),
             ));
         }
         if let Err(error) = crate::gui::validate_observation(&observation) {
-            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
         let screenshot_name = format!("{observation_id}.png");
         let screenshot_path = gui_dir.join(&screenshot_name);
-        match crate::gui::write_exclusive_private_file(
+        let mut screenshot = match crate::gui::write_exclusive_private_file(
             &screenshot_path,
             &observation.screenshot_png,
         ) {
-            Ok(file) => drop(file),
+            Ok(file) => file,
             Err(error) => {
-                let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+                self.audit(task_id, "evidence_rejected", &error.to_string())?;
                 return Err(error);
             }
-        }
+        };
         let screenshot_ref = format!("evidence/gui/{screenshot_name}");
         let collected = self.gui_collector.collect_from_observation(
             task_id,
@@ -191,7 +197,7 @@ impl VerificationEngine {
         let evidence = match collected {
             Ok(evidence) => evidence,
             Err(error) => {
-                let _ = fs::remove_file(&screenshot_path);
+                self.cleanup_owned_screenshot(task_id, &mut screenshot)?;
                 self.audit(task_id, "evidence_rejected", &error.to_string())?;
                 return Err(error);
             }
@@ -204,8 +210,8 @@ impl VerificationEngine {
             &observation.session_id_hash,
             &observation.collected_at,
         ) {
-            let _ = fs::remove_file(&screenshot_path);
-            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            self.cleanup_owned_screenshot(task_id, &mut screenshot)?;
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
         if let Err(error) = self.revalidate_gui_evidence(&evidence) {
@@ -213,9 +219,9 @@ impl VerificationEngine {
                 task_id,
                 &observation_id,
                 &evidence.evidence_id,
-                &screenshot_path,
+                &mut screenshot,
             )?;
-            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
         if let Err(error) = self.ingest_evidence(evidence.clone()) {
@@ -223,9 +229,9 @@ impl VerificationEngine {
                 task_id,
                 &observation_id,
                 &evidence.evidence_id,
-                &screenshot_path,
+                &mut screenshot,
             )?;
-            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
         if let Err(error) = self.write_gui_collected_audit(task_id) {
@@ -233,12 +239,46 @@ impl VerificationEngine {
                 task_id,
                 &observation_id,
                 &evidence.evidence_id,
-                &screenshot_path,
+                &mut screenshot,
             )?;
-            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
+        screenshot.disarm();
         Ok(evidence)
+    }
+
+    fn audit_gui_observe_error(
+        &mut self,
+        task_id: &str,
+        error: &VerificationError,
+    ) -> Result<(), VerificationError> {
+        let detail = error.to_string();
+        if detail.contains("temizlenemedi") {
+            self.audit(task_id, "evidence_cleanup_failed", &detail)?;
+        }
+        self.audit(task_id, "evidence_rejected", &detail)
+    }
+
+    fn cleanup_owned_screenshot(
+        &mut self,
+        task_id: &str,
+        screenshot: &mut crate::gui::ExclusiveFile,
+    ) -> Result<(), VerificationError> {
+        if let Err(error) = screenshot.cleanup_now() {
+            self.audit(task_id, "evidence_cleanup_failed", &error.to_string())?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn next_gui_observation_id(&mut self) -> Result<String, VerificationError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(forced) = self.forced_gui_observation_id.take() {
+            crate::gui::validate_observation_id(&forced)?;
+            return Ok(forced);
+        }
+        Ok(format!("gui-{}", Uuid::new_v4().simple()))
     }
 
     fn write_gui_collected_audit(&mut self, task_id: &str) -> Result<(), VerificationError> {
@@ -257,7 +297,7 @@ impl VerificationEngine {
         task_id: &str,
         observation_id: &str,
         evidence_id: &str,
-        screenshot_path: &Path,
+        screenshot: &mut crate::gui::ExclusiveFile,
     ) -> Result<(), VerificationError> {
         let mut rollback_error = None;
         #[cfg(any(test, feature = "test-support"))]
@@ -277,13 +317,14 @@ impl VerificationEngine {
         {
             rollback_error = Some(error);
         }
-        if screenshot_path.exists() {
-            if let Err(error) = fs::remove_file(screenshot_path) {
-                let wrapped = VerificationError::Io("GUI screenshot rollback silinemedi".into());
-                if rollback_error.is_none() {
-                    rollback_error = Some(wrapped);
-                }
-                let _ = error;
+        if let Err(cleanup_error) = screenshot.cleanup_now() {
+            self.audit(
+                task_id,
+                "evidence_cleanup_failed",
+                &cleanup_error.to_string(),
+            )?;
+            if rollback_error.is_none() {
+                rollback_error = Some(cleanup_error);
             }
         }
         if let Some(error) = rollback_error {

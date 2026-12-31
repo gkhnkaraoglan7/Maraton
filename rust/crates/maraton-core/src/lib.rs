@@ -67,8 +67,11 @@ impl MaratonCore {
         project_root: &Path,
         memory_root: &Path,
     ) -> Result<Self, CoreError> {
-        let model_config =
-            load_model_config(None, None).map_err(|err| CoreError::Model(err.to_string()))?;
+        let models_override = std::env::var_os("MARATON_MODELS_CONFIG")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
+        let model_config = load_model_config(models_override.as_deref(), None)
+            .map_err(|err| CoreError::Model(err.to_string()))?;
         if model_config.model != "Qwen3.5-9B" || model_config.provider_kind != "llama-cpp" {
             return Err(CoreError::Model(
                 "üretim yolu yalnızca yapılandırılmış yerel Qwen3.5-9B kullanır".into(),

@@ -1,6 +1,6 @@
 use maraton_verification::{
-    sha256_hex, FakeGuiObserver, GuiObservation, VerificationEngine, VerificationRequest,
-    VerificationRule, VerificationStatus,
+    gui_session_available, sha256_hex, FakeGuiObserver, GuiObservation, HelperLaunchObserver,
+    LiveGuiObserver, VerificationEngine, VerificationRequest, VerificationRule, VerificationStatus,
 };
 use rusqlite::{params, Connection};
 use std::fs;
@@ -949,6 +949,92 @@ fn final_gui_audit_failure_rolls_back_only_that_observation() {
 }
 
 #[test]
+fn helper_engine_preexisting_capture_file_is_preserved() {
+    let root = temp_root("engine-capture-exists");
+    let observation_id = "gui-11111111111111111111111111111111";
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    fs::write(&capture, b"preexisting-capture-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&capture).unwrap());
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
+    assert!(capture.is_file());
+    assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
+    assert_eq!(fs::read(&capture).unwrap(), b"preexisting-capture-bytes");
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 0);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        0
+    );
+}
+
+#[test]
+fn helper_engine_preexisting_capture_symlink_is_preserved() {
+    let root = temp_root("engine-capture-symlink");
+    let observation_id = "gui-22222222222222222222222222222222";
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let victim = root.join("victim-capture.bin");
+    fs::write(&victim, b"symlink-target-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&victim).unwrap());
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    std::os::unix::fs::symlink(&victim, &capture).unwrap();
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
+    assert!(fs::symlink_metadata(&capture)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(sha256_hex(&fs::read(&victim).unwrap()), before);
+    assert_eq!(fs::read(&victim).unwrap(), b"symlink-target-bytes");
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 0);
+}
+
+#[test]
+fn helper_write_failure_cleans_only_created_inode() {
+    let root = temp_root("helper-write-inode");
+    let target = root.join("owned-write.bin");
+    let replacement = root.join("replacement.bin");
+    fs::write(&replacement, b"replacement-inode-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&replacement).unwrap());
+    let _output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, os, pathlib, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+path = pathlib.Path(sys.argv[2])
+replacement = pathlib.Path(sys.argv[3])
+real_write = os.write
+def boom(fd, data):
+    os.replace(replacement, path)
+    raise OSError("injected write failure")
+os.write = boom
+try:
+    mod.write_exclusive(path, b"created-by-helper")
+except SystemExit:
+    pass
+os.write = real_write
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(&target)
+        .arg(&replacement)
+        .output()
+        .unwrap();
+    assert!(target.is_file());
+    assert_eq!(sha256_hex(&fs::read(&target).unwrap()), before);
+    assert_eq!(fs::read(&target).unwrap(), b"replacement-inode-bytes");
+}
+
+#[test]
 fn gui_rollback_failure_is_not_silenced() {
     let root = temp_root("rollback-fail");
     let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
@@ -990,4 +1076,179 @@ fn gui_rollback_failure_is_not_silenced() {
     });
     assert_ne!(result.status, VerificationStatus::Verified);
     assert!(!result.verified_success);
+}
+
+#[test]
+fn live_engine_preexisting_capture_file_is_preserved() {
+    assert!(
+        gui_session_available(),
+        "LiveGuiObserver testi GUI oturumu gerektirir"
+    );
+    let root = temp_root("live-capture-exists");
+    let observation_id = "gui-33333333333333333333333333333333";
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    fs::write(&capture, b"live-preexisting-capture-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&capture).unwrap());
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(LiveGuiObserver::new()))
+            .unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
+    assert!(capture.is_file());
+    assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
+    assert_eq!(
+        fs::read(&capture).unwrap(),
+        b"live-preexisting-capture-bytes"
+    );
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 0);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        0
+    );
+}
+
+#[test]
+fn live_engine_preexisting_capture_symlink_is_preserved() {
+    assert!(
+        gui_session_available(),
+        "LiveGuiObserver testi GUI oturumu gerektirir"
+    );
+    let root = temp_root("live-capture-symlink");
+    let observation_id = "gui-44444444444444444444444444444444";
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let victim = root.join("live-victim-capture.bin");
+    fs::write(&victim, b"live-symlink-target-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&victim).unwrap());
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    std::os::unix::fs::symlink(&victim, &capture).unwrap();
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(LiveGuiObserver::new()))
+            .unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
+    assert!(fs::symlink_metadata(&capture)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(sha256_hex(&fs::read(&victim).unwrap()), before);
+    assert_eq!(fs::read(&victim).unwrap(), b"live-symlink-target-bytes");
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 0);
+}
+
+#[test]
+fn concurrent_foreign_capture_file_is_preserved() {
+    let root = temp_root("foreign-capture");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let foreign_id = "gui-55555555555555555555555555555555";
+    let foreign = gui_dir.join(format!("{foreign_id}.capture.png"));
+    fs::write(&foreign, b"foreign-process-capture").unwrap();
+    let before = sha256_hex(&fs::read(&foreign).unwrap());
+    let observation_id = "gui-66666666666666666666666666666666";
+    let owned = gui_dir.join(format!("{observation_id}.capture.png"));
+    fs::write(&owned, b"owned-preexisting").unwrap();
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
+    assert_eq!(sha256_hex(&fs::read(&foreign).unwrap()), before);
+    assert_eq!(fs::read(&foreign).unwrap(), b"foreign-process-capture");
+    assert_eq!(fs::read(&owned).unwrap(), b"owned-preexisting");
+}
+
+#[test]
+fn other_process_exclusive_create_keeps_existing_capture() {
+    let root = temp_root("other-process-create");
+    let gui_dir = root.join("evidence").join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let observation_id = "gui-77777777777777777777777777777777";
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    fs::write(&capture, b"first-process-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&capture).unwrap());
+    let helper = helper_module_path();
+    let capture_clone = capture.clone();
+    let handle = thread::spawn(move || {
+        Command::new("/usr/bin/python3")
+            .arg("-c")
+            .arg(
+                r#"
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_exclusive(pathlib.Path(sys.argv[2]), b"second-process-bytes")
+"#,
+            )
+            .arg(helper)
+            .arg(capture_clone)
+            .status()
+            .unwrap()
+    });
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
+    assert!(!handle.join().unwrap().success());
+    assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
+    assert_eq!(fs::read(&capture).unwrap(), b"first-process-bytes");
+}
+
+#[test]
+fn observe_cleanup_failure_is_audited() {
+    let root = temp_root("cleanup-audit");
+    let mut engine = engine_with(
+        &root,
+        FakeGuiObserver::failing("GUI capture temizlenemedi: GUI dosyası temizlenemedi"),
+    );
+    assert!(engine.collect_gui("task-gui").is_err());
+    let audits = engine.audit_records().unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|record| record.event == "evidence_cleanup_failed"),
+        "cleanup hatası audit kaydına yazılmalı"
+    );
+    assert!(
+        audits
+            .iter()
+            .any(|record| record.event == "evidence_rejected"),
+        "collector hatası audit kaydına yazılmalı"
+    );
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 0);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        0
+    );
+}
+
+#[test]
+fn failed_helper_collect_does_not_remove_other_observation_screenshot() {
+    let root = temp_root("keep-other-shot");
+    let png_keep = png_with_trailer(9);
+    let mut keeper = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Keep Window", &png_keep)),
+    );
+    let kept = keeper.collect_gui("task-keep").unwrap();
+    let kept_path = root.join(kept.content_ref.clone().unwrap());
+    let kept_hash = sha256_hex(&fs::read(&kept_path).unwrap());
+    let observation_id = "gui-88888888888888888888888888888888";
+    let gui_dir = root.join("evidence").join("gui");
+    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    fs::write(&capture, b"preexisting-other-flow").unwrap();
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-fail").is_err());
+    assert!(kept_path.is_file());
+    assert_eq!(sha256_hex(&fs::read(&kept_path).unwrap()), kept_hash);
+    assert_eq!(fs::read(&capture).unwrap(), b"preexisting-other-flow");
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 1);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        1
+    );
 }

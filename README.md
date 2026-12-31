@@ -85,7 +85,7 @@ Bellek motoru SQLite ve FTS5 kullanır. Rutin hafıza işlemleri onay istemez.
 ## Varsayılan güvenlik duruşu
 
 - API adresi: `127.0.0.1:8741` (sunucu henüz yok)
-- Model uç noktası: `http://127.0.0.1:8080/v1` (Qwen3.5-9B; Core sunucuyu kendisi başlatmaz; canlı bağlantı denendi; `live_verified` kapanışı yok)
+- Model uç noktası: `http://127.0.0.1:8080/v1` (Qwen3.5-9B; Core sunucuyu kendisi başlatmaz; canlı bağlantı denendi; `live_verified` kapanışı yok). CLI testleri bu üretim uç noktasını değiştirmez; geçici port için `MARATON_MODELS_CONFIG` kullanır.
 - Yedek model: yok
 - Host kontrolü: kapalı
 - Harici ajanlar: kapalı
@@ -128,7 +128,7 @@ Birim ve bütünleşme testleri GUI oturumu gerektirmez. Canlı GUI collector te
 MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
 ```
 
-GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
+GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Capture sahipliği Linux descriptor/`dev`/`ino` temizliğine bağlıdır; önceden var olan dosya silinmez. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
 
 ## Belgeler
 

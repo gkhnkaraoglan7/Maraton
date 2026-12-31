@@ -132,6 +132,33 @@ def capture_name(observation_id: str) -> str:
     return f"{observation_id}.capture.png"
 
 
+def unlink_owned(path: Path, fd: int) -> bool:
+    try:
+        owned = os.fstat(fd)
+    except OSError:
+        return False
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    dir_flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dir_fd = os.open(path.parent, dir_flags)
+    except OSError:
+        return False
+    try:
+        current = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        if not stat_is_reg(current):
+            return True
+        if current.st_dev != owned.st_dev or current.st_ino != owned.st_ino:
+            return True
+        os.unlink(path.name, dir_fd=dir_fd)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(dir_fd)
+
+
 def write_exclusive(path: Path, data: bytes) -> None:
     flags = (
         os.O_WRONLY
@@ -153,19 +180,50 @@ def write_exclusive(path: Path, data: bytes) -> None:
             written += chunk
         os.fsync(fd)
     except OSError:
+        cleaned = unlink_owned(path, fd)
         try:
             os.close(fd)
         except OSError:
             pass
-        try:
-            path.unlink()
-        except OSError:
-            pass
+        if not cleaned:
+            fail("screenshot hedefi yazılamadı; temizlik başarısız")
         fail("screenshot hedefi yazılamadı")
     os.close(fd)
 
 
-def capture_screenshot(dest: Path, observation_id: str) -> Path:
+def write_inherited_capture(fd_spec: str, data: bytes) -> None:
+    if not fd_spec.startswith("/proc/self/fd/"):
+        fail("capture descriptor geçersiz")
+    suffix = fd_spec.rsplit("/", 1)[-1]
+    if not suffix.isdigit():
+        fail("capture descriptor geçersiz")
+    flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(fd_spec, flags)
+    except OSError:
+        fail("capture descriptor açılamadı")
+    try:
+        meta = os.fstat(fd)
+        if not stat_is_reg(meta) or meta.st_nlink != 1:
+            fail("capture düzenli tek bağlantılı dosya değil")
+        if (meta.st_mode & 0o777) != 0o600:
+            os.fchmod(fd, 0o600)
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        written = 0
+        while written < len(data):
+            chunk = os.write(fd, data[written:])
+            if chunk <= 0:
+                raise OSError("short write")
+            written += chunk
+        os.fsync(fd)
+    except OSError:
+        fail("screenshot hedefi yazılamadı")
+    finally:
+        os.close(fd)
+
+
+def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path:
     try:
         import dbus
         from dbus.mainloop.glib import DBusGMainLoop
@@ -206,8 +264,7 @@ def capture_screenshot(dest: Path, observation_id: str) -> Path:
         fail("portal screenshot başarısız")
     source = portal_source(str(result["uri"]))
     data = read_nofollow(source)
-    target = dest / capture_name(observation_id)
-    write_exclusive(target, data)
+    write_inherited_capture(capture_fd, data)
     if source.parent.name in {"Resimler", "Pictures"} and source.name.startswith(
         "Screenshot"
     ):
@@ -215,14 +272,15 @@ def capture_screenshot(dest: Path, observation_id: str) -> Path:
             source.unlink(missing_ok=True)
         except OSError:
             pass
-    return target
+    return dest / capture_name(observation_id)
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        fail("hedef dizin ve observation kimliği gerekli")
+    if len(sys.argv) != 4:
+        fail("hedef dizin, observation kimliği ve capture descriptor gerekli")
     dest = Path(sys.argv[1])
     observation_id = sys.argv[2]
+    capture_fd = sys.argv[3]
     capture_name(observation_id)
     dest.mkdir(parents=True, exist_ok=True)
     if dest.is_symlink() or not dest.is_dir():
@@ -230,7 +288,7 @@ def main() -> None:
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         fail("GUI oturumu yok")
     focused, windows, elements = observe_windows()
-    screenshot = capture_screenshot(dest, observation_id)
+    screenshot = capture_screenshot(dest, observation_id, capture_fd)
     print(
         json.dumps(
             {

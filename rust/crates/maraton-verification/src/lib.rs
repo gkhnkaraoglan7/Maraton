@@ -18,9 +18,9 @@ pub use collectors::{
 };
 pub use engine::{UnimplementedVerifier, VerificationEngine, Verifier};
 pub use error::VerificationError;
+pub use gui::{gui_session_available, GuiObservation, GuiObserver, LiveGuiObserver};
 #[cfg(any(test, feature = "test-support"))]
-pub use gui::FakeGuiObserver;
-pub use gui::{gui_session_available, GuiObservation, GuiObserver};
+pub use gui::{FakeGuiObserver, HelperLaunchObserver};
 pub use hash::sha256_hex;
 pub use store::{EvidenceStore, EVIDENCE_SCHEMA_VERSION};
 pub use types::now_rfc3339;

@@ -166,11 +166,16 @@ Rust Core, model kataloğunu aynı Gateway keşfinden üretir. Modelin gönderdi
 - Üretim Core çalışma sırasında başka bir `ModelClient` ile değiştirilemez.
 - Test model enjeksiyonu varsayılan üretim API'sinde yoktur. `test-support` özelliği kapalıyken `open_with_model`, `set_model` ve `DisconnectedModelClient` görünmez.
 - Loopback kontrolü URL parser ile yapılır. `http://localhost:8080@evil.example/v1` gibi userinfo bypass'ları reddedilir.
+- Üretim Core varsayılan olarak depo `config/models.toml` dosyasını okur. `MARATON_MODELS_CONFIG` yalnızca açıkça verilirse alternatif models.toml yükler; loopback ve Qwen3.5-9B kilidi durur. CLI testleri üretim 8080 uç noktasını değiştirmez.
 - Ollama 4B veya başka model yedek olarak kullanılmaz.
 - Sağlık kontrolü model kimliğinin yerine geçmez. Yanlış model hazır sayılmaz.
 - Qwen XML parser yalnızca çağrı adayı üretir. Araç çalıştırmaz.
 
 Durum: `implemented`.
+
+## GUI gözlem dosya güvenliği
+
+Salt okunur GUI collector Linux üzerinde exclusive-create, `O_NOFOLLOW`, `0600`, descriptor yazımı ve inode eşleşmeli `unlinkat` kullanır. Önceden var olan capture dosyası veya symlink hata temizliğinde silinmez. Helper başka sürecin dosyasını `path.unlink()` ile silemez. Cleanup hatası `evidence_cleanup_failed` audit kaydına yazılır. Bu yol Computer Use değildir; mouse ve klavye Faz 12'dedir.
 
 ## Bellek güvenliği
 

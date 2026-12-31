@@ -7,43 +7,20 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-struct PortLock {
-    path: PathBuf,
-}
-
-impl PortLock {
-    fn acquire() -> Self {
-        let path = std::env::temp_dir().join("maraton-cli-8080.lockdir");
-        let started = Instant::now();
-        loop {
-            match fs::create_dir(&path) {
-                Ok(()) => return Self { path },
-                Err(_) if started.elapsed() < Duration::from_secs(30) => {
-                    thread::sleep(Duration::from_millis(40));
-                }
-                Err(err) => panic!("8080 kilidi alınamadı: {err}"),
-            }
-        }
-    }
-}
-
-impl Drop for PortLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
-    }
-}
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct MockModel {
     stop: Arc<AtomicBool>,
+    port: u16,
+    models_config: PathBuf,
 }
 
 impl MockModel {
     fn spawn(answer: &str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:8080")
-            .expect("CLI doğrulama testleri 127.0.0.1:8080 gerektirir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("geçici loopback portu bağlanmalı");
         listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let models_config = write_test_models_config(port);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let answer = answer.to_string();
@@ -62,16 +39,40 @@ impl MockModel {
             }
         });
         thread::sleep(Duration::from_millis(30));
-        Self { stop }
+        Self {
+            stop,
+            port,
+            models_config,
+        }
     }
 }
 
 impl Drop for MockModel {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect("127.0.0.1:8080");
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
         thread::sleep(Duration::from_millis(40));
     }
+}
+
+fn production_models_toml() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../config/models.toml")
+}
+
+fn write_test_models_config(port: u16) -> PathBuf {
+    let text = fs::read_to_string(production_models_toml()).expect("üretim models.toml okunmalı");
+    let rewritten = text.replace(
+        "base_url = \"http://127.0.0.1:8080/v1\"",
+        &format!("base_url = \"http://127.0.0.1:{port}/v1\""),
+    );
+    assert_ne!(
+        rewritten, text,
+        "test models.toml üretim 8080 uç noktasını değiştirmeli"
+    );
+    let path = temp_root("models").join("models.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, rewritten).unwrap();
+    path
 }
 
 fn handle_client(mut stream: TcpStream, answer: &str) {
@@ -145,12 +146,19 @@ fn disk_sha256(path: &Path) -> String {
 }
 
 fn run_cli(args: &[&str]) -> (i32, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_maraton"))
+    run_cli_with_models(None, args)
+}
+
+fn run_cli_with_models(models_config: Option<&Path>, args: &[&str]) -> (i32, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_maraton"));
+    command
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("maraton CLI çalışmalı");
+        .stderr(Stdio::piped());
+    if let Some(path) = models_config {
+        command.env("MARATON_MODELS_CONFIG", path);
+    }
+    let output = command.output().expect("maraton CLI çalışmalı");
     (
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -263,25 +271,27 @@ fn cli_rejects_invalid_sha256_and_unsafe_paths() {
 
 #[test]
 fn cli_json_reports_verified_and_insufficient_evidence() {
-    let _lock = PortLock::acquire();
     let mock = MockModel::spawn("nihai cevap");
     let project = temp_root("json-project");
     let memory = temp_root("json-memory");
     fs::write(project.join("note.txt"), "cli disk içeriği").unwrap();
     let digest = disk_sha256(&project.join("note.txt"));
 
-    let (code, stdout, stderr) = run_cli(&[
-        "--goal",
-        "dosyayı doğrula",
-        "--project",
-        project.to_str().unwrap(),
-        "--memory",
-        memory.to_str().unwrap(),
-        "--verify-file",
-        "note.txt",
-        "--verify-sha256",
-        &digest,
-    ]);
+    let (code, stdout, stderr) = run_cli_with_models(
+        Some(&mock.models_config),
+        &[
+            "--goal",
+            "dosyayı doğrula",
+            "--project",
+            project.to_str().unwrap(),
+            "--memory",
+            memory.to_str().unwrap(),
+            "--verify-file",
+            "note.txt",
+            "--verify-sha256",
+            &digest,
+        ],
+    );
     let report: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| panic!("JSON yok code={code} stderr={stderr} stdout={stdout}"));
     assert_eq!(code, 0);
@@ -293,14 +303,17 @@ fn cli_json_reports_verified_and_insufficient_evidence() {
     let project2 = temp_root("json-norule-project");
     let memory2 = temp_root("json-norule-memory");
     fs::write(project2.join("note.txt"), "cli disk içeriği").unwrap();
-    let (code, stdout, stderr) = run_cli(&[
-        "--goal",
-        "kural yok",
-        "--project",
-        project2.to_str().unwrap(),
-        "--memory",
-        memory2.to_str().unwrap(),
-    ]);
+    let (code, stdout, stderr) = run_cli_with_models(
+        Some(&mock.models_config),
+        &[
+            "--goal",
+            "kural yok",
+            "--project",
+            project2.to_str().unwrap(),
+            "--memory",
+            memory2.to_str().unwrap(),
+        ],
+    );
     let report: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| panic!("JSON yok stderr={stderr} stdout={stdout}"));
     assert_eq!(code, 2);
@@ -312,18 +325,21 @@ fn cli_json_reports_verified_and_insufficient_evidence() {
     let project3 = temp_root("json-badhash-project");
     let memory3 = temp_root("json-badhash-memory");
     fs::write(project3.join("note.txt"), "cli disk içeriği").unwrap();
-    let (code, stdout, stderr) = run_cli(&[
-        "--goal",
-        "yanlış hash",
-        "--project",
-        project3.to_str().unwrap(),
-        "--memory",
-        memory3.to_str().unwrap(),
-        "--verify-file",
-        "note.txt",
-        "--verify-sha256",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    ]);
+    let (code, stdout, stderr) = run_cli_with_models(
+        Some(&mock.models_config),
+        &[
+            "--goal",
+            "yanlış hash",
+            "--project",
+            project3.to_str().unwrap(),
+            "--memory",
+            memory3.to_str().unwrap(),
+            "--verify-file",
+            "note.txt",
+            "--verify-sha256",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+    );
     let report: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| panic!("JSON yok stderr={stderr} stdout={stdout}"));
     assert_eq!(code, 2);

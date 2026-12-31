@@ -4,8 +4,10 @@ use crate::provenance::EvidenceProvenance;
 use crate::types::{now_rfc3339, Evidence, EvidenceType, IntegrityStatus};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const EVIDENCE_SCHEMA_VERSION: i64 = 3;
 
@@ -20,23 +22,50 @@ pub(crate) struct GuiReceiptBinding {
 pub struct EvidenceStore {
     pub db_path: PathBuf,
     connection: Connection,
+    lock: Arc<Mutex<()>>,
+}
+
+fn store_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    locks
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
 }
 
 impl EvidenceStore {
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     pub fn open(root: &Path) -> Result<Self, VerificationError> {
         let index = root.join("evidence").join("index");
         fs::create_dir_all(&index).map_err(|err| VerificationError::Storage(err.to_string()))?;
         let db_path = index.join("maraton_evidence.sqlite3");
-        let mut connection = Connection::open(&db_path)
-            .map_err(|err| VerificationError::Storage(err.to_string()))?;
-        apply_migrations(&mut connection)?;
+        let lock = store_lock(&db_path);
+        let connection = {
+            let _guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            let mut connection = Connection::open(&db_path)
+                .map_err(|err| VerificationError::Storage(err.to_string()))?;
+            connection
+                .busy_timeout(std::time::Duration::from_millis(10_000))
+                .map_err(|err| VerificationError::Storage(err.to_string()))?;
+            apply_migrations(&mut connection)?;
+            connection
+        };
         Ok(Self {
             db_path,
             connection,
+            lock,
         })
     }
 
     pub(crate) fn insert_evidence(&mut self, evidence: &Evidence) -> Result<(), VerificationError> {
+        let _guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
         let tx = self
             .connection
             .transaction()
@@ -87,6 +116,7 @@ impl EvidenceStore {
     }
 
     pub fn get_evidence(&self, evidence_id: &str) -> Result<Evidence, VerificationError> {
+        let _guard = self.guard();
         self.connection
             .query_row(
                 "SELECT evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
@@ -101,6 +131,7 @@ impl EvidenceStore {
     }
 
     pub fn list_task_evidence(&self, task_id: &str) -> Result<Vec<Evidence>, VerificationError> {
+        let _guard = self.guard();
         let mut statement = self
             .connection
             .prepare(
@@ -123,6 +154,7 @@ impl EvidenceStore {
         &mut self,
         record: &VerificationAuditRecord,
     ) -> Result<(), VerificationError> {
+        let _guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
         self.connection
             .execute(
                 "INSERT INTO verification_audit(timestamp, task_id, event, detail) VALUES (?1, ?2, ?3, ?4)",
@@ -141,6 +173,7 @@ impl EvidenceStore {
         session_id_hash: &str,
         collected_at: &str,
     ) -> Result<(), VerificationError> {
+        let _guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
         self.connection
             .execute(
                 "INSERT INTO gui_observation_receipt (
@@ -166,6 +199,7 @@ impl EvidenceStore {
         observation_id: &str,
         evidence_id: &str,
     ) -> Result<(), VerificationError> {
+        let _guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
         let tx = self
             .connection
             .transaction()
@@ -189,6 +223,7 @@ impl EvidenceStore {
         &self,
         observation_id: &str,
     ) -> Result<Option<GuiReceiptBinding>, VerificationError> {
+        let _guard = self.guard();
         self.connection
             .query_row(
                 "SELECT task_id, payload_sha256, screenshot_sha256, session_id_hash, collected_at
@@ -209,6 +244,7 @@ impl EvidenceStore {
     }
 
     pub fn audit_records(&self) -> Result<Vec<VerificationAuditRecord>, VerificationError> {
+        let _guard = self.guard();
         let mut statement = self
             .connection
             .prepare(

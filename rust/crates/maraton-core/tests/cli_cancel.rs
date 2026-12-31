@@ -5,51 +5,26 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-static PORT_LOCK: Mutex<()> = Mutex::new(());
-
-struct ProcessPortLock {
-    path: PathBuf,
-}
-
-impl ProcessPortLock {
-    fn acquire() -> Self {
-        let path = std::env::temp_dir().join("maraton-cli-8080.lockdir");
-        let started = Instant::now();
-        loop {
-            match fs::create_dir(&path) {
-                Ok(()) => return Self { path },
-                Err(_) if started.elapsed() < Duration::from_secs(30) => {
-                    thread::sleep(Duration::from_millis(40));
-                }
-                Err(err) => panic!("8080 kilidi alınamadı: {err}"),
-            }
-        }
-    }
-}
-
-impl Drop for ProcessPortLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
-    }
-}
 
 struct MockModel {
     chat_hits: Arc<AtomicUsize>,
     chat_started: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    port: u16,
+    models_config: PathBuf,
 }
 
 impl MockModel {
     fn spawn(chat_delay_ms: u64, first_chat: Value, later_chat: Value) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:8080")
-            .expect("CLI iptal testleri 127.0.0.1:8080 gerektirir; llama-server kapalı olmalıdır");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("geçici loopback portu bağlanmalı");
         listener
             .set_nonblocking(true)
             .expect("mock listener nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let models_config = write_test_models_config(port);
         let chat_hits = Arc::new(AtomicUsize::new(0));
         let chat_started = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
@@ -80,6 +55,8 @@ impl MockModel {
             chat_hits,
             chat_started,
             stop,
+            port,
+            models_config,
         }
     }
 
@@ -102,7 +79,7 @@ impl MockModel {
 impl Drop for MockModel {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect("127.0.0.1:8080");
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
         thread::sleep(Duration::from_millis(40));
     }
 }
@@ -224,7 +201,32 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
-fn spawn_cli(project: &Path, memory: &Path, extra_env: &[(&str, &str)]) -> Child {
+fn production_models_toml() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../config/models.toml")
+}
+
+fn write_test_models_config(port: u16) -> PathBuf {
+    let text = fs::read_to_string(production_models_toml()).expect("üretim models.toml okunmalı");
+    let rewritten = text.replace(
+        "base_url = \"http://127.0.0.1:8080/v1\"",
+        &format!("base_url = \"http://127.0.0.1:{port}/v1\""),
+    );
+    assert_ne!(
+        rewritten, text,
+        "test models.toml üretim 8080 uç noktasını değiştirmeli"
+    );
+    let path = temp_root("models").join("models.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, rewritten).unwrap();
+    path
+}
+
+fn spawn_cli(
+    project: &Path,
+    memory: &Path,
+    models_config: &Path,
+    extra_env: &[(&str, &str)],
+) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_maraton"));
     command
         .args([
@@ -237,6 +239,7 @@ fn spawn_cli(project: &Path, memory: &Path, extra_env: &[(&str, &str)]) -> Child
             "--permission",
             "observe",
         ])
+        .env("MARATON_MODELS_CONFIG", models_config)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (key, value) in extra_env {
@@ -288,8 +291,6 @@ fn parse_report(stdout: &str) -> Value {
 }
 
 fn run_signal_case(name: &str, signal: &str) {
-    let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(
         8_000,
         text_chat("bu yanıt iptalden sonra gelmemeli"),
@@ -297,7 +298,7 @@ fn run_signal_case(name: &str, signal: &str) {
     );
     let project = temp_root(&format!("{name}-project"));
     let memory = temp_root(&format!("{name}-memory"));
-    let mut child = spawn_cli(&project, &memory, &[]);
+    let mut child = spawn_cli(&project, &memory, &mock.models_config, &[]);
     mock.wait_for_chat(Duration::from_secs(8));
     send_signal(&child, signal);
     let hits_at_signal = mock.chat_hits();
@@ -333,8 +334,6 @@ fn cli_sigterm_cancels_running_task() {
 
 #[test]
 fn cli_cancel_during_model_request_stops_next_turn() {
-    let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(
         8_000,
         text_chat(
@@ -344,7 +343,7 @@ fn cli_cancel_during_model_request_stops_next_turn() {
     );
     let project = temp_root("model-project");
     let memory = temp_root("model-memory");
-    let mut child = spawn_cli(&project, &memory, &[]);
+    let mut child = spawn_cli(&project, &memory, &mock.models_config, &[]);
     mock.wait_for_chat(Duration::from_secs(8));
     send_signal(&child, "-INT");
     let (code, stdout, stderr) = wait_child(&mut child, Duration::from_secs(8));
@@ -360,15 +359,13 @@ fn cli_cancel_during_model_request_stops_next_turn() {
 
 #[test]
 fn cli_cancel_during_tool_execution_reports_handler_behavior() {
-    let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(0, tool_chat(), text_chat("ikinci tur olmamalı"));
     let project = temp_root("tool-project");
     let memory = temp_root("tool-memory");
     let fifo = project.join("hold.fifo");
     let mkfifo = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(mkfifo.success());
-    let mut child = spawn_cli(&project, &memory, &[]);
+    let mut child = spawn_cli(&project, &memory, &mock.models_config, &[]);
     mock.wait_for_chat(Duration::from_secs(8));
     thread::sleep(Duration::from_millis(250));
     send_signal(&child, "-INT");
@@ -396,8 +393,6 @@ fn cli_cancel_during_tool_execution_reports_handler_behavior() {
 
 #[test]
 fn cli_task_timeout_stops_without_new_calls() {
-    let _guard = PORT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let _process_guard = ProcessPortLock::acquire();
     let mock = MockModel::spawn(
         5_000,
         text_chat("zaman aşımından sonra gelmemeli"),
@@ -405,7 +400,12 @@ fn cli_task_timeout_stops_without_new_calls() {
     );
     let project = temp_root("timeout-project");
     let memory = temp_root("timeout-memory");
-    let mut child = spawn_cli(&project, &memory, &[("MARATON_TASK_TIMEOUT_MS", "400")]);
+    let mut child = spawn_cli(
+        &project,
+        &memory,
+        &mock.models_config,
+        &[("MARATON_TASK_TIMEOUT_MS", "400")],
+    );
     let (code, stdout, stderr) = wait_child(&mut child, Duration::from_secs(8));
     let report = parse_report(&stdout);
     assert_eq!(
