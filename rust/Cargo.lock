@@ -826,6 +826,7 @@ dependencies = [
  "chrono",
  "libc",
  "maraton-policy",
+ "maraton-tools",
  "maraton-verification",
  "reqwest",
  "rusqlite",

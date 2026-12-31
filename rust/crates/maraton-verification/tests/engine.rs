@@ -118,6 +118,30 @@ fn unsupported_browser_rule_is_not_implemented() {
 }
 
 #[test]
+fn gui_rule_is_not_implemented_and_never_verified() {
+    let root = temp_root("gui");
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    assert_eq!(
+        maraton_verification::GUI_COLLECTOR_PHASE,
+        "phase_12_dependency"
+    );
+    let collect = maraton_verification::GuiEvidenceCollector.collect_live();
+    assert!(collect.is_err());
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere açık".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert!(!result.verified_success);
+    assert!(!result.evidence_sufficient);
+}
+
+#[test]
 fn collector_io_error_is_error_not_success() {
     let root = temp_root("io-error");
     fs::create_dir_all(root.join("workspace").join("dir-as-file")).unwrap();

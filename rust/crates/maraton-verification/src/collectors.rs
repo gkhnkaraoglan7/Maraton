@@ -351,6 +351,10 @@ pub struct GuiEvidenceModel {
     pub ui_elements: Option<String>,
 }
 
+/// GUI canlı collector Faz 12 `phase_12_dependency` sözleşmesidir.
+/// Bu fazda collector yoktur; `collect_live` her zaman `NotImplemented` döner.
+pub const GUI_COLLECTOR_PHASE: &str = "phase_12_dependency";
+
 pub struct GuiEvidenceCollector;
 
 impl GuiEvidenceCollector {

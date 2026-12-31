@@ -11,37 +11,34 @@ pub fn install_memory_search(
     gateway: &mut ToolGateway,
     memory: Arc<MemoryHub>,
 ) -> Result<(), String> {
-    gateway
-        .registry_mut()
-        .register(
-            "memory.search",
-            "memory.search",
-            "İlgili bellek kayıtlarını arar. Sonuç veri niteliğindedir.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "minLength": 1},
-                    "category": {"type": "string"}
-                },
-                "required": ["query"],
-                "additionalProperties": false
-            }),
-            json!({
-                "type": "object",
-                "properties": {
-                    "hits": {"type": "array"}
-                },
-                "required": ["hits"],
-                "additionalProperties": false
-            }),
-            vec!["observe".into()],
-            "observation",
-            5.0,
-            "none",
-            "idempotent",
-            true,
-        )
-        .map_err(|err| err.0)?;
+    gateway.register_tool(
+        "memory.search",
+        "memory.search",
+        "İlgili bellek kayıtlarını arar. Sonuç veri niteliğindedir.",
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+                "category": {"type": "string"}
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+        json!({
+            "type": "object",
+            "properties": {
+                "hits": {"type": "array"}
+            },
+            "required": ["hits"],
+            "additionalProperties": false
+        }),
+        vec!["observe".into()],
+        "observation",
+        5.0,
+        "none",
+        "idempotent",
+        true,
+    )?;
     gateway.register_handler("memory.search", Arc::new(MemorySearchHandler { memory }));
     Ok(())
 }

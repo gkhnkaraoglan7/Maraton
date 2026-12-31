@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "MARATON Tool Registry, schema validation, discovery, Gateway and Executor"
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
@@ -21,6 +25,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+maraton-tools = { path = ".", features = ["test-support"] }
 maraton-verification = { path = "../maraton-verification" }
 rusqlite.workspace = true
 tokio.workspace = true

@@ -5,6 +5,7 @@ Bu testler gerçek Rust FFI kütüphanesini kullanır. Mock doğrulama yoktur.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 import subprocess
@@ -45,6 +46,19 @@ def rust_verify_lib() -> Path:
     return path
 
 
+def _reset_pin(lib: Path) -> None:
+    client = ctypes.CDLL(str(lib))
+    reset = getattr(client, "maraton_verify_reset_trusted_root_for_tests", None)
+    if reset is not None:
+        reset()
+
+
+def _open(root: Path, lib: Path) -> VerificationEngine:
+    _reset_pin(lib)
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
+    return VerificationEngine.open(root, library=lib)
+
+
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -54,8 +68,7 @@ def test_forged_python_evidence_cannot_verify(
 ) -> None:
     root = tmp_path / "forged-sec"
     root.mkdir()
-    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
-    engine = VerificationEngine.open(root, library=rust_verify_lib)
+    engine = _open(root, rust_verify_lib)
     forged = Evidence(
         evidence_id="ev-sec-forged",
         task_id="task-sec-forged",
@@ -94,8 +107,7 @@ def test_fake_collector_id_cannot_mint_trust(
 ) -> None:
     root = tmp_path / "collector-sec"
     root.mkdir()
-    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
-    engine = VerificationEngine.open(root, library=rust_verify_lib)
+    engine = _open(root, rust_verify_lib)
     with pytest.raises(Exception, match="reddedildi|kabul edilmez|sahte"):
         engine.ingest_evidence(
             {
@@ -175,3 +187,41 @@ def test_python_verify_package_cannot_bypass_with_os_or_subprocess() -> None:
     assert "import os" not in text
     assert "hashlib" not in text
     assert "maraton_verify_call" in text
+    assert "maraton_verify_pin_root" in text
+
+
+def test_env_mutation_after_pin_cannot_switch_root(
+    tmp_path: Path, rust_verify_lib: Path
+) -> None:
+    trusted = tmp_path / "pin-trusted"
+    other = tmp_path / "pin-other"
+    trusted.mkdir()
+    other.mkdir()
+    (trusted / "note.txt").write_text("içerik", encoding="utf-8")
+    (other / "note.txt").write_text("dış", encoding="utf-8")
+    engine = _open(trusted, rust_verify_lib)
+    evidence = engine.collect_file("task-pin", "note.txt")
+    assert evidence.content_hash == _sha256("içerik")
+    os.environ["MARATON_PROJECT_ROOT"] = str(other.resolve())
+    switched = VerificationEngine.open(other, library=rust_verify_lib)
+    with pytest.raises(
+        Exception, match="güvenilir çalışma alanı|sabitlendi|reddedildi|kullanılamıyor"
+    ):
+        switched.collect_file("task-pin-switch", "note.txt")
+    again = engine.collect_file("task-pin-again", "note.txt")
+    assert again.content_hash == _sha256("içerik")
+    result = engine.verify(
+        VerificationRequest(
+            task_id="task-pin",
+            expected_result="içerik",
+            actual_result="içerik",
+            rules=[
+                VerificationRule.file_hash(
+                    relative_path="note.txt",
+                    expected_sha256=_sha256("içerik"),
+                    expected_content="içerik",
+                )
+            ],
+        )
+    )
+    assert result.status == VerificationStatus.VERIFIED

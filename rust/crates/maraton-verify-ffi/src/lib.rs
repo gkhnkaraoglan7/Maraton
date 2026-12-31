@@ -1,7 +1,9 @@
 //! Python'un Rust Verification Engine'e bağlandığı tek çağrı yüzeyi.
 //! Python bu kütüphane olmadan Verified üretemez.
 
+#[cfg(feature = "test-support")]
 use maraton_policy::{load_policy_config, PolicyEngine};
+#[cfg(feature = "test-support")]
 use maraton_tools::{
     install_browser_catalog, install_os_catalog, ExecutionCancel, ExecutionStatus, InvokeRequest,
     ToolGateway, ToolRegistry,
@@ -11,16 +13,20 @@ use maraton_verification::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+#[cfg(feature = "test-support")]
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "test-support")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+#[cfg(feature = "test-support")]
 static CALL_SEQ: AtomicU64 = AtomicU64::new(1);
 static FFI_LOCK: Mutex<()> = Mutex::new(());
+static PINNED_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 const ABI_VERSION: u32 = 1;
 const MAX_FFI_INPUT_BYTES: usize = 1024 * 1024;
 
@@ -88,17 +94,30 @@ fn collect_file(root: &Path, request: &FfiRequest) -> Result<Value, String> {
 }
 
 fn collect_command(root: &Path, request: &FfiRequest) -> Result<Value, String> {
-    let executable = request
-        .executable
-        .as_deref()
-        .ok_or_else(|| "executable gerekli".to_string())?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| err.to_string())?;
-    runtime.block_on(collect_command_async(root, request, executable))
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = (
+            &request.executable,
+            &request.argv,
+            request.allow_loopback_for_tests,
+        );
+        return collect_existing_evidence(root, &request.task_id, "command_output");
+    }
+    #[cfg(feature = "test-support")]
+    {
+        let executable = request
+            .executable
+            .as_deref()
+            .ok_or_else(|| "executable gerekli".to_string())?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| err.to_string())?;
+        runtime.block_on(collect_command_async(root, request, executable))
+    }
 }
 
+#[cfg(feature = "test-support")]
 async fn collect_command_async(
     root: &Path,
     request: &FfiRequest,
@@ -139,17 +158,54 @@ async fn collect_command_async(
 }
 
 fn collect_browser(root: &Path, request: &FfiRequest) -> Result<Value, String> {
-    let url = request
-        .url
-        .as_deref()
-        .ok_or_else(|| "url gerekli".to_string())?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| err.to_string())?;
-    runtime.block_on(collect_browser_async(root, request, url))
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = (
+            request.url.as_deref(),
+            request.allow_loopback_for_tests,
+            &request.executable,
+            &request.argv,
+        );
+        return collect_existing_evidence(root, &request.task_id, "browser_snapshot");
+    }
+    #[cfg(feature = "test-support")]
+    {
+        let url = request
+            .url
+            .as_deref()
+            .ok_or_else(|| "url gerekli".to_string())?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|err| err.to_string())?;
+        runtime.block_on(collect_browser_async(root, request, url))
+    }
 }
 
+#[cfg(not(feature = "test-support"))]
+fn collect_existing_evidence(
+    root: &Path,
+    task_id: &str,
+    evidence_type: &str,
+) -> Result<Value, String> {
+    require_task_id(task_id)?;
+    let engine = open_engine(root)?;
+    let items = engine
+        .list_task_evidence(task_id)
+        .map_err(|err| err.to_string())?;
+    let Some(evidence) = items
+        .into_iter()
+        .rev()
+        .find(|item| item.evidence_type.as_str() == evidence_type)
+    else {
+        return Err(format!(
+            "{evidence_type} kanıtı yok; Python araç yürütemez ve Verified üretemez"
+        ));
+    };
+    Ok(json!({"ok": true, "evidence": evidence_json(&evidence)}))
+}
+
+#[cfg(feature = "test-support")]
 async fn collect_browser_async(
     root: &Path,
     request: &FfiRequest,
@@ -212,6 +268,7 @@ async fn collect_browser_async(
     Ok(json!({"ok": true, "evidence": evidence_json(&evidence)}))
 }
 
+#[cfg(feature = "test-support")]
 async fn invoke_browser(
     gateway: &mut ToolGateway,
     task_id: &str,
@@ -278,9 +335,7 @@ fn bind_trusted_root(requested: &str) -> Result<PathBuf, String> {
     Ok(trusted)
 }
 
-fn trusted_workspace() -> Result<PathBuf, String> {
-    let raw = std::env::var("MARATON_PROJECT_ROOT")
-        .map_err(|_| "MARATON_PROJECT_ROOT güvenilir kökü tanımlı değil".to_string())?;
+fn canonicalize_workspace(raw: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(raw.trim());
     if path.as_os_str().is_empty() {
         return Err("MARATON_PROJECT_ROOT boş olamaz".into());
@@ -297,10 +352,48 @@ fn trusted_workspace() -> Result<PathBuf, String> {
     Ok(trusted)
 }
 
+fn pin_trusted_root(raw: &str) -> Result<PathBuf, String> {
+    let requested = canonicalize_workspace(raw)?;
+    let env_raw = std::env::var("MARATON_PROJECT_ROOT")
+        .map_err(|_| "MARATON_PROJECT_ROOT güvenilir kökü tanımlı değil".to_string())?;
+    let trusted = canonicalize_workspace(&env_raw)?;
+    if requested != trusted {
+        return Err("doğrulama kökü güvenilir çalışma alanı ile eşleşmiyor".into());
+    }
+    let mut pinned = PINNED_ROOT
+        .lock()
+        .map_err(|_| "güvenilir kök kilidi kullanılamıyor".to_string())?;
+    if let Some(existing) = pinned.as_ref() {
+        if existing != &trusted {
+            return Err("güvenilir kök süreç başında sabitlendi; değiştirilemez".into());
+        }
+        return Ok(existing.clone());
+    }
+    *pinned = Some(trusted.clone());
+    Ok(trusted)
+}
+
+fn trusted_workspace() -> Result<PathBuf, String> {
+    let pinned = PINNED_ROOT
+        .lock()
+        .map_err(|_| "güvenilir kök kilidi kullanılamıyor".to_string())?;
+    pinned.clone().ok_or_else(|| {
+        "güvenilir kök süreç başında sabitlenmedi; FFI ortam değişkeninden kök seçemez".to_string()
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn reset_trusted_root_for_tests() {
+    if let Ok(mut pinned) = PINNED_ROOT.lock() {
+        *pinned = None;
+    }
+}
+
 fn open_engine(root: &Path) -> Result<VerificationEngine, String> {
     VerificationEngine::open_with_file_scope(root, root).map_err(|err| err.to_string())
 }
 
+#[cfg(feature = "test-support")]
 fn open_gateway(root: &Path, allow_loopback: bool) -> Result<ToolGateway, String> {
     let mut gateway = ToolGateway::new(
         ToolRegistry::new(),
@@ -309,9 +402,12 @@ fn open_gateway(root: &Path, allow_loopback: bool) -> Result<ToolGateway, String
     gateway.open_execution_audit(root)?;
     install_os_catalog(&mut gateway, root)?;
     install_browser_catalog(&mut gateway, root)?;
+    #[cfg(feature = "test-support")]
     if allow_loopback {
         gateway.allow_browser_loopback_for_tests()?;
     }
+    #[cfg(not(feature = "test-support"))]
+    let _ = allow_loopback;
     Ok(gateway)
 }
 
@@ -359,6 +455,34 @@ fn fail_closed(error: &str) -> Value {
 #[no_mangle]
 pub extern "C" fn maraton_verify_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// Üretim başlatıcısı güvenilir kökü süreç başında sabitler.
+/// Sonraki ortam değişkeni değişiklikleri bu kökü değiştirmez.
+///
+/// # Safety
+/// `path` ya null olur ya da geçerli, NUL sonlu bir C dizesini gösterir.
+#[no_mangle]
+pub unsafe extern "C" fn maraton_verify_pin_root(path: *const c_char) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if path.is_null() {
+            return Err("güvenilir kök boş".to_string());
+        }
+        let raw = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| "güvenilir kök UTF-8 değil".to_string())?;
+        pin_trusted_root(raw).map(|_| ())
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        _ => 1,
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[no_mangle]
+pub extern "C" fn maraton_verify_reset_trusted_root_for_tests() {
+    reset_trusted_root_for_tests();
 }
 
 /// # Safety
@@ -413,6 +537,8 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     fn temp_root() -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "maraton-verify-ffi-{}",
@@ -425,10 +551,17 @@ mod tests {
         root
     }
 
+    fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     #[test]
     fn ingest_from_json_is_rejected() {
+        let _guard = lock_tests();
+        reset_trusted_root_for_tests();
         let root = temp_root();
         std::env::set_var("MARATON_PROJECT_ROOT", &root);
+        pin_trusted_root(root.to_str().unwrap()).unwrap();
         let response = dispatch_json(
             &json!({
                 "op": "ingest_evidence",
@@ -445,9 +578,12 @@ mod tests {
 
     #[test]
     fn arbitrary_root_is_rejected() {
+        let _guard = lock_tests();
+        reset_trusted_root_for_tests();
         let trusted = temp_root();
         let other = temp_root();
         std::env::set_var("MARATON_PROJECT_ROOT", &trusted);
+        pin_trusted_root(trusted.to_str().unwrap()).unwrap();
         let response = dispatch_json(
             &json!({
                 "op": "verify",
@@ -469,6 +605,48 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("güvenilir çalışma alanı"));
+    }
+
+    #[test]
+    fn pinned_root_ignores_later_env_mutation() {
+        let _guard = lock_tests();
+        reset_trusted_root_for_tests();
+        let trusted = temp_root();
+        let other = temp_root();
+        std::env::set_var("MARATON_PROJECT_ROOT", &trusted);
+        pin_trusted_root(trusted.to_str().unwrap()).unwrap();
+        std::env::set_var("MARATON_PROJECT_ROOT", &other);
+        let bound = trusted_workspace().unwrap();
+        assert_eq!(bound, trusted.canonicalize().unwrap());
+        let err = bind_trusted_root(other.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("güvenilir çalışma alanı"));
+    }
+
+    #[test]
+    fn unpinned_call_cannot_select_root_from_env() {
+        let _guard = lock_tests();
+        reset_trusted_root_for_tests();
+        let root = temp_root();
+        std::env::set_var("MARATON_PROJECT_ROOT", &root);
+        let err = trusted_workspace().unwrap_err();
+        assert!(err.contains("sabitlenmedi"));
+        let response = dispatch_json(
+            &json!({
+                "op": "verify",
+                "root": root,
+                "request": {
+                    "task_id": "task-unpinned",
+                    "expected_result": "x",
+                    "actual_result": "y",
+                    "evidence_ids": [],
+                    "rules": []
+                }
+            })
+            .to_string(),
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["result"]["verified_success"], false);
     }
 
     #[test]

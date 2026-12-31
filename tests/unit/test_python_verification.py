@@ -5,6 +5,7 @@ Mock doğrulama yoktur. Kanıt ve karar Rust Verification Engine'den gelir.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -52,6 +53,13 @@ def rust_verify_lib() -> Path:
     return path
 
 
+def _reset_pin(lib: Path) -> None:
+    client = ctypes.CDLL(str(lib))
+    reset = getattr(client, "maraton_verify_reset_trusted_root_for_tests", None)
+    if reset is not None:
+        reset()
+
+
 def _root(tmp_path: Path, name: str) -> Path:
     root = tmp_path / name
     root.mkdir()
@@ -60,6 +68,7 @@ def _root(tmp_path: Path, name: str) -> Path:
 
 
 def _engine(root: Path, lib: Path) -> VerificationEngine:
+    _reset_pin(lib)
     os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     return VerificationEngine.open(root, library=lib)
 
@@ -177,6 +186,7 @@ def test_real_browser_evidence_verification(
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     try:
+        _reset_pin(rust_verify_lib)
         os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
         engine = VerificationEngine.open(
             root,
@@ -493,6 +503,7 @@ def test_arbitrary_root_is_rejected(tmp_path: Path, rust_verify_lib: Path) -> No
     other = tmp_path / "other-root"
     other.mkdir()
     (other / "secret.txt").write_text("dış", encoding="utf-8")
+    _reset_pin(rust_verify_lib)
     os.environ["MARATON_PROJECT_ROOT"] = str(trusted.resolve())
     engine = VerificationEngine.open(other, library=rust_verify_lib)
     with pytest.raises(Exception, match="güvenilir çalışma alanı|reddedildi|kullanılamıyor"):

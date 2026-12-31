@@ -13,6 +13,7 @@ pub use audit::VerificationAuditRecord;
 pub use collectors::{
     resolve_in_scope, BrowserEvidenceCollector, BrowserEvidenceModel, CommandEvidenceCollector,
     EvidenceCollector, FileEvidenceCollector, GuiEvidenceCollector, GuiEvidenceModel,
+    GUI_COLLECTOR_PHASE,
 };
 pub use engine::{UnimplementedVerifier, VerificationEngine, Verifier};
 pub use error::VerificationError;

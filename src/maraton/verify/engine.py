@@ -41,8 +41,10 @@ class VerificationEngine:
         self._client = None
         if self._library is not None and self._library.is_file():
             try:
-                self._client = _RustClient(self._library)
-            except (FileNotFoundError, OSError, ValueError):
+                client = _RustClient(self._library)
+                client.pin_root(self._root)
+                self._client = client
+            except (FileNotFoundError, OSError, ValueError, RuntimeError):
                 self._client = None
 
     @classmethod
@@ -154,8 +156,10 @@ class _RustClient:
         if allowed_root not in resolved.parents:
             raise FileNotFoundError("Rust verify FFI kütüphanesi güvenilir derleme yolunda değil")
         self._lib = ctypes.CDLL(str(resolved))
-        if not hasattr(self._lib, "maraton_verify_abi_version") or not hasattr(
-            self._lib, "maraton_verify_free"
+        if (
+            not hasattr(self._lib, "maraton_verify_abi_version")
+            or not hasattr(self._lib, "maraton_verify_free")
+            or not hasattr(self._lib, "maraton_verify_pin_root")
         ):
             raise FileNotFoundError("Rust verify FFI ABI sürümü yok")
         self._lib.maraton_verify_abi_version.argtypes = []
@@ -166,6 +170,13 @@ class _RustClient:
         self._lib.maraton_verify_call.restype = ctypes.c_void_p
         self._lib.maraton_verify_free.argtypes = [ctypes.c_void_p]
         self._lib.maraton_verify_free.restype = None
+        self._lib.maraton_verify_pin_root.argtypes = [ctypes.c_char_p]
+        self._lib.maraton_verify_pin_root.restype = ctypes.c_int
+
+    def pin_root(self, root: Path) -> None:
+        encoded = str(Path(root).resolve()).encode("utf-8")
+        if int(self._lib.maraton_verify_pin_root(encoded)) != 0:
+            raise RuntimeError("güvenilir kök sabitlenemedi")
 
     def call(self, payload: dict[str, Any]) -> dict[str, Any]:
         encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")

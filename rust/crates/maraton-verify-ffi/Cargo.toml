@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-test-support = []
+test-support = ["maraton-tools/test-support"]
 
 [dependencies]
 maraton-policy = { path = "../maraton-policy" }

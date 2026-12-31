@@ -49,17 +49,27 @@ pub struct ToolGateway {
 
 pub trait ApprovalProviderMut: ApprovalProvider {
     fn consume_mut(&mut self, approval_id: &str);
+    fn issue_mut(&mut self, approval: maraton_policy::Approval) -> Result<(), String>;
 }
 
 impl ApprovalProviderMut for DenyAllApprovalProvider {
     fn consume_mut(&mut self, approval_id: &str) {
         self.consume(approval_id);
     }
+
+    fn issue_mut(&mut self, _approval: maraton_policy::Approval) -> Result<(), String> {
+        Err("onay sağlayıcısı onay üretemez".into())
+    }
 }
 
 impl ApprovalProviderMut for maraton_policy::InMemoryApprovalProvider {
     fn consume_mut(&mut self, approval_id: &str) {
         self.consume(approval_id);
+    }
+
+    fn issue_mut(&mut self, approval: maraton_policy::Approval) -> Result<(), String> {
+        self.issue(approval);
+        Ok(())
     }
 }
 
@@ -72,7 +82,7 @@ impl ToolGateway {
         Self {
             registry,
             policy,
-            approval_provider: Box::new(DenyAllApprovalProvider),
+            approval_provider: Box::new(InMemoryApprovalProvider::new()),
             audit: Rc::new(RefCell::new(InMemoryAuditSink::new())),
             executor: ToolExecutor::new(),
             execution_audit: None,
@@ -115,6 +125,7 @@ impl ToolGateway {
         self.browser_runtime = Some(runtime);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn allow_browser_loopback_for_tests(&self) -> Result<(), String> {
         let Some(runtime) = &self.browser_runtime else {
             return Err("browser runtime yok".into());
@@ -126,6 +137,7 @@ impl ToolGateway {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn configure_browser_for_tests(
         &self,
         headless: bool,
@@ -143,6 +155,7 @@ impl ToolGateway {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn browser_firefox_pid_for_tests(&self) -> Result<Option<u32>, String> {
         let Some(runtime) = &self.browser_runtime else {
             return Err("browser runtime yok".into());
@@ -153,6 +166,7 @@ impl ToolGateway {
             .firefox_pid_for_tests())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn browser_profile_dir_for_tests(&self) -> Result<std::path::PathBuf, String> {
         let Some(runtime) = &self.browser_runtime else {
             return Err("browser runtime yok".into());
@@ -164,6 +178,7 @@ impl ToolGateway {
             .to_path_buf())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn allow_test_executable(
         &self,
         name: &str,
@@ -288,6 +303,29 @@ impl ToolGateway {
         self
     }
 
+    pub fn issue_approval(
+        &mut self,
+        tool_id: &str,
+        arguments: &Value,
+        ttl_seconds: i64,
+    ) -> Result<maraton_policy::Approval, String> {
+        if ttl_seconds <= 0 {
+            return Err("onay süresi pozitif olmalıdır".into());
+        }
+        let arguments_hash = hash_arguments(arguments).map_err(|err| err.0)?;
+        let now = chrono::Utc::now();
+        let approval = maraton_policy::Approval {
+            tool_id: tool_id.to_string(),
+            arguments_hash,
+            issued_at: now,
+            expires_at: now + chrono::Duration::seconds(ttl_seconds),
+            approval_id: format!("appr-{}", Uuid::new_v4().simple()),
+            single_use: true,
+        };
+        self.approval_provider.issue_mut(approval.clone())?;
+        Ok(approval)
+    }
+
     pub fn audit_records(&self) -> Vec<AuditRecord> {
         self.audit.borrow().records.clone()
     }
@@ -296,7 +334,44 @@ impl ToolGateway {
         &self.registry
     }
 
-    pub fn registry_mut(&mut self) -> &mut ToolRegistry {
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_tool(
+        &mut self,
+        tool_id: &str,
+        name: &str,
+        description: &str,
+        input_schema: serde_json::Value,
+        output_schema: serde_json::Value,
+        permissions: Vec<String>,
+        risk_level: &str,
+        timeout_seconds: f64,
+        verification_method: &str,
+        idempotency_behavior: &str,
+        enabled: bool,
+    ) -> Result<crate::models::ToolDefinition, String> {
+        self.registry
+            .register(
+                tool_id,
+                name,
+                description,
+                input_schema,
+                output_schema,
+                permissions,
+                risk_level,
+                timeout_seconds,
+                verification_method,
+                idempotency_behavior,
+                enabled,
+            )
+            .map_err(|err| err.0)
+    }
+
+    pub(crate) fn registry_mut(&mut self) -> &mut ToolRegistry {
+        &mut self.registry
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn registry_mut_for_tests(&mut self) -> &mut ToolRegistry {
         &mut self.registry
     }
 
@@ -439,14 +514,15 @@ impl ToolGateway {
                 approval_result,
             )
             .await;
-        if preview_call
-            && result.status == ExecutionStatus::Succeeded
-            && self.tool_requires_preview(&tool)
-        {
+        if self.tool_requires_preview(&tool) && result.status == ExecutionStatus::Succeeded {
             if let Ok(key) =
                 preview_receipt_key(&request.task_id, &request.tool_id, &request.arguments)
             {
-                self.preview_receipts.borrow_mut().insert(key);
+                if preview_call {
+                    self.preview_receipts.borrow_mut().insert(key);
+                } else {
+                    self.preview_receipts.borrow_mut().remove(&key);
+                }
             }
         }
         result
@@ -459,7 +535,7 @@ impl ToolGateway {
             .risks
             .get(&tool.risk_level)
             .is_some_and(|risk| risk.preview_required);
-        preview_required && tool.input_schema.pointer("/properties/preview").is_some()
+        preview_required
     }
 
     fn deny_if_preview_required(
