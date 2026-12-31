@@ -159,27 +159,6 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
             seq_input(),
         ),
         (
-            "browser.click",
-            "Sayfa öğesine tıklar",
-            8.0,
-            "non_idempotent",
-            selector_input(),
-        ),
-        (
-            "browser.type",
-            "Form alanına yazar",
-            8.0,
-            "non_idempotent",
-            type_input(),
-        ),
-        (
-            "browser.select",
-            "Seçim kutusundan seçer",
-            8.0,
-            "non_idempotent",
-            select_input(),
-        ),
-        (
             "browser.scroll",
             "Sayfayı kaydırır",
             8.0,
@@ -187,25 +166,11 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
             scroll_input(),
         ),
         (
-            "browser.press_key",
-            "Klavye tuşu gönderir",
-            8.0,
-            "non_idempotent",
-            key_input(),
-        ),
-        (
             "browser.hover",
             "Öğenin üzerine gelir",
             8.0,
             "non_idempotent",
             selector_input(),
-        ),
-        (
-            "browser.fill_form",
-            "Form alanlarını doldurur; göndermez",
-            10.0,
-            "non_idempotent",
-            fill_form_input(),
         ),
     ];
     for (id, desc, timeout, idem, input) in specs {
@@ -217,6 +182,56 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
             observe_out.clone(),
             vec!["observe".into()],
             "observation",
+            timeout,
+            idem,
+        )?;
+    }
+    let interaction = [
+        (
+            "browser.click",
+            "Sayfa öğesine tıklar; form gönderebilir veya hesap durumunu değiştirebilir",
+            8.0,
+            "non_idempotent",
+            selector_input(),
+        ),
+        (
+            "browser.type",
+            "Form alanına yazar; gönderim etkisi doğurabilir",
+            8.0,
+            "non_idempotent",
+            type_input(),
+        ),
+        (
+            "browser.select",
+            "Seçim kutusundan seçer; form durumunu değiştirir",
+            8.0,
+            "non_idempotent",
+            select_input(),
+        ),
+        (
+            "browser.press_key",
+            "Klavye tuşu gönderir; Enter form gönderebilir",
+            8.0,
+            "non_idempotent",
+            key_input(),
+        ),
+        (
+            "browser.fill_form",
+            "Form alanlarını doldurur; göndermez ama sayfa durumunu değiştirir",
+            10.0,
+            "non_idempotent",
+            fill_form_input(),
+        ),
+    ];
+    for (id, desc, timeout, idem, input) in interaction {
+        register(
+            registry,
+            id,
+            desc,
+            input,
+            observe_out.clone(),
+            vec!["observe".into()],
+            "browser_interaction",
             timeout,
             idem,
         )?;

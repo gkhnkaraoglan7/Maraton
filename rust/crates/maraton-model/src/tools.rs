@@ -82,11 +82,13 @@ pub fn parse_openai_tool_call(raw: &Value) -> Result<ToolCallRequest, ModelError
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| ModelError::InvalidToolCall("tool_id eksik".into()))?;
-    let arguments = parse_arguments(
-        function
-            .get("arguments")
-            .ok_or_else(|| ModelError::InvalidToolCall("arguments eksik".into()))?,
-    )?;
+    let raw_arguments = function
+        .get("arguments")
+        .ok_or_else(|| ModelError::InvalidToolCall("arguments eksik".into()))?;
+    let arguments = match parse_arguments(raw_arguments) {
+        Ok(value) => value,
+        Err(_) => raw_arguments.clone(),
+    };
     Ok(ToolCallRequest {
         call_id: call_id.to_string(),
         tool_id: tool_id.to_string(),

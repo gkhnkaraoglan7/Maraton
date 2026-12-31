@@ -214,9 +214,21 @@ async fn invoke(
     args: serde_json::Value,
     perms: HashSet<String>,
 ) -> maraton_tools::ExecutionResult {
-    gateway
-        .invoke_call(request(tool, call, args, perms), &ExecutionCancel::new())
-        .await
+    let first = gateway
+        .invoke_call(
+            request(tool, call, args.clone(), perms.clone()),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    if first.gateway.decision == "requires_approval" || first.reason == "approval_required" {
+        let approval = gateway
+            .issue_approval(tool, &args, 120)
+            .expect("test onayı üretilemedi");
+        let mut approved = request(tool, &format!("{call}-approved"), args, perms);
+        approved.approval_id = Some(approval.approval_id);
+        return gateway.invoke_call(approved, &ExecutionCancel::new()).await;
+    }
+    first
 }
 
 #[tokio::test]
@@ -896,6 +908,30 @@ async fn cookie_profile_isolation_and_prompt_injection() {
     assert_eq!(observe_nav.decision, "allow");
     assert!(!observe_nav.approval_required);
     invoke(&mut gateway, "browser.close", "c", json!({}), observe()).await;
+}
+
+#[tokio::test]
+async fn click_without_approval_does_not_run_handler() {
+    let _guard = browser_lock().await;
+    let root = temp_root("click-approval");
+    let mut gateway = browser_gateway(&root);
+    let denied = gateway
+        .invoke_call(
+            request(
+                "browser.click",
+                "clk-no-appr",
+                json!({"selector": "#go"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(denied.status, ExecutionStatus::Denied);
+    assert!(!denied.handler_invoked);
+    assert!(
+        denied.reason.contains("approval") || denied.gateway.decision == "requires_approval",
+        "{denied:?}"
+    );
 }
 
 #[tokio::test]

@@ -130,17 +130,14 @@ impl StreamAssembler {
             if partial.arguments.trim().is_empty() {
                 return Err(ModelError::InvalidToolCall("arguments eksik".into()));
             }
-            let parsed: Value = serde_json::from_str(&partial.arguments)
-                .map_err(|_| ModelError::InvalidToolCall("eksik tool call JSON".into()))?;
-            if !parsed.is_object() {
-                return Err(ModelError::InvalidToolCall(
-                    "arguments JSON object olmalıdır".into(),
-                ));
-            }
+            let arguments = match serde_json::from_str::<Value>(&partial.arguments) {
+                Ok(parsed) if parsed.is_object() => parsed,
+                _ => Value::String(partial.arguments.clone()),
+            };
             tool_calls.push(ToolCallRequest {
                 call_id,
                 tool_id,
-                arguments: parsed,
+                arguments,
             });
         }
         let content = if self.content.is_empty() {

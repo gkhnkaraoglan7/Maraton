@@ -341,15 +341,16 @@ async fn incomplete_tool_call_json_rejected() {
     let server =
         MockServer::spawn(move |_, _| MockReply::text(200, "text/event-stream", &body)).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
-    let err = client
+    let response = client
         .chat_stream(
             &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
             &Default::default(),
             &mut |_| {},
         )
         .await
-        .unwrap_err();
-    assert!(matches!(err, ModelError::InvalidToolCall(_)));
+        .expect("bozuk tool-call JSON tüm yanıtı düşürmemeli");
+    assert_eq!(response.tool_calls.len(), 1);
+    assert!(response.tool_calls[0].arguments.is_string());
 }
 
 #[test]
@@ -570,14 +571,15 @@ async fn invalid_http_tool_call_rejected() {
     })
     .await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
-    let err = client
+    let response = client
         .chat(
             &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
             &Default::default(),
         )
         .await
-        .unwrap_err();
-    assert!(matches!(err, ModelError::InvalidToolCall(_)));
+        .expect("bozuk tool-call JSON tüm görevi düşürmemeli");
+    assert_eq!(response.tool_calls.len(), 1);
+    assert!(response.tool_calls[0].arguments.is_string());
 }
 
 #[test]
