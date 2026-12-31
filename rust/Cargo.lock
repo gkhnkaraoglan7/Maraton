@@ -844,6 +844,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "maraton-tools",
+ "maraton-verification",
  "rusqlite",
  "serde",
  "serde_json",

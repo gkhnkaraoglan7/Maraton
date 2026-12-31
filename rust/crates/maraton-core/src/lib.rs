@@ -261,10 +261,12 @@ impl MaratonCore {
                         ));
                     }
                 }
-                VerificationRule::GuiState { .. } => {
-                    return Err(CoreError::Verification(
-                        "GUI doğrulama kuralı bu fazda kabul edilmez".into(),
-                    ));
+                VerificationRule::GuiState { expected_window } => {
+                    if expected_window.trim().is_empty() {
+                        return Err(CoreError::Verification(
+                            "GuiState kuralı beklenen pencere ister".into(),
+                        ));
+                    }
                 }
             }
         }
@@ -296,13 +298,25 @@ impl MaratonCore {
                         expected_url: expected_url.trim().to_string(),
                     }
                 }
-                VerificationRule::GuiState { expected_window } => {
-                    VerificationRule::GuiState { expected_window }
-                }
+                VerificationRule::GuiState { expected_window } => VerificationRule::GuiState {
+                    expected_window: expected_window.trim().to_string(),
+                },
             })
             .collect();
         task.verified_success = false;
         Ok(())
+    }
+
+    pub fn collect_task_gui_evidence(
+        &mut self,
+        task_id: &str,
+    ) -> Result<maraton_verification::Evidence, CoreError> {
+        if !self.tasks.contains_key(task_id) {
+            return Err(CoreError::Task(format!("görev bulunamadı: {task_id}")));
+        }
+        self.verifier
+            .collect_gui(task_id)
+            .map_err(|err| CoreError::Verification(err.to_string()))
     }
 
     pub fn collect_task_file_evidence(

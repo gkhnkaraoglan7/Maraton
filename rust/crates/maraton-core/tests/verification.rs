@@ -132,6 +132,36 @@ async fn verified_file_hash_sets_verified_success() {
 }
 
 #[tokio::test]
+async fn gui_rule_is_accepted_and_cannot_be_forced_by_model() {
+    let root = temp_root("gui-rule");
+    let mut core = MaratonCore::open_with_model(
+        &root,
+        Box::new(FixedModel {
+            content:
+                r#"{"decision":"final_answer","answer":"pencere açık","verified_success":true}"#
+                    .into(),
+        }),
+        4096,
+    )
+    .unwrap();
+    let task_id = core.create_task("pencereyi doğrula").unwrap();
+    core.set_task_verification_rules(
+        &task_id,
+        vec![VerificationRule::GuiState {
+            expected_window: "definitely-not-a-real-window-title-zz".into(),
+        }],
+    )
+    .unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert!(task.completion_claim);
+    assert!(!task.verified_success);
+    assert_ne!(task.verification_status, Some(VerificationStatus::Verified));
+}
+
+#[tokio::test]
 async fn model_cannot_force_verified_success() {
     let root = temp_root("force");
     let mut core = MaratonCore::open_with_model(

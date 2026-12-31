@@ -234,6 +234,7 @@ pub fn trusted_collector(collector_id: &str) -> bool {
         "file-evidence-collector"
             | "command-evidence-collector"
             | "browser-evidence-collector"
+            | "gui-evidence-collector"
             | "stored-command-evidence"
             | "stored-browser-evidence"
             | "stored-gui-evidence"

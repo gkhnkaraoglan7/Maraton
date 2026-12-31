@@ -1008,12 +1008,21 @@ impl MaratonCore {
         let Some(task) = self.tasks.get(task_id) else {
             return;
         };
+        let rules = task.verification_rules.clone();
+        if rules.iter().any(|rule| {
+            matches!(
+                rule,
+                maraton_verification::VerificationRule::GuiState { .. }
+            )
+        }) {
+            let _ = self.verifier.collect_gui(task_id);
+        }
         let request = maraton_verification::VerificationRequest {
             task_id: task.id.clone(),
             expected_result: task.goal.clone(),
             actual_result: task.final_answer.clone().unwrap_or_default(),
             evidence_ids: Vec::new(),
-            rules: task.verification_rules.clone(),
+            rules,
         };
         let result = self.verifier.verify(&request);
         if let Some(task) = self.tasks.get_mut(task_id) {

@@ -7,7 +7,15 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const EVIDENCE_SCHEMA_VERSION: i64 = 2;
+pub const EVIDENCE_SCHEMA_VERSION: i64 = 3;
+
+pub(crate) struct GuiReceiptBinding {
+    pub task_id: String,
+    pub payload_sha256: String,
+    pub screenshot_sha256: String,
+    pub session_id_hash: String,
+    pub collected_at: String,
+}
 
 pub struct EvidenceStore {
     pub db_path: PathBuf,
@@ -124,6 +132,57 @@ impl EvidenceStore {
         Ok(())
     }
 
+    pub(crate) fn insert_gui_receipt(
+        &mut self,
+        observation_id: &str,
+        task_id: &str,
+        payload_sha256: &str,
+        screenshot_sha256: &str,
+        session_id_hash: &str,
+        collected_at: &str,
+    ) -> Result<(), VerificationError> {
+        self.connection
+            .execute(
+                "INSERT INTO gui_observation_receipt (
+                    observation_id, task_id, payload_sha256, screenshot_sha256,
+                    session_id_hash, collected_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    observation_id,
+                    task_id,
+                    payload_sha256,
+                    screenshot_sha256,
+                    session_id_hash,
+                    collected_at
+                ],
+            )
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn gui_receipt(
+        &self,
+        observation_id: &str,
+    ) -> Result<Option<GuiReceiptBinding>, VerificationError> {
+        self.connection
+            .query_row(
+                "SELECT task_id, payload_sha256, screenshot_sha256, session_id_hash, collected_at
+                 FROM gui_observation_receipt WHERE observation_id = ?1",
+                params![observation_id],
+                |row| {
+                    Ok(GuiReceiptBinding {
+                        task_id: row.get(0)?,
+                        payload_sha256: row.get(1)?,
+                        screenshot_sha256: row.get(2)?,
+                        session_id_hash: row.get(3)?,
+                        collected_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| VerificationError::Storage(err.to_string()))
+    }
+
     pub fn audit_records(&self) -> Result<Vec<VerificationAuditRecord>, VerificationError> {
         let mut statement = self
             .connection
@@ -215,6 +274,28 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), VerificationError
         tx.execute(
             "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
             params![2, now_rfc3339()],
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+    }
+    if current < 3 {
+        tx.execute_batch(
+            r#"
+                CREATE TABLE IF NOT EXISTS gui_observation_receipt (
+                    observation_id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    screenshot_sha256 TEXT NOT NULL,
+                    session_id_hash TEXT NOT NULL,
+                    collected_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_gui_receipt_task
+                    ON gui_observation_receipt(task_id);
+                "#,
+        )
+        .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+            params![3, now_rfc3339()],
         )
         .map_err(|err| VerificationError::Storage(err.to_string()))?;
     }

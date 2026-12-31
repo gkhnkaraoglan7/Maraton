@@ -70,6 +70,7 @@ fn dispatch(input: &str) -> Result<Value, String> {
         "collect_file" => collect_file(&root, &request),
         "collect_command" => collect_command(&root, &request),
         "collect_browser" => collect_browser(&root, &request),
+        "collect_gui" => collect_gui(&root, &request),
         "verify" => verify(&root, &request),
         "ingest_evidence" => {
             let _ignored = request.evidence.as_ref();
@@ -153,6 +154,15 @@ async fn collect_command_async(
     let mut engine = open_engine(root)?;
     let evidence = engine
         .collect_command(&receipt)
+        .map_err(|err| err.to_string())?;
+    Ok(json!({"ok": true, "evidence": evidence_json(&evidence)}))
+}
+
+fn collect_gui(root: &Path, request: &FfiRequest) -> Result<Value, String> {
+    require_task_id(&request.task_id)?;
+    let mut engine = open_engine(root)?;
+    let evidence = engine
+        .collect_gui(&request.task_id)
         .map_err(|err| err.to_string())?;
     Ok(json!({"ok": true, "evidence": evidence_json(&evidence)}))
 }

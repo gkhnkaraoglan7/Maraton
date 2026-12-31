@@ -106,9 +106,16 @@ async fn run() -> Result<ExitCode, String> {
                 }
                 verify_rules.push(VerificationRule::BrowserSnapshot { expected_url });
             }
+            "--verify-window" => {
+                let expected_window = args.next().ok_or("--verify-window değeri gerekli")?;
+                if expected_window.trim().is_empty() {
+                    return Err("--verify-window boş olamaz".into());
+                }
+                verify_rules.push(VerificationRule::GuiState { expected_window });
+            }
             "--help" | "-h" => {
                 println!(
-                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--grant-tool fs.write_file] [--approve <approval_id>] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>]..."
+                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--grant-tool fs.write_file] [--approve <approval_id>] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>] [--verify-window <başlık>]..."
                 );
                 return Ok(ExitCode::SUCCESS);
             }

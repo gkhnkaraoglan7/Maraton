@@ -122,7 +122,7 @@ fn gui_rule_is_not_implemented_and_never_verified() {
     let root = temp_root("gui");
     let mut engine = VerificationEngine::open(&root).unwrap();
     assert_eq!(
-        maraton_verification::GUI_COLLECTOR_PHASE,
+        maraton_verification::GUI_CONTROL_PHASE,
         "phase_12_dependency"
     );
     let collect = maraton_verification::GuiEvidenceCollector.collect_live();
@@ -136,7 +136,7 @@ fn gui_rule_is_not_implemented_and_never_verified() {
             expected_window: "Maraton".into(),
         }],
     });
-    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert_ne!(result.status, VerificationStatus::Verified);
     assert!(!result.verified_success);
     assert!(!result.evidence_sufficient);
 }

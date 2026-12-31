@@ -4,6 +4,7 @@ use crate::collectors::{
     FileEvidenceCollector, GuiEvidenceCollector,
 };
 use crate::error::VerificationError;
+use crate::gui::{default_observer, observation_is_stale, GuiObserver};
 use crate::hash::sha256_hex;
 use crate::provenance::EvidenceProvenance;
 use crate::store::EvidenceStore;
@@ -17,7 +18,10 @@ use maraton_tools::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use uuid::Uuid;
 
 pub struct VerificationEngine {
     store: EvidenceStore,
@@ -25,6 +29,7 @@ pub struct VerificationEngine {
     command_collector: CommandEvidenceCollector,
     browser_collector: BrowserEvidenceCollector,
     gui_collector: GuiEvidenceCollector,
+    gui_observer: Arc<dyn GuiObserver>,
     execution_root: PathBuf,
 }
 
@@ -42,8 +47,19 @@ impl VerificationEngine {
             command_collector: CommandEvidenceCollector,
             browser_collector: BrowserEvidenceCollector,
             gui_collector: GuiEvidenceCollector,
+            gui_observer: default_observer(),
             execution_root: root.to_path_buf(),
         })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_with_gui_observer(
+        root: &Path,
+        observer: Arc<dyn GuiObserver>,
+    ) -> Result<Self, VerificationError> {
+        let mut engine = Self::open(root)?;
+        engine.gui_observer = observer;
+        Ok(engine)
     }
 
     pub fn file_scope_root(&self) -> &Path {
@@ -93,6 +109,63 @@ impl VerificationEngine {
             }
             Err(error) => {
                 self.audit(receipt.task_id(), "evidence_rejected", &error.to_string())?;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn collect_gui(&mut self, task_id: &str) -> Result<Evidence, VerificationError> {
+        if task_id.trim().is_empty() {
+            return Err(VerificationError::Invalid("task_id zorunludur".into()));
+        }
+        if !self.gui_observer.live_available() {
+            let _ = self.audit(task_id, "evidence_rejected", "GUI oturumu yok");
+            return Err(VerificationError::NotImplemented);
+        }
+        let observation_id = format!("gui-{}", Uuid::new_v4().simple());
+        let gui_dir = self.execution_root.join("evidence").join("gui");
+        fs::create_dir_all(&gui_dir).map_err(|err| VerificationError::Io(err.to_string()))?;
+        let observation = match self.gui_observer.observe(&gui_dir) {
+            Ok(observation) => observation,
+            Err(error) => {
+                let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+                return Err(error);
+            }
+        };
+        let screenshot_name = format!("{observation_id}.png");
+        let screenshot_path = gui_dir.join(&screenshot_name);
+        if let Err(error) = fs::write(&screenshot_path, &observation.screenshot_png) {
+            let _ = self.audit(task_id, "evidence_rejected", &error.to_string());
+            return Err(VerificationError::Io(error.to_string()));
+        }
+        let helper_shot = gui_dir.join("screenshot.png");
+        if helper_shot != screenshot_path {
+            let _ = fs::remove_file(helper_shot);
+        }
+        let screenshot_ref = format!("evidence/gui/{screenshot_name}");
+        match self.gui_collector.collect_from_observation(
+            task_id,
+            &observation_id,
+            &observation,
+            &screenshot_ref,
+        ) {
+            Ok(evidence) => {
+                self.store.insert_gui_receipt(
+                    &observation_id,
+                    task_id,
+                    &evidence.content_hash,
+                    &sha256_hex(&observation.screenshot_png),
+                    &observation.session_id_hash,
+                    &observation.collected_at,
+                )?;
+                self.revalidate_gui_evidence(&evidence)?;
+                self.ingest_evidence(evidence.clone())?;
+                self.audit(task_id, "evidence_collected", "gui")?;
+                Ok(evidence)
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&screenshot_path);
+                self.audit(task_id, "evidence_rejected", &error.to_string())?;
                 Err(error)
             }
         }
@@ -293,25 +366,34 @@ impl VerificationEngine {
                     }
                 }
                 EvidenceType::GuiState => {
-                    if item.provenance().is_trusted()
-                        || self.live_collection_supported(item.evidence_type)
+                    if item.provenance() == EvidenceProvenance::GuiCollector
+                        && item.provenance_matches_collector()
+                        && trusted_collector(&item.collector_id)
                     {
+                        if let Err(error) = self.revalidate_gui_evidence(item) {
+                            let _ = self.audit(
+                                &request.task_id,
+                                "evidence_rejected",
+                                &error.to_string(),
+                            );
+                            return VerificationResult::new(
+                                VerificationStatus::Failed,
+                                error.to_string(),
+                                Vec::new(),
+                            );
+                        }
+                    } else {
                         let _ = self.audit(
                             &request.task_id,
                             "evidence_rejected",
-                            "desteklenmeyen collector kökeni",
+                            "canlı GUI collector doğrulaması yok; kayıt güvenilir sayılmadı",
                         );
                         return VerificationResult::new(
                             VerificationStatus::Failed,
-                            "doğrulanmamış collector kökeni",
+                            "doğrulanmamış GUI collector kökeni",
                             Vec::new(),
                         );
                     }
-                    let _ = self.audit(
-                        &request.task_id,
-                        "evidence_rejected",
-                        "canlı collector yok; kayıt güvenilir sayılmadı",
-                    );
                 }
             }
         }
@@ -394,13 +476,8 @@ impl VerificationEngine {
             VerificationRule::BrowserSnapshot { expected_url } => {
                 self.evaluate_browser_rule(task_id, expected_url, evidence)
             }
-            VerificationRule::GuiState { .. } => {
-                let _ = self.gui_collector.live_collection_supported();
-                Err(VerificationResult::new(
-                    VerificationStatus::NotImplemented,
-                    "GUI doğrulaması bu fazda uygulanmadı",
-                    Vec::new(),
-                ))
+            VerificationRule::GuiState { expected_window } => {
+                self.evaluate_gui_rule(task_id, expected_window, evidence)
             }
         }
     }
@@ -699,6 +776,13 @@ impl VerificationEngine {
                 self.ensure_integrity(evidence)?;
                 self.revalidate_browser_evidence(evidence)?;
             }
+            EvidenceProvenance::GuiCollector => {
+                if !evidence.has_payload() {
+                    return Err(VerificationError::Rejected("boş kanıt reddedildi".into()));
+                }
+                self.ensure_integrity(evidence)?;
+                self.revalidate_gui_evidence(evidence)?;
+            }
             _ => {
                 return Err(VerificationError::Rejected(
                     "doğrulanmamış collector kökeni kabul edilmez".into(),
@@ -735,9 +819,13 @@ impl VerificationEngine {
                 evidence.collector_id = "browser-evidence-collector".into();
                 Ok(evidence)
             }
-            EvidenceType::GuiState => Err(VerificationError::Rejected(
-                "kalıcı kayıt collector yeniden doğrulaması olmadan güven kazanamaz".into(),
-            )),
+            EvidenceType::GuiState => {
+                self.ensure_integrity(&evidence)?;
+                self.revalidate_gui_evidence(&evidence)?;
+                evidence.provenance = EvidenceProvenance::GuiCollector;
+                evidence.collector_id = "gui-evidence-collector".into();
+                Ok(evidence)
+            }
         }
     }
 
@@ -1251,6 +1339,208 @@ impl VerificationEngine {
         if evidence.integrity_status == IntegrityStatus::Tampered {
             return Err(VerificationError::Rejected(
                 "kanıt hash bütünlüğü bozulmuş".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn evaluate_gui_rule(
+        &self,
+        task_id: &str,
+        expected_window: &str,
+        evidence: &[Evidence],
+    ) -> Result<Vec<String>, VerificationResult> {
+        if !self.gui_observer.live_available()
+            && !self.live_collection_supported(EvidenceType::GuiState)
+        {
+            return Err(VerificationResult::new(
+                VerificationStatus::NotImplemented,
+                "GUI oturumu yok; canlı collector çalışmadı",
+                Vec::new(),
+            ));
+        }
+        let trusted: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| {
+                item.evidence_type == EvidenceType::GuiState
+                    && item.task_id == task_id
+                    && item.provenance() == EvidenceProvenance::GuiCollector
+                    && item.provenance_matches_collector()
+            })
+            .collect();
+        if trusted.is_empty() {
+            return Err(VerificationResult::new(
+                VerificationStatus::NotImplemented,
+                "GUI gözlemi yok; doğrulanmış pencere kanıtı yok",
+                Vec::new(),
+            ));
+        }
+        if expected_window.trim().is_empty() {
+            return Err(VerificationResult::new(
+                VerificationStatus::Failed,
+                "beklenen pencere boş olamaz",
+                Vec::new(),
+            ));
+        }
+        let expected = expected_window.trim();
+        let mut matched = Vec::new();
+        let mut last_failure = None;
+        for item in &trusted {
+            if let Err(error) = self.revalidate_gui_evidence(item) {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    error.to_string(),
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            let payload: Value = serde_json::from_str(item.content.as_deref().unwrap_or(""))
+                .map_err(|_| {
+                    VerificationResult::new(
+                        VerificationStatus::Failed,
+                        "GUI kanıtı bozuk",
+                        vec![item.evidence_id.clone()],
+                    )
+                })?;
+            if payload.get("task_id").and_then(Value::as_str) != Some(task_id) {
+                return Err(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "kanıt farklı göreve ait",
+                    vec![item.evidence_id.clone()],
+                ));
+            }
+            let focused = payload
+                .get("focused_window")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let windows = payload
+                .get("windows")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let window_match = focused.trim() == expected
+                || windows.iter().any(|value| value.as_str() == Some(expected));
+            if !window_match {
+                last_failure = Some(VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "gözlenen pencere beklenen pencere ile uyuşmuyor",
+                    vec![item.evidence_id.clone()],
+                ));
+                continue;
+            }
+            matched.push(item.evidence_id.clone());
+        }
+        if matched.is_empty() {
+            return Err(last_failure.unwrap_or_else(|| {
+                VerificationResult::new(
+                    VerificationStatus::Failed,
+                    "GUI kanıtı kuralı sağlamadı",
+                    trusted
+                        .iter()
+                        .map(|item| item.evidence_id.clone())
+                        .collect(),
+                )
+            }));
+        }
+        Ok(matched)
+    }
+
+    fn revalidate_gui_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {
+        if evidence.evidence_type != EvidenceType::GuiState {
+            return Err(VerificationError::Rejected(
+                "GUI kökeni GUI kanıtı gerektirir".into(),
+            ));
+        }
+        if evidence.collector_id != "gui-evidence-collector"
+            && evidence.collector_id != "stored-gui-evidence"
+        {
+            return Err(VerificationError::Rejected(
+                "GUI collector kimliği geçersiz".into(),
+            ));
+        }
+        if evidence.collector_id == "stored-gui-evidence" {
+            return Err(VerificationError::Rejected(
+                "saklanmış GUI çıktısı canlı collector olmadan güven kazanamaz".into(),
+            ));
+        }
+        let payload: Value = serde_json::from_str(evidence.content.as_deref().unwrap_or(""))
+            .map_err(|_| VerificationError::Rejected("GUI kanıtı bozuk".into()))?;
+        let observation_id = payload
+            .get("observation_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| VerificationError::Rejected("observation_id yok".into()))?;
+        if payload.get("task_id").and_then(Value::as_str) != Some(evidence.task_id.as_str()) {
+            return Err(VerificationError::Rejected(
+                "GUI kanıtı task_id uyuşmuyor".into(),
+            ));
+        }
+        if payload.get("untrusted").and_then(Value::as_bool) != Some(true) {
+            return Err(VerificationError::Rejected(
+                "GUI içeriği güvenilmeyen veri olarak işaretlenmelidir".into(),
+            ));
+        }
+        let session = payload
+            .get("session_id_hash")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if session.len() != 64 || !session.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err(VerificationError::Rejected(
+                "GUI kanıtında oturum kimliği yok".into(),
+            ));
+        }
+        let collected_at = payload
+            .get("collected_at")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if collected_at.is_empty() || collected_at != evidence.collected_at {
+            return Err(VerificationError::Rejected(
+                "GUI kanıtında gözlem zamanı uyuşmuyor".into(),
+            ));
+        }
+        if observation_is_stale(collected_at)? {
+            return Err(VerificationError::Rejected(
+                "eski GUI kanıtı doğrulanmış başarı üretmez".into(),
+            ));
+        }
+        let screenshot_ref = payload
+            .get("screenshot_ref")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if screenshot_ref.trim().is_empty()
+            || screenshot_ref.contains("..")
+            || Path::new(screenshot_ref).is_absolute()
+        {
+            return Err(VerificationError::Security(
+                "GUI screenshot referansı geçersiz".into(),
+            ));
+        }
+        let screenshot_path = self.execution_root.join(screenshot_ref);
+        let bytes = fs::read(&screenshot_path)
+            .map_err(|_| VerificationError::Rejected("GUI screenshot dosyası yok".into()))?;
+        let screenshot_hash = sha256_hex(&bytes);
+        if payload.get("screenshot_hash").and_then(Value::as_str) != Some(screenshot_hash.as_str())
+        {
+            return Err(VerificationError::Rejected(
+                "GUI screenshot hash değeri uyuşmuyor".into(),
+            ));
+        }
+        let payload_digest = sha256_hex(evidence.content.as_deref().unwrap_or("").as_bytes());
+        if payload_digest != evidence.content_hash {
+            return Err(VerificationError::Rejected(
+                "kanıt hash bütünlüğü bozulmuş".into(),
+            ));
+        }
+        let binding = self
+            .store
+            .gui_receipt(observation_id)?
+            .ok_or_else(|| VerificationError::Rejected("GUI gözlem makbuzu yok".into()))?;
+        if binding.task_id != evidence.task_id
+            || binding.payload_sha256 != payload_digest
+            || binding.screenshot_sha256 != screenshot_hash
+            || binding.session_id_hash != session
+            || binding.collected_at != collected_at
+        {
+            return Err(VerificationError::Rejected(
+                "GUI payload özeti gözlem makbuzuyla uyuşmuyor".into(),
             ));
         }
         Ok(())

@@ -16,7 +16,7 @@ Kod, test ve canlı doğrulama ayrı durumlardır. Mock testlerin geçmesi `live
 | MARATON Core | Görev oluşturur, turları sınırlar, kararı sınıflandırır | kod/test: implemented, tested; canlı Qwen A–H senaryoları çalıştı; `live_verified` kapanışı yok |
 | Policy Engine | Araç izni ve risk kararı | implemented |
 | Tool Gateway | Çağrıyı hazırlar; `invoke_call` ile Executor'a verir | implemented, tested |
-| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; dosya hash `Verified` görüldü; GUI collector eksik; Python istemci Rust motora bağlıdır; faz tamamlanmış değil |
+| Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; dosya hash `Verified` görüldü; salt okunur GUI gözlemi vardır; GUI kontrolü yoktur; Python istemci Rust motora bağlıdır; faz tamamlanmış değil |
 | Tool Executor | İzinli handler'ı çalıştırır | implemented, tested; canlı Qwen araç dönüşü denendi; `live_verified` değil |
 | Terminal / OS araçları | Yapılandırılmış komut ve proje dosya/süreç/uygulama gözlemi | Faz 10 kod/test; canlıda proje dosya araçları kullanıldı; tüm host komutları doğrulanmadı |
 | Browser araçları | Firefox gezinme, okuma ve etkileşim | Faz 11 kod/test; gerçek Firefox + Qwen denendi; üretim `localhost_blocked` duruyor; `live_verified` değil |
@@ -108,6 +108,6 @@ Canlı G senaryosunda test harness `allow_browser_loopback_for_tests()` kulland�
 
 `completion_claim` ile `verified_success` aynı şey değildir. Tool sonucu bağımsız verification yerine geçmez.
 
-Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir. GUI collector `not_implemented` ve `phase_12_dependency`dir. Python verification istemcisi Rust motora bağlıdır. Faz 12 henüz başlatılmadı.
+Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir. GUI gözlem collector'ı doğrulama anında salt okunur kanıt toplayabilir; GUI kontrolü `phase_12_dependency`dir. Python verification istemcisi Rust motora bağlıdır. Faz 12 henüz başlatılmadı.
 
 Onay gerektiren araç çağrısı Agent Loop'u `AwaitingApproval` durumuna alır. Core onay bileti üretir; model `approval_id` üretemez. Kullanıcı onayı tam araç kimliği ve argüman hash'ine bağlıdır, tek kullanımlıktır ve süresi dolunca reddedilir. Onay yoksa handler çalışmaz.

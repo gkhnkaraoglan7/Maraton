@@ -6,9 +6,9 @@ Bir işlem, model tamamlandığını söyledi diye başarılı kabul edilmez. So
 
 Faz 8 Independent Verification & Evidence Engine geliştirme aşamasındadır. Bu belge mevcut Rust kodunun gerçek durumunu yansıtır. Faz 8 tamamlanmış değildir. Kodda bulunmayan özellik `implemented` yazılmaz.
 
-Bağımsız doğrulama çekirdeği File, Command ve Browser kanıtını kapsar. GUI kanıt sözleşmesi `GuiEvidenceModel` ve `GUI_COLLECTOR_PHASE=phase_12_dependency` ile tanımlıdır. `GuiEvidenceCollector::collect_live` `NotImplemented` döner; GUI kuralı `Verified` üretmez. GUI collector uygulaması Faz 12 bağımlılığıdır. Bu, Faz 8 kabulünü düşürmez. GUI collector zorunlu kabul sınırı kullanıcı onayı olmadan değiştirilmez.
+Bağımsız doğrulama çekirdeği File, Command, Browser ve salt okunur GUI gözlem kanıtını kapsar. GUI collector `GUI_COLLECTOR_PHASE=phase_8_observation` ile canlı oturumdan AT-SPI pencere durumu ve portal screenshot toplar. Mouse, klavye, ekran kontrolü ve Computer Use `GUI_CONTROL_PHASE=phase_12_dependency` olarak Faz 12'de kalır. `GuiEvidenceCollector::collect_live` task_id olmadan kanıt üretmez. Kanıtsız, sahte, eski, başka göreve ait veya değiştirilmiş GUI kaydı `Verified` üretmez. Bu, Faz 8 kapanışı veya `live_verified` işareti değildir.
 
-Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, komut collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `in_progress`. Python paketi ikinci bir Verification Engine değildir; `ctypes` ile `maraton-verify-ffi` üzerinden aynı Rust motorunu çağırır. FFI çağrısı önce `maraton_verify_pin_root` ile sabitlenmiş köke kilitlidir. Sabitleme sırasında kök `MARATON_PROJECT_ROOT` ile eşleşmelidir. Pin sonrası ortam değişkeni değişse de kök değişmez. Pin yokken FFI ortam değişkeninden kök seçemez. Çağıranın keyfî `root` değeri reddedilir. Python kütüphanesi ABI sürümünü doğrular. Python model çıktısı, collector kimliği veya dış JSON ile `Verified` üretemez. Rust kütüphanesi yoksa sonuç `Error` olur ve başarı sayılmaz. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Gerçek `terminal.run` yürütmesinden Command Evidence ve gerçek Firefox sayfa gözleminden Browser Evidence toplanabilir; GUI collector eksiktir. Bu, Faz 8 kapanışı değildir. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir. Exit code 0 görev başarısı değildir.
+Rust `maraton-verification`: `in_progress`. Depoda motor, evidence modeli, dosya collector, komut collector, kural değerlendirme, kalıcı depo, audit ve Core bağlantısı vardır; faz kapanışı yapılmamıştır. Python `src/maraton/verify`: `in_progress`. Python paketi ikinci bir Verification Engine değildir; `ctypes` ile `maraton-verify-ffi` üzerinden aynı Rust motorunu çağırır. FFI çağrısı önce `maraton_verify_pin_root` ile sabitlenmiş köke kilitlidir. Sabitleme sırasında kök `MARATON_PROJECT_ROOT` ile eşleşmelidir. Pin sonrası ortam değişkeni değişse de kök değişmez. Pin yokken FFI ortam değişkeninden kök seçemez. Çağıranın keyfî `root` değeri reddedilir. Python kütüphanesi ABI sürümünü doğrular. Python model çıktısı, collector kimliği veya dış JSON ile `Verified` üretemez. Rust kütüphanesi yoksa sonuç `Error` olur ve başarı sayılmaz. Canlı araç çıktısıyla doğrulama: `live_verified` değil. Canlı senaryoda gerçek dosya hash doğrulaması `Verified` üretebildi. Gerçek `terminal.run` yürütmesinden Command Evidence ve gerçek Firefox sayfa gözleminden Browser Evidence toplanabilir. GUI Evidence canlı oturum gözleminden toplanabilir. Bu, Faz 8 kapanışı değildir. `completion_claim` ile `verified_success` aynı şey değildir. Gerçek araç sonucu bağımsız verification değildir. Exit code 0 görev başarısı değildir.
 
 ## Temel ayrım
 
@@ -52,7 +52,7 @@ Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanınd
 
 Collector kimliği string olarak yazılmak güven sınırı değildir. Güven, crate içindeki provenance mührüne bağlıdır. Dış çağıran `Evidence` üreterek veya `collector_id` alanını doldurarak güvenilir köken oluşturamaz. `Evidence::trusted` public API değildir.
 
-Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Komut kanıtı ancak gerçek yürütme makbuzu, SHA-256 bütünlüğü, execution audit eşleşmesi ve `{root}/execution/index/maraton_execution.sqlite3` içindeki `command_execution_receipt.payload_sha256` bağıyla güven kazanır. Browser kanıtı aynı ilkeyle `browser_execution_receipt.payload_sha256` bağına bağlıdır. Payload veya iç hash'ler sonradan değiştirilirse bağ kopar. Dış JSON, model çıktısı veya `ingest_stored` güvenilir Command veya Browser Evidence üretemez. Komut hiç çalıştırılmadıysa `CommandOutput` kuralı `NotImplemented` döner. Browser gözlemi yoksa `BrowserSnapshot` kuralı `NotImplemented` döner. Hash bütünlüğü bozulmuş kayıt `Failed` kalır. Şema migration'ı eski command veya browser kayıtlarını otomatik güvenilir yapmaz; payload bağı olmayan kayıt `Untrusted` kalır. Bu bağ, saldırganın hem evidence hem audit veritabanını birlikte değiştirebildiği ortamda kriptografik kimlik doğrulama sağlamaz. SHA-256 bütünlük ve bağ özetidir; iki deponun birlikte yazılabildiği ortamda kimlik doğrulama yerine geçmez.
+Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Komut kanıtı ancak gerçek yürütme makbuzu, SHA-256 bütünlüğü, execution audit eşleşmesi ve `{root}/execution/index/maraton_execution.sqlite3` içindeki `command_execution_receipt.payload_sha256` bağıyla güven kazanır. Browser kanıtı aynı ilkeyle `browser_execution_receipt.payload_sha256` bağına bağlıdır. GUI kanıtı `{root}/evidence/index/maraton_evidence.sqlite3` içindeki `gui_observation_receipt` bağı, screenshot SHA-256 değeri, oturum kimliği, `task_id` ve gözlem zamanına bağlıdır. GUI gözlemi 300 saniyeden eskiyse reddedilir. Payload veya iç hash'ler sonradan değiştirilirse bağ kopar. Dış JSON, model çıktısı veya `ingest_stored` güvenilir Command veya Browser Evidence üretemez. Komut hiç çalıştırılmadıysa `CommandOutput` kuralı `NotImplemented` döner. Browser gözlemi yoksa `BrowserSnapshot` kuralı `NotImplemented` döner. Hash bütünlüğü bozulmuş kayıt `Failed` kalır. Şema migration'ı eski command veya browser kayıtlarını otomatik güvenilir yapmaz; payload bağı olmayan kayıt `Untrusted` kalır. Bu bağ, saldırganın hem evidence hem audit veritabanını birlikte değiştirebildiği ortamda kriptografik kimlik doğrulama sağlamaz. SHA-256 bütünlük ve bağ özetidir; iki deponun birlikte yazılabildiği ortamda kimlik doğrulama yerine geçmez.
 
 `model`, `llm` ve `assistant` kaynakları collector kimliği güvenilir görünse bile reddedilir.
 
@@ -63,9 +63,9 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 | File Evidence Collector | ProjectScope directory FD üzerinden `openat2` ile scope içi dosya açar; `fstat`, boyut sınırı, SHA-256, symlink, magic link ve nested mount kontrolü yapar | `in_progress`; birim testleri var; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Command Evidence | Gateway gerçek `terminal.run` sonucundan mühürlü makbuz üretir; collector kanonik payload üretir ve SHA-256 özetini execution receipt kaydına bağlar. Yeniden yüklemede runtime bellek gerekmez; bağ ve audit kaydı doğrulanır. `ingest_stored` ve dış JSON güvenilir kanıt yapmaz; shell yok | `in_progress`; kalıcı provenance testleri gerçek ToolExecutor hattını kapsar; Faz 8 kapanışı yok |
 | Browser Evidence | Gateway gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz üretir. Collector kanonik payload üretir ve SHA-256 özetini `browser_execution_receipt` kaydına bağlar. Navigation, click, type veya upload tek başına sayfa kanıtı üretmez. Sayfa içeriği `untrusted` kalır | `in_progress`; canlı Firefox kanıt testleri vardır; GUI collector ve Faz 8 kapanışı yok |
-| GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
+| GUI Evidence | Canlı oturumdan AT-SPI pencere listesi, odak penceresi, UI öğeleri ve PNG screenshot toplanır. Kanıt `task_id`, oturum kimliği, zaman, içerik hash'i ve `gui-evidence-collector` kökenine bağlanır. Mouse/klavye yoktur | gözlem collector `in_progress`; birim/integration testleri vardır; bu makinede canlı gözlem denendi; Faz 8 `live_verified` kapanışı yok |
 
-`BrowserSnapshot` kuralı gerçek Browser Evidence üzerindeki gözlenen URL'yi beklenen URL ile karşılaştırır. Eşleştirme: baştaki/sondaki boşluk kırpılır, şema ve host küçük harfe çevrilir, HTTP(S) için boş path `/` kabul edilir, path/query/fragment aynen kalır. Modelin URL iddiası kanıt değildir. Browser gözlemi yoksa kural `NotImplemented` döner. Yanlış URL, başka görevin kanıtı, timeout, cancellation veya bozuk kayıt `Verified` üretmez. GUI kuralı `NotImplemented` döner. `CommandOutput` kuralı gerçek Command Evidence üzerinde exit code ve stdout koşullarını, `task_id` / `execution_id` bağını, hash ve provenance bütünlüğünü kontrol eder. Başka görevin kanıtı, timeout, cancellation, kesilmiş stdout veya sahte kayıt `Verified` üretmez. Komut çalıştırılmadıysa kural `NotImplemented` döner. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur. Üretim Browser URL Policy localhost ve özel ağı engeller; testler yalnızca açık loopback iznini kullanır.
+`BrowserSnapshot` kuralı gerçek Browser Evidence üzerindeki gözlenen URL'yi beklenen URL ile karşılaştırır. Eşleştirme: baştaki/sondaki boşluk kırpılır, şema ve host küçük harfe çevrilir, HTTP(S) için boş path `/` kabul edilir, path/query/fragment aynen kalır. Modelin URL iddiası kanıt değildir. Browser gözlemi yoksa kural `NotImplemented` döner. Yanlış URL, başka görevin kanıtı, timeout, cancellation veya bozuk kayıt `Verified` üretmez. `GuiState` kuralı gerçek GUI Evidence üzerindeki pencere başlığını beklenen pencere ile karşılaştırır. GUI gözlemi yoksa kural `NotImplemented` döner. Yanlış pencere, eski kanıt, başka görevin kanıtı veya bozuk hash `Verified` üretmez. `CommandOutput` kuralı gerçek Command Evidence üzerinde exit code ve stdout koşullarını, `task_id` / `execution_id` bağını, hash ve provenance bütünlüğünü kontrol eder. Başka görevin kanıtı, timeout, cancellation, kesilmiş stdout veya sahte kayıt `Verified` üretmez. Komut çalıştırılmadıysa kural `NotImplemented` döner. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur. Üretim Browser URL Policy localhost ve özel ağı engeller; testler yalnızca açık loopback iznini kullanır.
 
 Kod test sonuçlarının, terminal işlemlerinin, tarayıcı ve GUI işlemlerinin canlı doğrulanması bu belgede tamamlanmış gösterilmez.
 
@@ -83,7 +83,7 @@ Kanıtlar Memory SQLite dosyasına yazılmaz. Ayrı depo:
 
 Migration tablosu vardır. Memory şema sürümü 1 ve mevcut `memories` tabloları değişmez. Memory Engine `maraton_memory.sqlite3` için tek yazıcı kalır. Evidence yazıcısı yalnızca `EvidenceStore`'dur.
 
-Şema migration'ı tek transaction içindedir. Evidence şema sürümü 2 `provenance` sütununu ekler. Restart sonrası kayıtlar okunabilir. Bu depo Faz 8 geliştirmesinin parçasıdır; faz tamamlanmış sayılmaz.
+Şema migration'ı tek transaction içindedir. Evidence şema sürümü 2 `provenance` sütununu ekler. Şema sürümü 3 `gui_observation_receipt` tablosunu ekler. Restart sonrası kayıtlar okunabilir. Bu depo Faz 8 geliştirmesinin parçasıdır; faz tamamlanmış sayılmaz.
 
 ## Audit
 
@@ -99,7 +99,7 @@ Python `src/maraton/verify` karar vermez. Çağrı zinciri: Python `Verification
 
 1. Model final answer üretir.
 2. Core `completion_claim=true` kaydeder.
-3. Core `VerificationRequest` oluşturur. Kurallar görev üzerinde Core tarafından tutulur. Üretim CLI kuralları kullanıcının `--verify-file` / `--verify-sha256`, `--verify-command-exit` / `--verify-command-stdout` ve `--verify-url` bayraklarıyla verir. Model kural üretemez. Core dosya kanıtı, dosya araçlarıyla aynı proje kökünden toplanır. `terminal.run` gerçekten handler çalıştırdıysa Core Gateway makbuzundan komut kanıtı toplar. Gerçek sayfa gözlem aracı handler çalıştırdıysa Core Gateway makbuzundan browser kanıtı toplar.
+3. Core `VerificationRequest` oluşturur. Kurallar görev üzerinde Core tarafından tutulur. Üretim CLI kuralları kullanıcının `--verify-file` / `--verify-sha256`, `--verify-command-exit` / `--verify-command-stdout`, `--verify-url` ve `--verify-window` bayraklarıyla verir. Model kural üretemez. Core dosya kanıtı, dosya araçlarıyla aynı proje kökünden toplanır. `terminal.run` gerçekten handler çalıştırdıysa Core Gateway makbuzundan komut kanıtı toplar. Gerçek sayfa gözlem aracı handler çalıştırdıysa Core Gateway makbuzundan browser kanıtı toplar. `GuiState` kuralı varsa Core doğrulama anında salt okunur GUI gözlemi toplar.
 4. Engine kanıtları değerlendirir.
 5. Sonuç Core'a döner.
 6. `verified_success` yalnızca `Verified` ise true olur.
@@ -120,4 +120,34 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Python JSON veya model çıktısıyla `Verified`
 - Faz 8'in tamamlandığı iddiası
 
-Faz 9 kod/test kabulü tamamlandı ve canlı Qwen araç yürütmesi denendi; faz `live_verified` kapanışı yapılmadı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; canlı testte proje dosya araçları kullanıldı, bütün terminal/host komutları canlı doğrulanmadı. Faz 11 Firefox aracı çalıştırabilir; gerçek Firefox + Qwen canlı döngü denendi. Bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Command Evidence yalnızca MARATON yürütme hattından üretilir; model veya dış JSON bu kanıtı mint edemez. Browser Evidence yalnızca gerçek MARATON Browser Runtime gözleminden üretilir; model URL'si, dış JSON veya `ingest_stored` güvenilir Browser Evidence mint edemez. Browser gözlemi yoksa `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı makbuz, audit bağı ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. GUI Evidence Collector bu adımda uygulanmamıştır. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir. Faz 12 henüz başlatılmadı.
+Faz 9 kod/test kabulü tamamlandı ve canlı Qwen araç yürütmesi denendi; faz `live_verified` kapanışı yapılmadı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; canlı testte proje dosya araçları kullanıldı, bütün terminal/host komutları canlı doğrulanmadı. Faz 11 Firefox aracı çalıştırabilir; gerçek Firefox + Qwen canlı döngü denendi. Bunlar Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Command Evidence yalnızca MARATON yürütme hattından üretilir; model veya dış JSON bu kanıtı mint edemez. Browser Evidence yalnızca gerçek MARATON Browser Runtime gözleminden üretilir; model URL'si, dış JSON veya `ingest_stored` güvenilir Browser Evidence mint edemez. Browser gözlemi yoksa `BrowserSnapshot` kuralı `NotImplemented` döner. Browser screenshot veya DOM çıktısı makbuz, audit bağı ve provenance olmadan kanıt sayılmaz. Exit code 0 veya browser `Succeeded` görev başarısı değildir. GUI Evidence Collector salt okunur gözlem yapar; GUI kontrolü Faz 12'de kalır. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir. Faz 12 henüz başlatılmadı.
+
+## GUI kanıt formatı
+
+Güvenilir GUI kanıtı şu alanları taşır:
+
+- `task_id`
+- `observation_id`
+- `session_id_hash`
+- `collected_at`
+- `focused_window`
+- `windows`
+- `ui_elements`
+- `screenshot_ref`
+- `screenshot_hash`
+- `content_hash`
+- `collector_id=gui-evidence-collector`
+- `provenance=gui-collector`
+
+Screenshot `{root}/evidence/gui/{observation_id}.png` altında tutulur. Model, Python JSON veya `ingest_stored` bu kaydı üretemez.
+
+## GUI canlı kabul senaryoları
+
+Bu senaryolar canlı kabul içindir. Birim testinin geçmesi canlı kabul değildir. Faz 8 bu senaryolar çalıştı diye `live_verified` veya `accepted` işaretlenmez.
+
+1. GUI oturumu yokken `collect_gui` başarısız olur ve `GuiState` `Verified` üretmez.
+2. Canlı oturumda `collect_gui` gerçek pencere listesi ve PNG screenshot üretir; receipt, hash ve `task_id` bağlanır.
+3. `--verify-window` ile gözlenen pencere eşleşirse Verification Engine `Verified` üretebilir; model iddiası yetmez.
+4. Yanlış pencere `Failed` üretir.
+5. Eski, başka göreve yazılmış, hash'i bozulmuş veya model kaynaklı kayıt `Verified` üretmez.
+6. Mouse, klavye veya Computer Use bu senaryolarda çalıştırılmaz.

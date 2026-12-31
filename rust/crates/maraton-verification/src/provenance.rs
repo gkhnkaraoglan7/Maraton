@@ -6,6 +6,7 @@ pub(crate) enum EvidenceProvenance {
     FileCollector,
     CommandCollector,
     BrowserCollector,
+    GuiCollector,
     #[allow(dead_code)]
     StoredCommandCollector,
     #[allow(dead_code)]
@@ -21,6 +22,7 @@ impl EvidenceProvenance {
             Self::FileCollector => "file-collector",
             Self::CommandCollector => "command-collector",
             Self::BrowserCollector => "browser-collector",
+            Self::GuiCollector => "gui-collector",
             Self::StoredCommandCollector => "stored-command-collector",
             Self::StoredBrowserCollector => "stored-browser-collector",
             Self::StoredGuiCollector => "stored-gui-collector",
@@ -33,6 +35,7 @@ impl EvidenceProvenance {
             "file-collector"
             | "command-collector"
             | "browser-collector"
+            | "gui-collector"
             | "stored-command-collector"
             | "stored-browser-collector"
             | "stored-gui-collector"
@@ -47,6 +50,7 @@ impl EvidenceProvenance {
             Self::FileCollector => Some("file-evidence-collector"),
             Self::CommandCollector => Some("command-evidence-collector"),
             Self::BrowserCollector => Some("browser-evidence-collector"),
+            Self::GuiCollector => Some("gui-evidence-collector"),
             Self::StoredCommandCollector => Some("stored-command-evidence"),
             Self::StoredBrowserCollector => Some("stored-browser-evidence"),
             Self::StoredGuiCollector => Some("stored-gui-evidence"),

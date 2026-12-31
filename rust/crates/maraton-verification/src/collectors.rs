@@ -351,26 +351,108 @@ pub struct GuiEvidenceModel {
     pub ui_elements: Option<String>,
 }
 
-/// GUI canlı collector Faz 12 `phase_12_dependency` sözleşmesidir.
-/// Bu fazda collector yoktur; `collect_live` her zaman `NotImplemented` döner.
-pub const GUI_COLLECTOR_PHASE: &str = "phase_12_dependency";
+/// GUI gözlem collector Faz 8 doğrulama çekirdeğidir.
+/// Mouse, klavye ve Computer Use Faz 12 `phase_12_dependency` olarak kalır.
+pub const GUI_COLLECTOR_PHASE: &str = "phase_8_observation";
+pub const GUI_CONTROL_PHASE: &str = "phase_12_dependency";
 
 pub struct GuiEvidenceCollector;
 
 impl GuiEvidenceCollector {
     pub fn collect_live(&self) -> Result<Evidence, VerificationError> {
-        Err(VerificationError::NotImplemented)
+        Err(VerificationError::Rejected(
+            "GUI kanıtı task_id bağlı canlı gözlem olmadan üretilemez".into(),
+        ))
+    }
+
+    pub fn collect_from_observation(
+        &self,
+        task_id: &str,
+        observation_id: &str,
+        observation: &crate::gui::GuiObservation,
+        screenshot_ref: &str,
+    ) -> Result<Evidence, VerificationError> {
+        if task_id.trim().is_empty() || observation_id.trim().is_empty() {
+            return Err(VerificationError::Invalid(
+                "task_id ve observation_id zorunludur".into(),
+            ));
+        }
+        crate::gui::validate_observation(observation)?;
+        let screenshot_hash = sha256_hex(&observation.screenshot_png);
+        let payload = gui_payload(
+            task_id,
+            observation_id,
+            observation,
+            screenshot_ref,
+            &screenshot_hash,
+        );
+        let content = serde_json::to_string(&payload)
+            .map_err(|err| VerificationError::Invalid(err.to_string()))?;
+        let mut evidence = Evidence::issue(
+            task_id,
+            EvidenceType::GuiState,
+            format!("gui:session:{}", observation.session_id_hash),
+            self.collector_id(),
+            content,
+            EvidenceProvenance::GuiCollector,
+        );
+        evidence.collected_at = observation.collected_at.clone();
+        evidence.content_ref = Some(screenshot_ref.to_string());
+        evidence.metadata = json!({
+            "task_id": task_id,
+            "observation_id": observation_id,
+            "session_id_hash": observation.session_id_hash,
+            "focused_window": observation.focused_window,
+            "windows": observation.windows,
+            "screenshot_ref": screenshot_ref,
+            "screenshot_hash": screenshot_hash,
+            "collected_at": observation.collected_at,
+            "untrusted": true,
+        });
+        Ok(evidence)
+    }
+
+    pub fn ingest_stored(
+        &self,
+        _task_id: &str,
+        _source: &str,
+        _payload: &str,
+    ) -> Result<Evidence, VerificationError> {
+        Err(VerificationError::Rejected(
+            "doğrulanmamış GUI çıktısı güvenilir kanıt olarak kabul edilmez".into(),
+        ))
     }
 }
 
 impl EvidenceCollector for GuiEvidenceCollector {
     fn collector_id(&self) -> &'static str {
-        "stored-gui-evidence"
+        "gui-evidence-collector"
     }
 
     fn live_collection_supported(&self) -> bool {
-        false
+        crate::gui::gui_session_available()
     }
+}
+
+pub(crate) fn gui_payload(
+    task_id: &str,
+    observation_id: &str,
+    observation: &crate::gui::GuiObservation,
+    screenshot_ref: &str,
+    screenshot_hash: &str,
+) -> serde_json::Value {
+    json!({
+        "task_id": task_id,
+        "observation_id": observation_id,
+        "session_id_hash": observation.session_id_hash,
+        "focused_window": observation.focused_window,
+        "windows": observation.windows,
+        "ui_elements": observation.ui_elements,
+        "screenshot_ref": screenshot_ref,
+        "screenshot_hash": screenshot_hash,
+        "collected_at": observation.collected_at,
+        "untrusted": true,
+    })
 }
 
 pub fn resolve_in_scope(

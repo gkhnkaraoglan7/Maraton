@@ -88,6 +88,15 @@ class VerificationEngine:
         )
         return Evidence.from_rust(payload["evidence"])
 
+    def collect_gui(self, task_id: str) -> Evidence:
+        payload = self._call(
+            {
+                "op": "collect_gui",
+                "task_id": task_id,
+            }
+        )
+        return Evidence.from_rust(payload["evidence"])
+
     def collect_browser(self, task_id: str, url: str) -> Evidence:
         payload = self._call(
             {

@@ -38,13 +38,13 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: geliştirme aşamasında. Faz tamamlanmış değildir. Faz 8 `accepted` değildir.
-Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. GUI collector eksiktir. Faz kapanışı yapılmadı.
+Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. Salt okunur GUI gözlem collector'ı vardır. Faz kapanışı yapılmadı. Faz 8 `live_verified` değildir.
 
 Faz 8 bağımsız doğrulama çekirdeği sınırı:
 - File Evidence Collector, Command Evidence Collector ve Browser Evidence Collector ayrı ayrı doğrulanır.
-- GUI Evidence Collector canlı toplama yapmaz; `collect_live` `NotImplemented` döner ve hiçbir durumda `Verified` üretmez.
-- GUI collector sözleşmesi, türleri ve fail-closed davranışı tanımlıdır. Uygulama Faz 12 `phase_12_dependency` olarak kalır.
-- Bu ayrım Faz 8 kabul kriterini düşürmez. GUI collector olmadan Faz 8 kapanmaz. Kullanıcı onayı olmadan GUI borcu Faz 12'ye sessizce devredilmez.
+- GUI Evidence Collector canlı oturumdan pencere ve screenshot gözlemi toplar; kanıt yokken `Verified` üretmez.
+- Mouse, klavye, ekran kontrolü ve Computer Use Faz 12 `phase_12_dependency` olarak kalır.
+- Bu ayrım Faz 8 kabul kriterini düşürmez. Faz 8 kapanışı otomatik değildir.
 
 MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 - Independent Verification Engine.
@@ -69,8 +69,8 @@ MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 Bu fazda canlı collector durumu:
 - File Evidence Collector: geliştirme kapsamında dosya varlığı, okuma, boyut, SHA-256 ve path scope kontrolü.
 - Process/Command: gerçek `terminal.run` yürütmesinden mühürlü makbuz ve Command Evidence üretilebilir; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz. Faz 8 kapanışı yoktur.
-- Browser: gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz ve Browser Evidence üretilebilir; navigation tek başına kanıt sayılmaz; model URL iddiası kanıt değildir. GUI collector ve Faz 8 kapanışı yoktur.
-- GUI: arayüz ve kanıt modeli; mouse/klavye/ekran kontrolü yoktur; canlı collector tamamlanmış değildir.
+- Browser: gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz ve Browser Evidence üretilebilir; navigation tek başına kanıt sayılmaz; model URL iddiası kanıt değildir. Faz 8 kapanışı yoktur.
+- GUI: salt okunur gözlem collector'ı pencere durumu ve screenshot kanıtı üretir; mouse/klavye/ekran kontrolü yoktur. Faz 8 kapanışı ve `live_verified` işareti yoktur.
 
 Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağımsız kanıt olmadan başarılı saymamalı.
 Ölçülebilir kabul:
@@ -79,8 +79,9 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - Kanıtsız görev `InsufficientEvidence`, desteklenmeyen canlı collector `NotImplemented`, collector/IO hatası `Error` üretir.
 - Sahte kaynak, taklit collector kimliği, bozuk hash, path traversal, mükerrer ve çelişkili kanıt `Verified` üretmez.
 - Model `verified_success` değerini doğrudan değiştiremez.
-- GUI kontrolü Faz 12 `phase_12_dependency` olarak açıktır; GUI collector bu fazda tamamlanmış sayılmaz. Terminal ve browser yürütmesi sonraki fazlarda açılmıştır; Faz 8 kapanışı bu yüzden otomatik değildir.
-- Faz 8 ile Faz 12 döngüsü GUI kodu yazılarak çözülmez. Faz 12 GUI runtime, mouse, keyboard veya Computer Use bu görevde başlatılmaz. Faz 8 kapanışı için GUI collector zorunluysa bu açık blokajdır.
+- GUI kontrolü Faz 12 `phase_12_dependency` olarak açıktır. GUI gözlem collector'ı Faz 8 doğrulamasıdır; Computer Use değildir.
+- Terminal ve browser yürütmesi sonraki fazlarda açılmıştır; GUI gözlemi eklenmesi Faz 8 kapanışını otomatik yapmaz.
+- Faz 12 GUI runtime, mouse, keyboard veya Computer Use bu görevde başlatılmaz.
 
 Faz 9 – Real Tool Execution Engine
 Durum: kod ve test kabulü tamamlandı. Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı. Faz 8 hâlâ geliştirme aşamasındadır.

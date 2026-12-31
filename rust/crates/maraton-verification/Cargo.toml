@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "MARATON independent verification and evidence engine"
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 chrono.workspace = true
 maraton-tools = { path = "../maraton-tools" }
@@ -15,3 +19,6 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+maraton-verification = { path = ".", features = ["test-support"] }
