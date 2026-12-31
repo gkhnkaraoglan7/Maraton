@@ -12,11 +12,7 @@ fn load_with_base_url(base_url: &str) -> Result<maraton_model::ModelConfig, Mode
     let models = dir.join("models.toml");
     let app = dir.join("maraton.toml");
     let base = std::fs::read_to_string(default_models_path()).unwrap();
-    std::fs::write(
-        &models,
-        base.replace("http://127.0.0.1:8080/v1", base_url),
-    )
-    .unwrap();
+    std::fs::write(&models, base.replace("http://127.0.0.1:8080/v1", base_url)).unwrap();
     std::fs::write(
         &app,
         "[runtime]\nhost_control = \"disabled\"\nexternal_agents = \"disabled\"\n\n[model]\nconfig_path = \"config/models.toml\"\n",

@@ -81,13 +81,13 @@ pub fn looks_like_qwen_tool_markup(text: &str) -> bool {
 }
 
 fn parse_tool_call_inner(inner: &str, index: usize) -> Result<ToolCallRequest, ModelError> {
-    let function_start = inner.find(FUNCTION_OPEN).ok_or_else(|| {
-        ModelError::InvalidToolCall("Qwen function etiketi eksik".into())
-    })?;
+    let function_start = inner
+        .find(FUNCTION_OPEN)
+        .ok_or_else(|| ModelError::InvalidToolCall("Qwen function etiketi eksik".into()))?;
     let after_function = &inner[function_start + FUNCTION_OPEN.len()..];
-    let name_end = after_function.find('>').ok_or_else(|| {
-        ModelError::InvalidToolCall("Qwen function etiketi kapanmadı".into())
-    })?;
+    let name_end = after_function
+        .find('>')
+        .ok_or_else(|| ModelError::InvalidToolCall("Qwen function etiketi kapanmadı".into()))?;
     let tool_id = after_function[..name_end].trim();
     if tool_id.is_empty() || tool_id.contains('<') || tool_id.contains(' ') {
         return Err(ModelError::InvalidToolCall(

@@ -1,9 +1,5 @@
-use maraton_policy::{
-    load_policy_config, PolicyConfig, PolicyEngine, RiskLevel, RiskPolicy,
-};
-use maraton_tools::{
-    validate_instance, validate_schema_definition, ToolGateway, ToolRegistry,
-};
+use maraton_policy::{load_policy_config, PolicyConfig, PolicyEngine, RiskLevel, RiskPolicy};
+use maraton_tools::{validate_instance, validate_schema_definition, ToolGateway, ToolRegistry};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -28,7 +24,13 @@ fn output_schema() -> serde_json::Value {
     })
 }
 
-fn register(registry: &mut ToolRegistry, tool_id: &str, risk: &str, perms: Vec<String>, enabled: bool) {
+fn register(
+    registry: &mut ToolRegistry,
+    tool_id: &str,
+    risk: &str,
+    perms: Vec<String>,
+    enabled: bool,
+) {
     registry
         .register(
             tool_id,
@@ -82,7 +84,12 @@ fn schema_subset_matches_python() {
     )
     .unwrap();
     assert!(validate_instance(&json!({"count": 1}), &schema, "$").is_err());
-    assert!(validate_instance(&json!({"name": "abcd", "count": 1, "extra": 1}), &schema, "$").is_err());
+    assert!(validate_instance(
+        &json!({"name": "abcd", "count": 1, "extra": 1}),
+        &schema,
+        "$"
+    )
+    .is_err());
     assert!(validate_instance(&json!({"name": 12, "count": 1}), &schema, "$").is_err());
     assert!(validate_instance(&json!({"name": "abcd", "count": true}), &schema, "$").is_err());
     assert!(validate_schema_definition(&json!({"type": "string", "pattern": "^a$"}), "$").is_err());
@@ -91,7 +98,13 @@ fn schema_subset_matches_python() {
 #[test]
 fn duplicate_and_default_disabled() {
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "observe.status", "observation", vec!["observe".into()], false);
+    register(
+        &mut registry,
+        "observe.status",
+        "observation",
+        vec!["observe".into()],
+        false,
+    );
     assert!(registry
         .register(
             "observe.status",
@@ -115,7 +128,13 @@ fn duplicate_and_default_disabled() {
 #[test]
 fn gateway_observation_allow_without_execution() {
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "observe.status", "observation", vec!["observe".into()], true);
+    register(
+        &mut registry,
+        "observe.status",
+        "observation",
+        vec!["observe".into()],
+        true,
+    );
     let mut gateway = gateway_with(registry);
     let result = gateway.prepare_call(
         "observe.status",
@@ -129,18 +148,34 @@ fn gateway_observation_allow_without_execution() {
     assert!(!result.execution_performed);
     assert_eq!(result.decision, "allow");
     assert_eq!(result.status, "prepared");
-    assert!(gateway.execute("observe.status", &json!({"path": "readme"})).is_err());
+    assert!(gateway
+        .execute("observe.status", &json!({"path": "readme"}))
+        .is_err());
 }
 
 #[test]
 fn gateway_unknown_disabled_permission_host_and_schema() {
     let mut empty = gateway_with(ToolRegistry::new());
-    let unknown = empty.prepare_call("no.such", &json!({"path": "x"}), perms(&[]), None, None, None, None);
+    let unknown = empty.prepare_call(
+        "no.such",
+        &json!({"path": "x"}),
+        perms(&[]),
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(unknown.reason, "unknown_tool");
     assert!(!unknown.execution_performed);
 
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "observe.status", "observation", vec!["observe".into()], false);
+    register(
+        &mut registry,
+        "observe.status",
+        "observation",
+        vec!["observe".into()],
+        false,
+    );
     let mut gateway = gateway_with(registry);
     let disabled = gateway.prepare_call(
         "observe.status",
@@ -154,7 +189,13 @@ fn gateway_unknown_disabled_permission_host_and_schema() {
     assert_eq!(disabled.reason, "disabled_tool");
 
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "observe.status", "observation", vec!["observe".into()], true);
+    register(
+        &mut registry,
+        "observe.status",
+        "observation",
+        vec!["observe".into()],
+        true,
+    );
     let mut gateway = gateway_with(registry);
     let missing = gateway.prepare_call(
         "observe.status",
@@ -188,7 +229,13 @@ fn gateway_unknown_disabled_permission_host_and_schema() {
     assert_eq!(extra.reason, "schema_validation_failed");
 
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "host.mouse", "host_control", vec!["host".into()], true);
+    register(
+        &mut registry,
+        "host.mouse",
+        "host_control",
+        vec!["host".into()],
+        true,
+    );
     let mut gateway = gateway_with(registry);
     let host = gateway.prepare_call(
         "host.mouse",
@@ -206,8 +253,20 @@ fn gateway_unknown_disabled_permission_host_and_schema() {
 #[test]
 fn discovery_hides_denied_tools_and_is_not_permission() {
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "observe.status", "observation", vec!["observe".into()], true);
-    register(&mut registry, "host.mouse", "host_control", vec!["host".into()], true);
+    register(
+        &mut registry,
+        "observe.status",
+        "observation",
+        vec!["observe".into()],
+        true,
+    );
+    register(
+        &mut registry,
+        "host.mouse",
+        "host_control",
+        vec!["host".into()],
+        true,
+    );
     let mut gateway = gateway_with(registry);
     let views = gateway.list_tools_for_model(perms(&["observe", "host"]), None);
     let ids: HashSet<_> = views.iter().map(|view| view.tool_id.clone()).collect();
@@ -227,7 +286,13 @@ fn discovery_hides_denied_tools_and_is_not_permission() {
 #[test]
 fn model_risk_override_has_no_effect() {
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "sys.change", "system_change", vec!["system".into()], true);
+    register(
+        &mut registry,
+        "sys.change",
+        "system_change",
+        vec!["system".into()],
+        true,
+    );
     let mut gateway = gateway_with(registry);
     let result = gateway.prepare_call(
         "sys.change",
@@ -254,7 +319,13 @@ fn approval_gate_with_in_memory_policy_copy() {
         },
     );
     let mut registry = ToolRegistry::new();
-    register(&mut registry, "project.write", "project_change", vec!["project".into()], true);
+    register(
+        &mut registry,
+        "project.write",
+        "project_change",
+        vec!["project".into()],
+        true,
+    );
     let mut provider = maraton_policy::InMemoryApprovalProvider::new();
     let now = chrono::Utc::now();
     provider.issue(maraton_policy::Approval {
@@ -265,8 +336,8 @@ fn approval_gate_with_in_memory_policy_copy() {
         approval_id: "appr-1".into(),
         single_use: true,
     });
-    let mut gateway = ToolGateway::new(registry, PolicyEngine::new(config))
-        .with_in_memory_approvals(provider);
+    let mut gateway =
+        ToolGateway::new(registry, PolicyEngine::new(config)).with_in_memory_approvals(provider);
     let required = gateway.prepare_call(
         "project.write",
         &json!({"path": "notes"}),

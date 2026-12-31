@@ -1,8 +1,8 @@
 # MARATON Mimarisi
 
-Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
+Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir.
 
-Bu belge Faz 6 ModelClient durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
+Bu belge Faz 7 Agent Loop durumunu yansıtır. Karar döngüsü Core içinde vardır. Gerçek araç yürütmesi yoktur. Canlı Qwen doğrulaması yapılmamıştır.
 
 Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
@@ -10,10 +10,10 @@ Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayr
 
 | Kural | Durum |
 | --- | --- |
-| Kullanıcı girdisini MARATON Core karşılar | not_implemented |
-| Planlama ve karar Core tarafından yönetilir | not_implemented |
-| Araç seçimi Core tarafından yapılır | not_implemented |
-| Model karar sürecine yardım eder | planned |
+| Kullanıcı girdisini MARATON Core karşılar | implemented, tested |
+| Planlama ve karar Core tarafından yönetilir | implemented, tested |
+| Araç seçimi Core tarafından yapılır | implemented, tested |
+| Model karar sürecine yardım eder | implemented, tested; live_verified değil |
 | Model güvenlik politikasını geçersiz kılamaz | verified |
 | Araçlar yeni ajan veya kontrol döngüsü başlatamaz | verified |
 | Harici ajan yalnızca sınırlı iş yapar | planned |
@@ -30,7 +30,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 
 | Modül | Python | Rust crate | Rust durum |
 | --- | --- | --- | --- |
-| Core | not_implemented | `maraton-core` | implemented (koordinasyon; üretim Qwen istemcisi; test DI yalnızca `test-support`; karar döngüsü yok) |
+| Core | not_implemented | `maraton-core` | implemented, tested (Agent Loop; üretim Qwen istemcisi; test DI yalnızca `test-support`; canlı model doğrulaması yok) |
 | Policy | verified | `maraton-policy` | implemented |
 | Tools / Gateway | verified | `maraton-tools` | implemented |
 | Memory | verified | `maraton-memory` | implemented |
@@ -67,7 +67,7 @@ Gerekçe:
 
 Yanıt alanları: `content`, `tool_calls`, `finish_reason`, `usage`, `model`, `request_id`.
 
-`MaratonCore::open` ve `open_configured` üretim API'sidir. İkisi de yalnızca `config/models.toml` üzerinden yerel `Qwen3.5-9B` llama.cpp istemcisi oluşturur. `open_with_model`, `open_disconnected`, `set_model` ve `DisconnectedModelClient` üretim derlemesinde yoktur. Bunlar yalnızca varsayılan olmayan `test-support` özelliğiyle açılır. Üretim Core örneğinde model değişimi public API üzerinden yapılamaz. `ask_model` önce `verify_ready` çağırır. Bu bir karar döngüsü değildir.
+`MaratonCore::open` ve `open_configured` üretim API'sidir. İkisi de yalnızca `config/models.toml` üzerinden yerel `Qwen3.5-9B` llama.cpp istemcisi oluşturur. `open_with_model`, `open_disconnected`, `set_model` ve `DisconnectedModelClient` üretim derlemesinde yoktur. Bunlar yalnızca varsayılan olmayan `test-support` özelliğiyle açılır. Üretim Core örneğinde model değişimi public API üzerinden yapılamaz. `ask_model` önce `verify_ready` çağırır. Bu tek tur uyumluluk yoludur. Çok turlu karar döngüsü `run_task` içindedir.
 
 ## Tek model
 
@@ -178,7 +178,7 @@ Planlanan akışın bu fazdaki parçası:
 6. Denetim kaydı yazılır.
 7. Gateway yürütme yapmadan döner.
 
-Model istemcisi bu akışa Core üzerinden bağlanabilir. Model yanıtındaki tool call doğrulanır, Gateway karar üretir, yürütme yapılmaz. Durum: `implemented` (karar döngüsü yok).
+Model istemcisi bu akışa Core Agent Loop üzerinden bağlanır. Model yanıtındaki tool call doğrulanır, Gateway karar üretir, yürütme yapılmaz. Görev `AwaitingToolExecution` durumunda bekler. Durum: `implemented`, `tested`. Canlı Qwen: `live_verified` değil.
 
 Bellek motoru bağımsız çalışır. Konuşma bağlamı bellek kayıtlarından ayrıdır.
 
@@ -188,9 +188,15 @@ Gerçek araç yürütmesi Gateway'in arkasına sonra eklenecektir. Bugün Gatewa
 
 ## Karar döngüsü
 
-Core karar döngüsü: `not_implemented`.
+Core Agent Loop: `implemented`, `tested`. Ayrıntı: [AGENT_LOOP.md](AGENT_LOOP.md).
 
-Gateway içindeki güvenlik sırası Python'da `verified`, Rust'ta `implemented`.
+Akış: kullanıcı hedefi → görev → model kararı → sınıflandırma → gerekirse plan veya Gateway hazırlığı → `Completed`, `AwaitingToolExecution`, `NeedsUserInput`, `Failed` veya `Cancelled`.
+
+`completion_claim` modelin nihai cevabıdır. `verified_success` bu fazda true olamaz.
+
+Gateway içindeki güvenlik sırası Python'da `verified`, Rust'ta `implemented`. Policy Engine atlanamaz.
+
+Canlı Qwen3.5-9B ile Agent Loop doğrulaması yapılmamıştır. Mock testler `live_verified` sayılmaz.
 
 ## Host ve dış sistem
 

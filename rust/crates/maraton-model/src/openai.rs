@@ -93,7 +93,9 @@ impl OpenAiCompatibleClient {
 
     fn locked_model(&self, request: &ChatRequest) -> Result<String, ModelError> {
         if self.config.model.is_empty() {
-            return Err(ModelError::ModelUnavailable("model adı yapılandırılmadı".into()));
+            return Err(ModelError::ModelUnavailable(
+                "model adı yapılandırılmadı".into(),
+            ));
         }
         if let Some(requested) = request.model.as_deref().filter(|value| !value.is_empty()) {
             if requested != self.config.model {
@@ -151,7 +153,8 @@ impl OpenAiCompatibleClient {
                     if status.is_success() {
                         return Ok(response);
                     }
-                    let retryable = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+                    let retryable =
+                        status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
                     if retryable && attempt < self.config.max_attempts {
                         self.sleep_or_cancel(cancellation).await?;
                         continue;
@@ -162,7 +165,10 @@ impl OpenAiCompatibleClient {
                     });
                 }
                 Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
-                Err(err) if retryable_transport(&err, self.config.retry_on_timeout) && attempt < self.config.max_attempts => {
+                Err(err)
+                    if retryable_transport(&err, self.config.retry_on_timeout)
+                        && attempt < self.config.max_attempts =>
+                {
                     self.sleep_or_cancel(cancellation).await?;
                 }
                 Err(err) => return Err(err),
@@ -263,7 +269,9 @@ impl ModelProvider for OpenAiCompatibleClient {
             }
         }
         if !buffer.trim().is_empty() {
-            return Err(ModelError::StreamInterrupted("akış tamamlanmadan kesildi".into()));
+            return Err(ModelError::StreamInterrupted(
+                "akış tamamlanmadan kesildi".into(),
+            ));
         }
         let finished = assembler.finish();
         if finished.is_ok() {
@@ -307,10 +315,7 @@ impl ModelProvider for OpenAiCompatibleClient {
                 "model kimliği doğrulanamadı".into(),
             ));
         }
-        let text = response
-            .text()
-            .await
-            .map_err(map_reqwest_error)?;
+        let text = response.text().await.map_err(map_reqwest_error)?;
         let payload: Value = serde_json::from_str(&text)
             .map_err(|_| ModelError::InvalidJson("models yanıtı JSON değil".into()))?;
         let ids = payload
@@ -371,8 +376,10 @@ fn map_reqwest_error(err: reqwest::Error) -> ModelError {
 }
 
 fn retryable_transport(err: &ModelError, retry_on_timeout: bool) -> bool {
-    matches!(err, ModelError::ConnectionRefused | ModelError::ConnectionTimeout)
-        || (retry_on_timeout && matches!(err, ModelError::RequestTimeout))
+    matches!(
+        err,
+        ModelError::ConnectionRefused | ModelError::ConnectionTimeout
+    ) || (retry_on_timeout && matches!(err, ModelError::RequestTimeout))
 }
 
 fn redact_error(message: &str) -> String {

@@ -165,8 +165,13 @@ pub fn load_model_config(
         request_timeout_ms: (timeouts
             .get("request_seconds")
             .and_then(|v| v.as_integer())
-            .or_else(|| timeouts.get("generate_seconds").and_then(|v| v.as_integer()))
-            .ok_or_else(|| ModelError::Invalid("timeout eksik".into()))? as u64)
+            .or_else(|| {
+                timeouts
+                    .get("generate_seconds")
+                    .and_then(|v| v.as_integer())
+            })
+            .ok_or_else(|| ModelError::Invalid("timeout eksik".into()))?
+            as u64)
             * 1000,
         max_tokens: model
             .get("max_tokens")
@@ -257,10 +262,7 @@ fn table<'a>(
         .ok_or_else(|| ModelError::Invalid(format!("{name} tablosu eksik")))
 }
 
-fn string(
-    table: &toml::map::Map<String, toml::Value>,
-    key: &str,
-) -> Result<String, ModelError> {
+fn string(table: &toml::map::Map<String, toml::Value>, key: &str) -> Result<String, ModelError> {
     table
         .get(key)
         .and_then(|v| v.as_str())
@@ -268,10 +270,7 @@ fn string(
         .ok_or_else(|| ModelError::Invalid(format!("{key} eksik")))
 }
 
-fn integer(
-    table: &toml::map::Map<String, toml::Value>,
-    key: &str,
-) -> Result<i64, ModelError> {
+fn integer(table: &toml::map::Map<String, toml::Value>, key: &str) -> Result<i64, ModelError> {
     table
         .get(key)
         .and_then(|v| v.as_integer())

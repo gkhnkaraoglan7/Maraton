@@ -56,8 +56,7 @@ impl ToolRegistry {
                 "permissions string listesi olmalıdır".into(),
             ));
         }
-        validate_schema_definition(&input_schema, "$")
-            .map_err(|err| ToolDefinitionError(err.0))?;
+        validate_schema_definition(&input_schema, "$").map_err(|err| ToolDefinitionError(err.0))?;
         validate_schema_definition(&output_schema, "$")
             .map_err(|err| ToolDefinitionError(err.0))?;
 
@@ -81,7 +80,10 @@ impl ToolRegistry {
         Ok(self.tools[tool_id].public_copy())
     }
 
-    pub fn enable_for_tests(&mut self, tool_id: &str) -> Result<ToolDefinition, ToolDefinitionError> {
+    pub fn enable_for_tests(
+        &mut self,
+        tool_id: &str,
+    ) -> Result<ToolDefinition, ToolDefinitionError> {
         let current = self
             .get(tool_id)
             .map_err(|_| ToolDefinitionError(tool_id.to_string()))?;
@@ -115,7 +117,9 @@ impl ToolRegistry {
     }
 
     pub fn replace_from_model(&self) -> Result<(), ToolDefinitionError> {
-        Err(ToolDefinitionError("model araç tanımını değiştiremez".into()))
+        Err(ToolDefinitionError(
+            "model araç tanımını değiştiremez".into(),
+        ))
     }
 
     pub fn add_from_model(&self) -> Result<(), ToolDefinitionError> {

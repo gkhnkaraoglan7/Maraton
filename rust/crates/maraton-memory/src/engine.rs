@@ -1,7 +1,5 @@
 use crate::errors::MemoryError;
-use crate::models::{
-    MemoryCategory, MemoryRecord, MemoryStatus, SearchHit, SkillLifecycle,
-};
+use crate::models::{MemoryCategory, MemoryRecord, MemoryStatus, SearchHit, SkillLifecycle};
 use crate::schema::{apply_migrations, check_integrity};
 use crate::validation::{
     fts_query, reject_confirmed_secrets, require_category, require_confidence, require_importance,
@@ -39,8 +37,8 @@ impl MemoryEngine {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| root.join("index").join("maraton_memory.sqlite3"));
         ensure_layout(&root)?;
-        let connection = Connection::open(&db_path)
-            .map_err(|err| MemoryError::storage(err.to_string()))?;
+        let connection =
+            Connection::open(&db_path).map_err(|err| MemoryError::storage(err.to_string()))?;
         apply_migrations(&connection)?;
         Ok(Self {
             root,
@@ -64,9 +62,8 @@ impl MemoryEngine {
     ) -> Result<MemoryRecord, MemoryError> {
         let parsed_category = require_category(category)?;
         let parsed_status = require_status(status)?;
-        let record_id = require_memory_id(
-            memory_id.unwrap_or(&format!("mem-{}", Uuid::new_v4().simple())),
-        )?;
+        let record_id =
+            require_memory_id(memory_id.unwrap_or(&format!("mem-{}", Uuid::new_v4().simple())))?;
         let clean_title = require_text(title, "title", MAX_TITLE)?;
         let clean_content = require_text(content, "content", MAX_CONTENT)?;
         let clean_tags = require_tags(tags)?;
@@ -89,7 +86,9 @@ impl MemoryEngine {
                 .unwrap_or(SkillLifecycle::Candidate.as_str());
             let parsed_lifecycle = require_skill_lifecycle(lifecycle)?;
             if parsed_lifecycle == SkillLifecycle::Active {
-                return Err(MemoryError::validation("test edilmemiş skill active olamaz"));
+                return Err(MemoryError::validation(
+                    "test edilmemiş skill active olamaz",
+                ));
             }
             if let Some(map) = clean_metadata.as_object_mut() {
                 map.insert(
@@ -436,10 +435,9 @@ impl MemoryEngine {
             .map_err(|err| MemoryError::storage(err.to_string()))?;
         let mut history = Vec::new();
         for row in rows {
-            let payload: Value = serde_json::from_str(
-                &row.map_err(|err| MemoryError::storage(err.to_string()))?,
-            )
-            .map_err(|err| MemoryError::storage(err.to_string()))?;
+            let payload: Value =
+                serde_json::from_str(&row.map_err(|err| MemoryError::storage(err.to_string()))?)
+                    .map_err(|err| MemoryError::storage(err.to_string()))?;
             history.push(snapshot_to_record(&payload)?);
         }
         let current = self.load(&record_id)?;
@@ -449,7 +447,11 @@ impl MemoryEngine {
         Ok(history)
     }
 
-    pub fn rollback_memory(&self, memory_id: &str, version: i64) -> Result<MemoryRecord, MemoryError> {
+    pub fn rollback_memory(
+        &self,
+        memory_id: &str,
+        version: i64,
+    ) -> Result<MemoryRecord, MemoryError> {
         if version < 1 {
             return Err(MemoryError::validation("geçersiz version"));
         }
@@ -525,7 +527,9 @@ impl MemoryEngine {
                 .unwrap_or("candidate"),
         )?;
         if target == SkillLifecycle::Active && present != SkillLifecycle::Verified {
-            return Err(MemoryError::validation("test edilmemiş skill active olamaz"));
+            return Err(MemoryError::validation(
+                "test edilmemiş skill active olamaz",
+            ));
         }
         if !allowed_transition(present, target) {
             return Err(MemoryError::validation("geçersiz skill geçişi"));
@@ -662,7 +666,8 @@ impl MemoryEngine {
     }
 
     pub fn insert_imported(&self, record: &MemoryRecord) -> Result<(), MemoryError> {
-        insert_record(&self.connection, record).map_err(|err| MemoryError::storage(err.to_string()))?;
+        insert_record(&self.connection, record)
+            .map_err(|err| MemoryError::storage(err.to_string()))?;
         store_version(&self.connection, record)?;
         upsert_fts(&self.connection, record)
     }
@@ -747,7 +752,10 @@ fn ensure_layout(root: &Path) -> Result<(), MemoryError> {
     Ok(())
 }
 
-pub(crate) fn insert_record(connection: &Connection, record: &MemoryRecord) -> rusqlite::Result<usize> {
+pub(crate) fn insert_record(
+    connection: &Connection,
+    record: &MemoryRecord,
+) -> rusqlite::Result<usize> {
     connection.execute(
         "INSERT INTO memories (
             memory_id, category, title, content, tags_json, source, confidence,
@@ -804,7 +812,10 @@ fn update_record(connection: &Connection, record: &MemoryRecord) -> Result<(), M
     Ok(())
 }
 
-pub(crate) fn store_version(connection: &Connection, record: &MemoryRecord) -> Result<(), MemoryError> {
+pub(crate) fn store_version(
+    connection: &Connection,
+    record: &MemoryRecord,
+) -> Result<(), MemoryError> {
     connection
         .execute(
             "INSERT OR REPLACE INTO memory_versions(memory_id, version, snapshot_json, created_at)
@@ -820,7 +831,10 @@ pub(crate) fn store_version(connection: &Connection, record: &MemoryRecord) -> R
     Ok(())
 }
 
-pub(crate) fn upsert_fts(connection: &Connection, record: &MemoryRecord) -> Result<(), MemoryError> {
+pub(crate) fn upsert_fts(
+    connection: &Connection,
+    record: &MemoryRecord,
+) -> Result<(), MemoryError> {
     connection
         .execute(
             "DELETE FROM memories_fts WHERE memory_id = ?1",

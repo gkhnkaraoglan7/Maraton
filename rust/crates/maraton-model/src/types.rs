@@ -21,7 +21,11 @@ impl ChatMessage {
     pub fn assistant(content: impl Into<String>) -> Self {
         Self::new("assistant", content)
     }
-    pub fn tool(call_id: impl Into<String>, name: impl Into<String>, content: impl Into<String>) -> Self {
+    pub fn tool(
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
         Self {
             role: "tool".into(),
             content: content.into(),
@@ -94,14 +98,22 @@ pub struct ChatResponse {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
-    ContentDelta { text: String },
+    ContentDelta {
+        text: String,
+    },
     ToolCallDelta {
         call_id: Option<String>,
         tool_id: Option<String>,
         arguments_delta: String,
     },
-    FinishReason { reason: String },
-    Usage { usage: Usage },
+    FinishReason {
+        reason: String,
+    },
+    Usage {
+        usage: Usage,
+    },
     Completed,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }

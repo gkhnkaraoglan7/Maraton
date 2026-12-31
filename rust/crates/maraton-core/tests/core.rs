@@ -77,7 +77,10 @@ fn core_injects_configured_client_without_execution() {
         .is_err());
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
-    assert!(core.gateway.execute("observe.status", &serde_json::json!({})).is_err());
+    assert!(core
+        .gateway
+        .execute("observe.status", &serde_json::json!({}))
+        .is_err());
 }
 
 #[test]
@@ -155,7 +158,10 @@ fn core_validates_tool_calls_and_does_not_execute() {
     );
     assert_eq!(results.len(), 1);
     assert!(!results[0].execution_performed);
-    assert!(core.gateway.execute("observe.status", &serde_json::json!({"path":"readme"})).is_err());
+    assert!(core
+        .gateway
+        .execute("observe.status", &serde_json::json!({"path":"readme"}))
+        .is_err());
 
     let unknown = maraton_model::ChatResponse {
         content: None,
@@ -170,7 +176,10 @@ fn core_validates_tool_calls_and_does_not_execute() {
         request_id: Some("req".into()),
     };
     assert!(core
-        .parse_model_tool_calls(&unknown, std::collections::HashSet::from(["observe".into()]))
+        .parse_model_tool_calls(
+            &unknown,
+            std::collections::HashSet::from(["observe".into()])
+        )
         .is_err());
 }
 
@@ -181,7 +190,10 @@ async fn core_ask_model_uses_context_without_execution() {
     core.context_mut().set_system("hedef");
     core.context_mut().push_user("selam");
     let err = core
-        .ask_model(std::collections::HashSet::new(), &CancellationToken::default())
+        .ask_model(
+            std::collections::HashSet::new(),
+            &CancellationToken::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err, ModelError::NotConnected);

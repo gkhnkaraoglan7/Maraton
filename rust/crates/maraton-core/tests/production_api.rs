@@ -47,7 +47,11 @@ fn production_library_hides_test_injection_api() {
         ),
     )
     .unwrap();
-    fs::copy(crate_root.join("../../Cargo.lock"), probe.join("Cargo.lock")).unwrap();
+    fs::copy(
+        crate_root.join("../../Cargo.lock"),
+        probe.join("Cargo.lock"),
+    )
+    .unwrap();
     fs::write(
         probe.join("src/lib.rs"),
         r#"

@@ -1,31 +1,35 @@
 //! MARATON Core koordinasyonu. Varsayılan çalışma zamanı henüz Rust değildir.
-//! Karar döngüsü ve gerçek araç yürütmesi yoktur.
+//! Agent Loop model kararlarını işler. Gerçek araç yürütmesi yoktur.
+
+mod agent_loop;
+mod decision;
+mod error;
+mod limits;
+mod planner;
+mod prompt;
+mod task;
+
+pub use decision::ModelDecision;
+pub use error::CoreError;
+pub use limits::AgentLimits;
+pub use planner::{ModelPlan, PlanStep, ValidatedPlan};
+pub use prompt::agent_system_prompt;
+pub use task::{StepRecord, Task, TaskStatus, ToolCallCandidate};
 
 use maraton_memory::MemoryEngine;
+#[cfg(feature = "test-support")]
+use maraton_model::DisconnectedModelClient;
 use maraton_model::{
     load_model_config, reject_unknown_parameters, validate_tool_call, ChatRequest, ChatResponse,
     ConversationContext, ModelClient, ModelError, OpenAiCompatibleClient, ValidatedToolCall,
 };
-#[cfg(feature = "test-support")]
-use maraton_model::DisconnectedModelClient;
 use maraton_policy::{load_policy_config, PolicyEngine};
 use maraton_tools::{GatewayResult, ToolGateway, ToolRegistry};
 use maraton_verification::{UnimplementedVerifier, Verifier};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
-use thiserror::Error;
-
-#[derive(Debug, Error)]
-pub enum CoreError {
-    #[error("{0}")]
-    Policy(String),
-    #[error("{0}")]
-    Memory(String),
-    #[error("{0}")]
-    Model(String),
-}
 
 pub struct MaratonCore {
     pub policy: Rc<PolicyEngine>,
@@ -34,6 +38,9 @@ pub struct MaratonCore {
     model: Box<dyn ModelClient>,
     context: ConversationContext,
     verifier: UnimplementedVerifier,
+    context_limit: usize,
+    agent_limits: AgentLimits,
+    tasks: HashMap<String, Task>,
     #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     production_locked: bool,
 }
@@ -44,7 +51,8 @@ impl MaratonCore {
     }
 
     pub fn open_configured(memory_root: &Path) -> Result<Self, CoreError> {
-        let model_config = load_model_config(None, None).map_err(|err| CoreError::Model(err.to_string()))?;
+        let model_config =
+            load_model_config(None, None).map_err(|err| CoreError::Model(err.to_string()))?;
         if model_config.model != "Qwen3.5-9B" || model_config.provider_kind != "llama-cpp" {
             return Err(CoreError::Model(
                 "üretim yolu yalnızca yapılandırılmış yerel Qwen3.5-9B kullanır".into(),
@@ -94,6 +102,9 @@ impl MaratonCore {
             model,
             context: ConversationContext::new(context_limit),
             verifier: UnimplementedVerifier,
+            context_limit,
+            agent_limits: AgentLimits::default(),
+            tasks: HashMap::new(),
             production_locked,
         })
     }
@@ -135,10 +146,7 @@ impl MaratonCore {
         false
     }
 
-    pub fn model_tool_catalog(
-        &self,
-        granted_permissions: HashSet<String>,
-    ) -> Vec<Value> {
+    pub fn model_tool_catalog(&self, granted_permissions: HashSet<String>) -> Vec<Value> {
         self.gateway
             .list_tools_for_model(granted_permissions, None)
             .into_iter()
@@ -179,7 +187,7 @@ impl MaratonCore {
             tool_choice: Some(maraton_model::ToolChoice::Auto),
             temperature: None,
             max_tokens: None,
-            timeout_ms: 120_000,
+            timeout_ms: self.agent_limits.model_timeout_ms,
             stream: false,
         };
         if request.messages.is_empty() {

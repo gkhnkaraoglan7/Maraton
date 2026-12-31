@@ -1,7 +1,5 @@
 use crate::errors::MemoryError;
-use crate::models::{
-    MemoryCategory, MemoryStatus, SkillLifecycle, IMPORTANCE_MAX, IMPORTANCE_MIN,
-};
+use crate::models::{MemoryCategory, MemoryStatus, SkillLifecycle, IMPORTANCE_MAX, IMPORTANCE_MIN};
 use chrono::{SecondsFormat, Utc};
 use regex::Regex;
 use serde_json::Value;
@@ -90,8 +88,8 @@ pub fn require_metadata(value: Option<&Value>) -> Result<Value, MemoryError> {
         Some(Value::Object(map)) => Value::Object(map.clone()),
         Some(_) => return Err(MemoryError::validation("metadata nesne olmalıdır")),
     };
-    let encoded = serde_json::to_vec(&metadata)
-        .map_err(|_| MemoryError::validation("geçersiz metadata"))?;
+    let encoded =
+        serde_json::to_vec(&metadata).map_err(|_| MemoryError::validation("geçersiz metadata"))?;
     if encoded.len() > MAX_METADATA_BYTES {
         return Err(MemoryError::validation("metadata çok büyük"));
     }
@@ -143,13 +141,20 @@ pub fn fts_query(text: &str) -> Option<String> {
 }
 
 pub fn resolve_under_root(path: &Path, root: &Path) -> Result<PathBuf, MemoryError> {
-    if path.components().any(|part| matches!(part, Component::ParentDir)) {
+    if path
+        .components()
+        .any(|part| matches!(part, Component::ParentDir))
+    {
         return Err(MemoryError::validation("path traversal reddedildi"));
     }
     let resolved = if path.is_absolute() {
         normalize(path)
     } else {
-        normalize(&std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path))
+        normalize(
+            &std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(path),
+        )
     };
     let allowed = normalize(root);
     if resolved != allowed && !resolved.starts_with(&allowed) {

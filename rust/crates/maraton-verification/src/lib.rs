@@ -24,7 +24,10 @@ pub struct VerificationResult {
 }
 
 pub trait Verifier {
-    fn verify(&self, request: &VerificationRequest) -> Result<VerificationResult, VerificationError>;
+    fn verify(
+        &self,
+        request: &VerificationRequest,
+    ) -> Result<VerificationResult, VerificationError>;
 }
 
 pub struct UnimplementedVerifier;

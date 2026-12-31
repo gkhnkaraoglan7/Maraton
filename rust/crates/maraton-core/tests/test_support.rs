@@ -6,12 +6,8 @@ use maraton_model::DisconnectedModelClient;
 #[test]
 fn test_support_allows_mock_model_injection() {
     let root = std::env::temp_dir().join("maraton-core-test-support");
-    let core = MaratonCore::open_with_model(
-        &root,
-        Box::new(DisconnectedModelClient),
-        4096,
-    )
-    .unwrap();
+    let core =
+        MaratonCore::open_with_model(&root, Box::new(DisconnectedModelClient), 4096).unwrap();
     assert_eq!(core.model().provider_status().kind, "disconnected");
     assert!(!core.execution_enabled());
 }

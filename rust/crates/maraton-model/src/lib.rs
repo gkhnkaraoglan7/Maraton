@@ -13,9 +13,9 @@ mod tools;
 mod types;
 
 pub use cancel::CancellationToken;
-pub use client::ModelClient;
 #[cfg(feature = "test-support")]
 pub use client::DisconnectedModelClient;
+pub use client::ModelClient;
 pub use config::{default_models_path, load_model_config, ModelConfig};
 pub use context::{
     estimate_tokens_approximate, ConversationContext, HistoryCompactor, TokenCountKind,

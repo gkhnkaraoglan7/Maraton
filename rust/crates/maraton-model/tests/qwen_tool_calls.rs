@@ -58,7 +58,8 @@ fn rejects_unknown_parameters_against_schema() {
         "required": ["path"],
         "additionalProperties": false
     });
-    let err = reject_unknown_parameters(&json!({"path": "readme", "extra": "no"}), &schema).unwrap_err();
+    let err =
+        reject_unknown_parameters(&json!({"path": "readme", "extra": "no"}), &schema).unwrap_err();
     assert!(matches!(err, ModelError::InvalidToolCall(_)));
     reject_unknown_parameters(&json!({"path": "readme"}), &schema).unwrap();
 }

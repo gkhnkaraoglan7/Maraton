@@ -270,7 +270,7 @@ fn as_int(value: &Value) -> Option<i64> {
     if value.is_boolean() {
         return None;
     }
-    value.as_i64().or_else(|| {
-        value.as_u64().and_then(|number| i64::try_from(number).ok())
-    })
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|number| i64::try_from(number).ok()))
 }

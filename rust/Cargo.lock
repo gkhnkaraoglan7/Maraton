@@ -761,6 +761,8 @@ dependencies = [
 name = "maraton-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "maraton-core",
  "maraton-memory",
  "maraton-model",
@@ -771,6 +773,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

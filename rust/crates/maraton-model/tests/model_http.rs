@@ -159,7 +159,10 @@ async fn successful_chat() {
     let server = MockServer::spawn(|_, _| MockReply::json(200, chat_ok())).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let response = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("selam")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("selam")]),
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(response.content.as_deref(), Some("merhaba"));
@@ -186,7 +189,10 @@ async fn invalid_endpoint_rejected() {
 async fn connection_refused() {
     let client = OpenAiCompatibleClient::new(test_config("http://127.0.0.1:1/v1")).unwrap();
     let err = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err, ModelError::ConnectionRefused);
@@ -204,10 +210,16 @@ async fn request_timeout() {
     config.request_timeout_ms = 200;
     let client = OpenAiCompatibleClient::new(config).unwrap();
     let err = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap_err();
-    assert!(matches!(err, ModelError::RequestTimeout | ModelError::ConnectionTimeout));
+    assert!(matches!(
+        err,
+        ModelError::RequestTimeout | ModelError::ConnectionTimeout
+    ));
     assert_ne!(err, ModelError::Cancelled);
 }
 
@@ -226,7 +238,10 @@ async fn http_500_and_429_retry_then_succeed() {
     .await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let response = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(response.content.as_deref(), Some("merhaba"));
@@ -244,17 +259,24 @@ async fn http_500_and_429_retry_then_succeed() {
     .await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap();
 }
 
 #[tokio::test]
 async fn broken_json_and_missing_fields_rejected() {
-    let server = MockServer::spawn(|_, _| MockReply::text(200, "application/json", "{not-json")).await;
+    let server =
+        MockServer::spawn(|_, _| MockReply::text(200, "application/json", "{not-json")).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let err = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ModelError::InvalidJson(_)));
@@ -263,7 +285,10 @@ async fn broken_json_and_missing_fields_rejected() {
     let server = MockServer::spawn(|_, _| MockReply::json(200, json!({"id": "x"}))).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let err = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ModelError::InvalidResponse(_)));
@@ -280,20 +305,17 @@ async fn streaming_content_and_tool_call_assembly() {
         "data: [DONE]\n\n"
     );
     let body = sse.to_string();
-    let server = MockServer::spawn(move |_, _| MockReply::text(200, "text/event-stream", &body)).await;
+    let server =
+        MockServer::spawn(move |_, _| MockReply::text(200, "text/event-stream", &body)).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let events_clone = events.clone();
     let mut request = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
     request.stream = true;
     let response = client
-        .chat_stream(
-            &request,
-            &Default::default(),
-            &mut |event| {
-                events_clone.lock().unwrap().push(event);
-            },
-        )
+        .chat_stream(&request, &Default::default(), &mut |event| {
+            events_clone.lock().unwrap().push(event);
+        })
         .await
         .unwrap();
     assert_eq!(response.content.as_deref(), Some("Merhaba"));
@@ -301,8 +323,12 @@ async fn streaming_content_and_tool_call_assembly() {
     assert_eq!(response.tool_calls[0].tool_id, "observe.status");
     assert_eq!(response.tool_calls[0].arguments["path"], "readme");
     let collected = events.lock().unwrap();
-    assert!(collected.iter().any(|event| matches!(event, StreamEvent::ContentDelta { .. })));
-    assert!(collected.iter().any(|event| matches!(event, StreamEvent::Completed)));
+    assert!(collected
+        .iter()
+        .any(|event| matches!(event, StreamEvent::ContentDelta { .. })));
+    assert!(collected
+        .iter()
+        .any(|event| matches!(event, StreamEvent::Completed)));
 }
 
 #[tokio::test]
@@ -312,7 +338,8 @@ async fn incomplete_tool_call_json_rejected() {
         "data: [DONE]\n\n"
     );
     let body = sse.to_string();
-    let server = MockServer::spawn(move |_, _| MockReply::text(200, "text/event-stream", &body)).await;
+    let server =
+        MockServer::spawn(move |_, _| MockReply::text(200, "text/event-stream", &body)).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let err = client
         .chat_stream(
@@ -377,7 +404,10 @@ async fn cancellation_stops_request() {
         token_clone.cancel();
     });
     let err = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &token)
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &token,
+        )
         .await
         .unwrap_err();
     assert_eq!(err, ModelError::Cancelled);
@@ -394,7 +424,10 @@ fn context_budget_and_compaction_interface() {
     let mut tiny = ConversationContext::new(4);
     tiny.set_system("hedef");
     tiny.push_user("cok uzun bir kullanici mesaji token butcesini asar");
-    assert!(matches!(tiny.ensure_budget(None), Err(ModelError::ContextOverflow)));
+    assert!(matches!(
+        tiny.ensure_budget(None),
+        Err(ModelError::ContextOverflow)
+    ));
 
     struct KeepGoal;
     impl HistoryCompactor for KeepGoal {
@@ -415,7 +448,13 @@ fn context_budget_and_compaction_interface() {
         }
     }
     let compacted = tiny.ensure_budget(Some(&KeepGoal)).unwrap();
-    assert!(compacted.messages().iter().any(|item| item.role == "system") || compacted.system() == Some("hedef"));
+    assert!(
+        compacted
+            .messages()
+            .iter()
+            .any(|item| item.role == "system")
+            || compacted.system() == Some("hedef")
+    );
 }
 
 #[tokio::test]
@@ -431,7 +470,10 @@ async fn api_key_not_in_debug_and_model_provider_switch() {
     config.api_key_env = "MARATON_TEST_MODEL_API_KEY".into();
     let client = OpenAiCompatibleClient::new(config).unwrap();
     client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap();
     let rendered = format!("{client:?}");
@@ -493,7 +535,10 @@ async fn health_check_and_http_tool_calls() {
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     client.health_check(&Default::default()).await.unwrap();
     let response = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(response.tool_calls.len(), 1);
@@ -526,7 +571,10 @@ async fn invalid_http_tool_call_rejected() {
     .await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
     let err = client
-        .chat(&client.default_request(vec![maraton_model::ChatMessage::user("x")]), &Default::default())
+        .chat(
+            &client.default_request(vec![maraton_model::ChatMessage::user("x")]),
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ModelError::InvalidToolCall(_)));
@@ -544,7 +592,11 @@ fn conflicting_app_model_endpoint_rejected() {
     std::fs::create_dir_all(&dir).unwrap();
     let models = dir.join("models.toml");
     let app = dir.join("maraton.toml");
-    std::fs::write(&models, std::fs::read_to_string(maraton_model::default_models_path()).unwrap()).unwrap();
+    std::fs::write(
+        &models,
+        std::fs::read_to_string(maraton_model::default_models_path()).unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         &app,
         "[runtime]\nhost_control = \"disabled\"\nexternal_agents = \"disabled\"\n\n[model]\nendpoint = \"http://127.0.0.1:9/v1\"\n",
@@ -557,10 +609,7 @@ fn conflicting_app_model_endpoint_rejected() {
 #[test]
 fn approximate_tokens_are_not_character_counts() {
     let text = "hello world";
-    assert_ne!(
-        maraton_model::estimate_tokens_approximate(text),
-        text.len()
-    );
+    assert_ne!(maraton_model::estimate_tokens_approximate(text), text.len());
 }
 
 #[tokio::test]
@@ -672,7 +721,10 @@ async fn different_request_model_is_rejected() {
     let client = OpenAiCompatibleClient::new(qwen_config(&server.base_url)).unwrap();
     let mut request = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
     request.model = Some("qwen3.5:4b".into());
-    let err = client.chat(&request, &Default::default()).await.unwrap_err();
+    let err = client
+        .chat(&request, &Default::default())
+        .await
+        .unwrap_err();
     assert!(matches!(err, ModelError::Invalid(_)));
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }

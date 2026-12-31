@@ -38,7 +38,11 @@ pub fn validate_tool_call(
         .ok_or_else(|| ModelError::InvalidToolCall("tool_id eksik".into()))?;
     let arguments_value = object
         .get("arguments")
-        .or_else(|| object.get("function").and_then(|item| item.get("arguments")))
+        .or_else(|| {
+            object
+                .get("function")
+                .and_then(|item| item.get("arguments"))
+        })
         .ok_or_else(|| ModelError::InvalidToolCall("arguments eksik".into()))?;
     let arguments = parse_arguments(arguments_value)?;
     if !catalog.contains(tool_id) {

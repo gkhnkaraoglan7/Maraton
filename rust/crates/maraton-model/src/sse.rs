@@ -235,10 +235,7 @@ pub fn parse_chat_response(payload: &Value) -> Result<ChatResponse, ModelError> 
     })
 }
 
-fn required_u32(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<u32, ModelError> {
+fn required_u32(object: &serde_json::Map<String, Value>, key: &str) -> Result<u32, ModelError> {
     object
         .get(key)
         .and_then(Value::as_u64)

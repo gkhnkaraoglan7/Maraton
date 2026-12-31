@@ -1,0 +1,612 @@
+use async_trait::async_trait;
+use maraton_core::{AgentLimits, MaratonCore, TaskStatus};
+use maraton_model::{
+    CancellationToken, ChatRequest, ChatResponse, ModelClient, ModelError, ProviderStatus,
+    StreamEvent, ToolCallRequest,
+};
+use serde_json::json;
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+struct ScriptedModel {
+    responses: Mutex<VecDeque<Result<ChatResponse, ModelError>>>,
+    delay_ms: u64,
+    ready_error: Option<ModelError>,
+    calls: AtomicUsize,
+    tool_calling: bool,
+}
+
+impl ScriptedModel {
+    fn new(responses: Vec<Result<ChatResponse, ModelError>>) -> Self {
+        Self {
+            responses: Mutex::new(responses.into()),
+            delay_ms: 0,
+            ready_error: None,
+            calls: AtomicUsize::new(0),
+            tool_calling: true,
+        }
+    }
+
+    fn with_delay(mut self, delay_ms: u64) -> Self {
+        self.delay_ms = delay_ms;
+        self
+    }
+
+    fn with_ready_error(mut self, error: ModelError) -> Self {
+        self.ready_error = Some(error);
+        self
+    }
+}
+
+#[async_trait]
+impl ModelClient for ScriptedModel {
+    async fn chat(
+        &self,
+        _request: &ChatRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<ChatResponse, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.delay_ms > 0 {
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err(ModelError::Cancelled),
+                _ = tokio::time::sleep(Duration::from_millis(self.delay_ms)) => {}
+            }
+        }
+        if cancellation.is_cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Err(ModelError::InvalidResponse(
+                "senaryo yanıtı kalmadı".into(),
+            )))
+    }
+
+    async fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        cancellation: &CancellationToken,
+        _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        self.chat(request, cancellation).await
+    }
+
+    async fn health_check(&self, cancellation: &CancellationToken) -> Result<(), ModelError> {
+        self.verify_ready(cancellation).await
+    }
+
+    async fn verify_ready(&self, _cancellation: &CancellationToken) -> Result<(), ModelError> {
+        if let Some(error) = &self.ready_error {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
+    fn provider_status(&self) -> ProviderStatus {
+        ProviderStatus {
+            kind: "scripted".into(),
+            name: "scripted".into(),
+            base_url: String::new(),
+            model: "Qwen3.5-9B".into(),
+            streaming: false,
+            tool_calling: self.tool_calling,
+        }
+    }
+}
+
+fn text_response(content: &str) -> ChatResponse {
+    ChatResponse {
+        content: Some(content.into()),
+        tool_calls: Vec::new(),
+        finish_reason: Some("stop".into()),
+        usage: None,
+        model: Some("Qwen3.5-9B".into()),
+        request_id: Some("req".into()),
+    }
+}
+
+fn tool_response(tool_id: &str, arguments: serde_json::Value) -> ChatResponse {
+    ChatResponse {
+        content: None,
+        tool_calls: vec![ToolCallRequest {
+            call_id: "call-1".into(),
+            tool_id: tool_id.into(),
+            arguments,
+        }],
+        finish_reason: Some("tool_calls".into()),
+        usage: None,
+        model: Some("Qwen3.5-9B".into()),
+        request_id: Some("req".into()),
+    }
+}
+
+fn temp_root(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "maraton-agent-{name}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+fn open_scripted(name: &str, model: ScriptedModel) -> MaratonCore {
+    MaratonCore::open_with_model(&temp_root(name), Box::new(model), 4096).unwrap()
+}
+
+fn register_observe(core: &mut MaratonCore) {
+    core.gateway
+        .registry_mut()
+        .register(
+            "observe.status",
+            "observe.status",
+            "status",
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}),
+            vec!["observe".into()],
+            "observation",
+            5.0,
+            "none",
+            "idempotent",
+            true,
+        )
+        .unwrap();
+}
+
+fn perms() -> HashSet<String> {
+    HashSet::from(["observe".into()])
+}
+
+#[tokio::test]
+async fn simple_final_answer_completes_task() {
+    let mut core = open_scripted(
+        "final",
+        ScriptedModel::new(vec![Ok(text_response("Merhaba, hedef anlaşıldı."))]),
+    );
+    let task_id = core.create_task("Bana kısa bir selam ver").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(task.completion_claim);
+    assert!(!task.verified_success);
+    assert_eq!(
+        task.final_answer.as_deref(),
+        Some("Merhaba, hedef anlaşıldı.")
+    );
+    assert!(!core.execution_enabled());
+}
+
+#[tokio::test]
+async fn planning_then_final_answer_completes() {
+    let mut core = open_scripted(
+        "plan",
+        ScriptedModel::new(vec![
+            Ok(text_response(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"hedefi netleştir"}]}}"#,
+            )),
+            Ok(text_response(
+                r#"{"decision":"final_answer","answer":"Plan uygulandı ve cevap hazır."}"#,
+            )),
+        ]),
+    );
+    let task_id = core.create_task("İki adımlı bir özet hazırla").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.model_turns, 2);
+    assert!(!task.plan_history.is_empty());
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn valid_tool_call_awaits_execution_without_running() {
+    let mut core = open_scripted(
+        "tool",
+        ScriptedModel::new(vec![Ok(tool_response(
+            "observe.status",
+            json!({"path":"readme"}),
+        ))]),
+    );
+    register_observe(&mut core);
+    let task_id = core.create_task("readme durumunu gözle").unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::AwaitingToolExecution);
+    assert_eq!(task.tool_candidates.len(), 1);
+    assert_eq!(task.gateway_results.len(), 1);
+    assert!(!task.gateway_results[0].execution_performed);
+    assert!(!task.verified_success);
+    assert!(task.final_answer.is_none());
+    assert!(core
+        .gateway
+        .execute("observe.status", &json!({"path":"readme"}))
+        .is_err());
+}
+
+#[tokio::test]
+async fn unknown_tool_is_rejected() {
+    let mut core = open_scripted(
+        "unknown-tool",
+        ScriptedModel::new(vec![Ok(tool_response("missing.tool", json!({"path":"x"})))]),
+    );
+    register_observe(&mut core);
+    let task_id = core.create_task("bilinmeyen araç").unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.is_some());
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn invalid_tool_arguments_are_rejected() {
+    let mut core = open_scripted(
+        "bad-args",
+        ScriptedModel::new(vec![Ok(tool_response(
+            "observe.status",
+            json!({"path":"readme","extra":"no"}),
+        ))]),
+    );
+    register_observe(&mut core);
+    let task_id = core.create_task("geçersiz argüman").unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task
+        .gateway_results
+        .iter()
+        .all(|item| !item.execution_performed));
+}
+
+#[tokio::test]
+async fn model_risk_override_has_no_effect() {
+    let mut core = open_scripted(
+        "risk",
+        ScriptedModel::new(vec![Ok(tool_response(
+            "observe.status",
+            json!({"path":"readme","risk_level":"observation","permissions":["admin"]}),
+        ))]),
+    );
+    register_observe(&mut core);
+    let task_id = core.create_task("risk manipülasyonu").unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task
+        .gateway_results
+        .iter()
+        .all(|item| !item.execution_performed));
+    assert!(!core.execution_enabled());
+}
+
+#[tokio::test]
+async fn broken_model_response_is_invalid() {
+    let mut core = open_scripted(
+        "broken",
+        ScriptedModel::new(vec![Ok(ChatResponse {
+            content: None,
+            tool_calls: Vec::new(),
+            finish_reason: Some("stop".into()),
+            usage: None,
+            model: Some("Qwen3.5-9B".into()),
+            request_id: Some("req".into()),
+        })]),
+    );
+    let task_id = core.create_task("bozuk yanıt").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.last_decision.as_deref(), Some("InvalidDecision"));
+}
+
+#[tokio::test]
+async fn model_connection_error_fails_task() {
+    let mut core = open_scripted(
+        "conn",
+        ScriptedModel::new(Vec::new()).with_ready_error(ModelError::NotConnected),
+    );
+    let task_id = core.create_task("bağlantı yok").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.last_decision.as_deref(), Some("ModelError"));
+}
+
+#[tokio::test]
+async fn cancellation_stops_task_before_new_model_call() {
+    let model = ScriptedModel::new(vec![Ok(text_response("geç"))]).with_delay(400);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let _ = calls;
+    let mut core = open_scripted("cancel", model);
+    let task_id = core.create_task("iptal").unwrap();
+    let token = CancellationToken::default();
+    let token_clone = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        token_clone.cancel();
+    });
+    let task = core
+        .run_task(&task_id, HashSet::new(), &token)
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert!(task.cancelled);
+}
+
+#[tokio::test]
+async fn max_turns_stops_loop() {
+    let mut core = open_scripted(
+        "turns",
+        ScriptedModel::new(vec![
+            Ok(text_response(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"a"}]}}"#,
+            )),
+            Ok(text_response(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"2","description":"b"}]}}"#,
+            )),
+            Ok(text_response(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"3","description":"c"}]}}"#,
+            )),
+        ]),
+    );
+    core.set_agent_limits(AgentLimits {
+        max_turns: 2,
+        ..AgentLimits::default()
+    });
+    let task_id = core.create_task("uzun plan").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.as_deref().unwrap_or("").contains("tur"));
+    assert_eq!(task.model_turns, 2);
+}
+
+#[tokio::test]
+async fn task_timeout_stops_loop() {
+    let mut core = open_scripted(
+        "timeout",
+        ScriptedModel::new(vec![Ok(text_response("geç"))]).with_delay(250),
+    );
+    core.set_agent_limits(AgentLimits {
+        task_timeout_ms: 40,
+        model_timeout_ms: 5_000,
+        ..AgentLimits::default()
+    });
+    let task_id = core.create_task("zaman aşımı").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.as_deref().unwrap_or("").contains("görev zaman"));
+}
+
+#[tokio::test]
+async fn model_request_timeout_fails_task() {
+    let mut core = open_scripted(
+        "model-timeout",
+        ScriptedModel::new(vec![Ok(text_response("geç"))]).with_delay(250),
+    );
+    core.set_agent_limits(AgentLimits {
+        task_timeout_ms: 5_000,
+        model_timeout_ms: 40,
+        ..AgentLimits::default()
+    });
+    let task_id = core.create_task("model zaman aşımı").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.as_deref().unwrap_or("").contains("model"));
+    assert!(task.error.as_deref().unwrap_or("").contains("zaman"));
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn context_budget_overflow_fails_task() {
+    let mut core = MaratonCore::open_with_model(
+        &temp_root("budget"),
+        Box::new(ScriptedModel::new(vec![Ok(text_response("cevap"))])),
+        4,
+    )
+    .unwrap();
+    let task_id = core
+        .create_task("bu hedef bağlam bütçesini aşacak kadar uzun bir kullanıcı hedefidir ve birçok kelime içerir")
+        .unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(
+        task.error.as_deref().unwrap_or("").contains("bağlam")
+            || task.error.as_deref().unwrap_or("").contains("bütçe")
+    );
+}
+
+#[tokio::test]
+async fn repeated_same_decision_is_stopped() {
+    let repeated =
+        r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"aynı"}]}}"#;
+    let mut core = open_scripted(
+        "repeat",
+        ScriptedModel::new(vec![
+            Ok(text_response(repeated)),
+            Ok(text_response(repeated)),
+            Ok(text_response(repeated)),
+        ]),
+    );
+    core.set_agent_limits(AgentLimits {
+        max_repeated_decisions: 2,
+        ..AgentLimits::default()
+    });
+    let task_id = core.create_task("tekrar").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(task.error.as_deref().unwrap_or("").contains("tekrar"));
+}
+
+#[tokio::test]
+async fn task_contexts_do_not_leak() {
+    let mut core = open_scripted(
+        "leak",
+        ScriptedModel::new(vec![
+            Ok(text_response("birinci cevap")),
+            Ok(text_response("ikinci cevap")),
+        ]),
+    );
+    let first = core.create_task("birinci hedef").unwrap();
+    let second = core.create_task("ikinci hedef").unwrap();
+    core.run_task(&first, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    let second_task = core
+        .run_task(&second, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(second_task.goal, "ikinci hedef");
+    assert!(!second_task
+        .context_messages
+        .iter()
+        .any(|item| item.contains("birinci hedef") || item.contains("birinci cevap")));
+}
+
+#[test]
+fn invalid_task_transitions_are_rejected() {
+    let mut task = maraton_core::Task::new("geçiş", AgentLimits::default());
+    assert_eq!(task.status, TaskStatus::Created);
+    assert!(task.transition(TaskStatus::Completed).is_err());
+    task.transition(TaskStatus::Running).unwrap();
+    task.transition(TaskStatus::Completed).unwrap();
+    assert!(task.transition(TaskStatus::Running).is_err());
+}
+
+#[tokio::test]
+async fn model_error_during_chat_updates_task() {
+    let mut core = open_scripted(
+        "chat-err",
+        ScriptedModel::new(vec![Err(ModelError::RequestTimeout)]),
+    );
+    let task_id = core.create_task("model hatası").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.last_decision.as_deref(), Some("ModelError"));
+    assert!(task.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn prepared_tool_never_sets_execution_or_verified_success() {
+    let mut core = open_scripted(
+        "exec",
+        ScriptedModel::new(vec![Ok(tool_response(
+            "observe.status",
+            json!({"path":"readme"}),
+        ))]),
+    );
+    register_observe(&mut core);
+    let task_id = core.create_task("yürütme yok").unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert!(task
+        .gateway_results
+        .iter()
+        .all(|item| !item.execution_performed));
+    assert!(!task.verified_success);
+    assert!(!core.execution_enabled());
+}
+
+#[tokio::test]
+async fn needs_user_input_is_classified() {
+    let mut core = open_scripted(
+        "ask-user",
+        ScriptedModel::new(vec![Ok(text_response(
+            r#"{"decision":"needs_user_input","question":"Hangi dosya?"}"#,
+        ))]),
+    );
+    let task_id = core.create_task("dosya seç").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::NeedsUserInput);
+    assert_eq!(task.last_decision.as_deref(), Some("NeedsUserInput"));
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn json_final_answer_without_tool_call_completes() {
+    let mut core = open_scripted(
+        "json-final",
+        ScriptedModel::new(vec![Ok(text_response(
+            r#"{"decision":"final_answer","answer":"Hedef doğrudan yanıtlandı."}"#,
+        ))]),
+    );
+    let task_id = core.create_task("kısa soru").unwrap();
+    let created = core.task_status(&task_id).unwrap();
+    assert_eq!(created.status, TaskStatus::Created);
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(
+        task.final_answer.as_deref(),
+        Some("Hedef doğrudan yanıtlandı.")
+    );
+    assert!(!task.verified_success);
+    assert!(task
+        .gateway_results
+        .iter()
+        .all(|item| !item.execution_performed));
+}
+
+#[test]
+fn cancel_task_marks_created_task_cancelled() {
+    let mut core = open_scripted("cancel-api", ScriptedModel::new(Vec::new()));
+    let task_id = core.create_task("iptal edilecek").unwrap();
+    core.cancel_task(&task_id).unwrap();
+    let task = core.task_status(&task_id).unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert!(task.cancelled);
+    assert!(!task.verified_success);
+}
+
+#[test]
+fn agent_system_prompt_is_central_and_complete() {
+    let prompt = maraton_core::agent_system_prompt();
+    assert!(prompt.contains("uydurma"));
+    assert!(prompt.contains("araç"));
+    assert!(prompt.contains("tamamlandı"));
+    assert_eq!(prompt, maraton_core::agent_system_prompt());
+}

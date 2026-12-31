@@ -1,0 +1,196 @@
+use crate::error::CoreError;
+use crate::limits::AgentLimits;
+use crate::planner::ValidatedPlan;
+use chrono::{SecondsFormat, Utc};
+use maraton_model::{CancellationToken, ConversationContext};
+use maraton_tools::GatewayResult;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskStatus {
+    Created,
+    Running,
+    Planning,
+    AwaitingToolExecution,
+    Completed,
+    Failed,
+    Cancelled,
+    NeedsUserInput,
+}
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+
+    pub fn is_paused(self) -> bool {
+        matches!(self, Self::AwaitingToolExecution | Self::NeedsUserInput)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallCandidate {
+    pub call_id: String,
+    pub tool_id: String,
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepRecord {
+    pub turn: u32,
+    pub decision: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub id: String,
+    pub goal: String,
+    pub status: TaskStatus,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub model_turns: u32,
+    pub max_turns: u32,
+    pub last_model_response: Option<String>,
+    pub error: Option<String>,
+    pub plan_history: Vec<ValidatedPlan>,
+    pub step_history: Vec<StepRecord>,
+    pub tool_candidates: Vec<ToolCallCandidate>,
+    pub gateway_results: Vec<GatewayResult>,
+    pub cancelled: bool,
+    pub last_decision: Option<String>,
+    pub final_answer: Option<String>,
+    pub user_question: Option<String>,
+    pub completion_claim: bool,
+    pub verified_success: bool,
+    pub context_messages: Vec<String>,
+    pub(crate) context: ConversationContext,
+    pub(crate) cancel_token: CancellationToken,
+    pub(crate) last_fingerprint: Option<String>,
+    pub(crate) repeated_decisions: u32,
+    pub(crate) started_instant: Option<std::time::Instant>,
+}
+
+impl Task {
+    pub fn new(goal: impl Into<String>, limits: AgentLimits) -> Self {
+        Self::with_context_limit(goal, limits, 4096)
+    }
+
+    pub fn with_context_limit(
+        goal: impl Into<String>,
+        limits: AgentLimits,
+        context_limit: usize,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            goal: goal.into(),
+            status: TaskStatus::Created,
+            created_at: now_rfc3339(),
+            started_at: None,
+            finished_at: None,
+            model_turns: 0,
+            max_turns: limits.max_turns,
+            last_model_response: None,
+            error: None,
+            plan_history: Vec::new(),
+            step_history: Vec::new(),
+            tool_candidates: Vec::new(),
+            gateway_results: Vec::new(),
+            cancelled: false,
+            last_decision: None,
+            final_answer: None,
+            user_question: None,
+            completion_claim: false,
+            verified_success: false,
+            context_messages: Vec::new(),
+            context: ConversationContext::new(context_limit),
+            cancel_token: CancellationToken::new(),
+            last_fingerprint: None,
+            repeated_decisions: 0,
+            started_instant: None,
+        }
+    }
+
+    pub fn transition(&mut self, next: TaskStatus) -> Result<(), CoreError> {
+        if !can_transition(self.status, next) {
+            return Err(CoreError::Transition(format!(
+                "geçersiz görev geçişi: {:?} -> {:?}",
+                self.status, next
+            )));
+        }
+        self.status = next;
+        if next.is_terminal() && self.finished_at.is_none() {
+            self.finished_at = Some(now_rfc3339());
+        }
+        self.verified_success = false;
+        Ok(())
+    }
+
+    pub fn sync_context_messages(&mut self) {
+        self.context_messages = self
+            .context
+            .messages()
+            .iter()
+            .map(|item| item.content.clone())
+            .collect();
+        self.verified_success = false;
+    }
+
+    pub fn mark_started(&mut self) {
+        if self.started_at.is_none() {
+            self.started_at = Some(now_rfc3339());
+            self.started_instant = Some(std::time::Instant::now());
+        }
+    }
+
+    pub fn fail(&mut self, decision: &str, error: impl Into<String>) {
+        self.last_decision = Some(decision.into());
+        self.error = Some(error.into());
+        self.completion_claim = false;
+        self.verified_success = false;
+        let _ = self.transition(TaskStatus::Failed);
+        if self.status != TaskStatus::Failed {
+            self.status = TaskStatus::Failed;
+            self.finished_at = Some(now_rfc3339());
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.cancelled = true;
+        self.cancel_token.cancel();
+        self.completion_claim = false;
+        self.verified_success = false;
+        if !self.status.is_terminal() && self.transition(TaskStatus::Cancelled).is_err() {
+            self.status = TaskStatus::Cancelled;
+            self.finished_at = Some(now_rfc3339());
+        }
+    }
+}
+
+fn can_transition(from: TaskStatus, to: TaskStatus) -> bool {
+    use TaskStatus::*;
+    if from == to {
+        return matches!(from, Running | Planning);
+    }
+    matches!(
+        (from, to),
+        (Created, Running | Failed | Cancelled)
+            | (
+                Running,
+                Planning | AwaitingToolExecution | Completed | Failed | Cancelled | NeedsUserInput
+            )
+            | (
+                Planning,
+                Running | AwaitingToolExecution | Completed | Failed | Cancelled | NeedsUserInput
+            )
+            | (AwaitingToolExecution, Cancelled | Failed)
+            | (NeedsUserInput, Running | Cancelled | Failed)
+    )
+}
+
+fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}

@@ -82,7 +82,15 @@ fn memory_roundtrip(db: Option<String>) {
     let engine = MemoryEngine::open(&root).expect("open");
     if let Ok(record) = engine.get_memory("mem-parity-1", false, false) {
         let hits = engine
-            .search_memory(Some("paritytoken"), None, None, Some("active"), "updated_at", 10, 0)
+            .search_memory(
+                Some("paritytoken"),
+                None,
+                None,
+                Some("active"),
+                "updated_at",
+                10,
+                0,
+            )
             .expect("search");
         println!(
             "{}",
@@ -147,7 +155,15 @@ fn bench(root: Option<String>) {
     for _ in 0..n {
         let start = Instant::now();
         engine
-            .search_memory(Some("paritytoken"), Some("user"), None, Some("active"), "updated_at", 20, 0)
+            .search_memory(
+                Some("paritytoken"),
+                Some("user"),
+                None,
+                Some("active"),
+                "updated_at",
+                20,
+                0,
+            )
             .expect("search");
         search_samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }

@@ -4,10 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn temp_root() -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "maraton-memory-{}",
-        uuid_like()
-    ));
+    let root = std::env::temp_dir().join(format!("maraton-memory-{}", uuid_like()));
     fs::create_dir_all(&root).unwrap();
     root
 }
@@ -102,7 +99,15 @@ fn create_all_seven_categories_and_isolation() {
         )
         .unwrap();
     let user_hits = engine
-        .search_memory(Some("turkce"), Some("user"), None, Some("active"), "updated_at", 20, 0)
+        .search_memory(
+            Some("turkce"),
+            Some("user"),
+            None,
+            Some("active"),
+            "updated_at",
+            20,
+            0,
+        )
         .unwrap();
     let machine_hits = engine
         .search_memory(
@@ -172,7 +177,9 @@ fn persistence_reopen_and_sqlite_pragmas() {
     assert!(engine.foreign_keys_enabled().unwrap());
     drop(engine);
     let reopened = MemoryEngine::open(&root).unwrap();
-    let loaded = reopened.get_memory(&record.memory_id, false, false).unwrap();
+    let loaded = reopened
+        .get_memory(&record.memory_id, false, false)
+        .unwrap();
     assert_eq!(loaded.content, "yeniden acilis");
 }
 
@@ -183,13 +190,46 @@ fn invalid_fields_and_duplicate_id() {
         .create_memory("user", "a", "b", &[], "test", 1.5, 50, None, None, "active")
         .is_err());
     assert!(engine
-        .create_memory("user", "a", "b", &[], "test", 0.5, 101, None, None, "active")
+        .create_memory(
+            "user",
+            "a",
+            "b",
+            &[],
+            "test",
+            0.5,
+            101,
+            None,
+            None,
+            "active"
+        )
         .is_err());
     assert!(engine
-        .create_memory("user", "a", "b", &[], "test", 0.5, 50, None, None, "retired")
+        .create_memory(
+            "user",
+            "a",
+            "b",
+            &[],
+            "test",
+            0.5,
+            50,
+            None,
+            None,
+            "retired"
+        )
         .is_err());
     assert!(engine
-        .create_memory("other", "a", "b", &[], "test", 0.5, 50, None, None, "active")
+        .create_memory(
+            "other",
+            "a",
+            "b",
+            &[],
+            "test",
+            0.5,
+            50,
+            None,
+            None,
+            "active"
+        )
         .is_err());
     assert!(engine
         .create_memory("user", " ", "b", &[], "test", 0.5, 50, None, None, "active")
@@ -272,10 +312,26 @@ fn fts5_filters_pagination_and_export_import() {
     assert_eq!(hits[0].title, "fts bir");
     assert!(hits[0].summary.chars().count() <= 240);
     let page = engine
-        .search_memory(Some("fts5"), Some("experience"), None, Some("active"), "updated_at", 1, 0)
+        .search_memory(
+            Some("fts5"),
+            Some("experience"),
+            None,
+            Some("active"),
+            "updated_at",
+            1,
+            0,
+        )
         .unwrap();
     let page2 = engine
-        .search_memory(Some("fts5"), Some("experience"), None, Some("active"), "updated_at", 1, 1)
+        .search_memory(
+            Some("fts5"),
+            Some("experience"),
+            None,
+            Some("active"),
+            "updated_at",
+            1,
+            1,
+        )
         .unwrap();
     assert_eq!(page.len(), 1);
     assert_eq!(page2.len(), 1);
@@ -312,7 +368,13 @@ fn fts5_filters_pagination_and_export_import() {
 fn import_dry_run_conflict_corrupt_and_hash() {
     let source_root = temp_root();
     let source = MemoryEngine::open(&source_root).unwrap();
-    create(&source, "project", "hedef", "faz 5 bellek", Some("mem-proj-1"));
+    create(
+        &source,
+        "project",
+        "hedef",
+        "faz 5 bellek",
+        Some("mem-proj-1"),
+    );
     source
         .export_memories(&source_root.join("pack.json"), None, Some(&source_root))
         .unwrap();
@@ -325,7 +387,10 @@ fn import_dry_run_conflict_corrupt_and_hash() {
         .unwrap();
     assert!(dry.dry_run);
     assert_eq!(dry.imported, vec!["mem-proj-1".to_string()]);
-    assert!(target.list_memories(Some("project"), Some("active"), 50, 0).unwrap().is_empty());
+    assert!(target
+        .list_memories(Some("project"), Some("active"), 50, 0)
+        .unwrap()
+        .is_empty());
     let done = target
         .import_memories(&target_root.join("pack.json"), false, Some(&target_root))
         .unwrap();
@@ -335,7 +400,10 @@ fn import_dry_run_conflict_corrupt_and_hash() {
         .unwrap();
     assert_eq!(again.conflicts, vec!["mem-proj-1".to_string()]);
     assert_eq!(
-        target.get_memory("mem-proj-1", false, false).unwrap().content,
+        target
+            .get_memory("mem-proj-1", false, false)
+            .unwrap()
+            .content,
         "faz 5 bellek"
     );
 
@@ -355,7 +423,11 @@ fn import_dry_run_conflict_corrupt_and_hash() {
     )
     .unwrap();
     assert!(target
-        .import_memories(&target_root.join("tampered.json"), false, Some(&target_root))
+        .import_memories(
+            &target_root.join("tampered.json"),
+            false,
+            Some(&target_root)
+        )
         .unwrap_err()
         .to_string()
         .contains("SHA-256"));
@@ -370,7 +442,13 @@ fn security_path_sql_and_secrets() {
         .unwrap_err()
         .to_string()
         .contains("traversal"));
-    let record = create(&engine, "user", "guvenli", "parametreli sorgu", Some("mem-safe-1"));
+    let record = create(
+        &engine,
+        "user",
+        "guvenli",
+        "parametreli sorgu",
+        Some("mem-safe-1"),
+    );
     let hits = engine
         .search_memory(
             Some("'; DROP TABLE memories; --"),
@@ -384,7 +462,10 @@ fn security_path_sql_and_secrets() {
         .unwrap();
     assert!(hits.is_empty() || hits.iter().all(|hit| hit.memory_id != "missing"));
     assert_eq!(
-        engine.get_memory(&record.memory_id, false, false).unwrap().title,
+        engine
+            .get_memory(&record.memory_id, false, false)
+            .unwrap()
+            .title,
         "guvenli"
     );
     assert!(engine
@@ -504,7 +585,15 @@ fn python_database_roundtrip_read() {
     let loaded = engine.get_memory("mem-py-1", false, false).unwrap();
     assert_eq!(loaded.content, "rustokuma");
     let hits = engine
-        .search_memory(Some("rustokuma"), Some("user"), None, Some("active"), "updated_at", 10, 0)
+        .search_memory(
+            Some("rustokuma"),
+            Some("user"),
+            None,
+            Some("active"),
+            "updated_at",
+            10,
+            0,
+        )
         .unwrap();
     assert_eq!(hits.len(), 1);
 }
