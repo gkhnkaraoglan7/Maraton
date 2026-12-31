@@ -1,16 +1,16 @@
 """MARATON giriş noktası.
 
-Bu fazda ajan, API sunucusu, model istemcisi veya araç çalıştırılmaz.
+Bu fazda ajan, API sunucusu, model istemcisi veya araç yürütme yoktur.
 """
 
 from __future__ import annotations
 
 
 def main() -> int:
-    """İskeletin çalışır ajan olmadığını bildirir ve çıkar."""
+    """Güvenlik iskeletinin çalışır ajan olmadığını bildirir ve çıkar."""
     print(
-        "MARATON 0.1.0 iskeleti hazır. "
-        "Karar döngüsü, model bağlantısı ve araç yürütme bu fazda yoktur."
+        "MARATON 0.1.0: Policy Engine ve Tool Gateway hazır. "
+        "Karar döngüsü, model bağlantısı ve araç yürütme yoktur."
     )
     return 0
 

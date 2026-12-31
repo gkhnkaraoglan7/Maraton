@@ -2,85 +2,111 @@
 
 Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
-Politika değerleri `config/policy.toml` içindedir. Policy Engine yürütmesi yoktur. Durum: `not_implemented`.
+Politika değerleri `config/policy.toml` içindedir. Bu dosya Faz 4'te gevşetilmemiştir.
 
 ## Merkezi politika
 
-Her araç çağrısı çalıştırılmadan önce Policy Engine tarafından değerlendirilmelidir. Durum: `planned`.
+Her araç çağrısı çalıştırılmadan önce Policy Engine tarafından değerlendirilir. Durum: `verified`.
 
 Zorunlu kontroller:
 
-- Modelin ürettiği komut doğrudan çalıştırılamaz.
-- Araç çağrısının şeması doğrulanır.
-- Araç kayıtlı ve etkin olmalıdır.
-- İzinler ve risk seviyesi kontrol edilir.
-- Onay gerektiren işlem onay alınmadan çalıştırılamaz.
-- Güvenlik kontrolünü atlayan ikinci bir yürütme yolu olamaz.
+| Kontrol | Durum |
+| --- | --- |
+| Modelin ürettiği serbest metin doğrudan çalıştırılamaz | verified |
+| Araç çağrısının şeması doğrulanır | verified |
+| Araç kayıtlı ve etkin olmalıdır | verified |
+| İzinler ve risk seviyesi kontrol edilir | verified |
+| Onay gerektiren işlem onay alınmadan yürütülemez | verified |
+| Güvenlik kontrolünü atlayan ikinci bir yürütme yolu yoktur | verified |
 
-Bu kontrollerin kodu yoktur. Sözleşme olarak belgelenmiştir.
+Policy Engine kararları: `allow`, `deny`, `requires_approval`.
+
+Her karar `decision`, `reason`, `tool_id`, `risk_level`, `required_permissions`, `approval_required` ve `policy_version` taşır.
+
+Kontrol sırası:
+
+1. Araç tanımlı mı?
+2. Araç etkin mi?
+3. Araç risk seviyesi geçerli mi?
+4. Gerekli izinler mevcut mu?
+5. Risk sınıfı yapılandırmada etkin mi?
+6. Kullanıcı onayı gerekiyor mu?
+7. Çağrı verilen politika kapsamında mı?
+
+Bilinmeyen veya hatalı değerler reddedilir. Araç, çağrı sırasında kendi risk seviyesini veya izinlerini değiştiremez. Model politika kararını değiştiremez.
 
 ## Risk sınıfları
 
 | Sıra | Sınıf | Varsayılan | Onay |
 | --- | --- | --- | --- |
 | 1 | `observation` | açık | gerekmez |
-| 2 | `project_change` | açık | önizleme gerekir |
+| 2 | `project_change` | açık | mevcut dosyada gerekmez; önizleme gerekir |
 | 3 | `system_change` | kapalı | gerekir |
 | 4 | `host_control` | kapalı | gerekir |
 | 5 | `external_effect` | kapalı | gerekir |
 | 6 | `destructive` | kapalı | gerekir, önizleme zorunlu |
 
-Host kontrolü, sistem değişikliği, dış dünyada etki ve yıkıcı işlemler varsayılan olarak onay gerektirir. Yapılandırma durumu: `implemented`. Çalışma zamanı zorlaması: `not_implemented`.
+Risk sınıfları `RiskLevel` enum'u ile tutulur. Durum: `verified`.
 
-Bilinmeyen, kayıtsız veya kapalı araçlar reddedilir. Yapılandırma: `unknown_tools = "deny"`.
+Güvenli varsayılanlar:
+
+- Bilinmeyen araç: `deny`
+- Devre dışı araç: `deny`
+- Bilinmeyen risk seviyesi: `deny`
+- Eksik izin: `deny`
+- Host control: `deny`
+- System change: `deny`
+- External effect: `deny`
+- Destructive: `deny`
+- Onay gerektiren ve sınıfı açık işlemde onay yoksa: `requires_approval`
+- Onay doğrulanamıyorsa: `deny`
+
+`project_change` işlemleri ileride yalnızca proje köküyle sınırlandırılmalıdır. Bu, dosya araçları için zorunlu güvenlik gereksinimidir. Bu fazda dosya sistemi aracı yoktur. Durum: `planned`.
 
 ## Onay
 
-- Onay süresi dolarsa işlem reddedilir.
-- Onay, istenen araç ve argümanlarla sınırlıdır.
-- Onay ekranı işlem önizlemesi göstermelidir.
-- Host kontrolü ayrıca kullanıcı oturum izni ister.
+Onay nesnesi `tool_id`, `arguments_hash`, `issued_at`, `expires_at`, `approval_id` ve `single_use` taşır.
 
-Onay arayüzü: `not_implemented`.
+- Onay yalnızca aynı araç ve aynı argüman özeti için geçerlidir.
+- Argüman değişirse onay geçersizdir.
+- Süresi geçmiş onay reddedilir.
+- Tek kullanımlık onay ikinci kez kullanılamaz.
+- Python nesnesinin varlığı tek başına kanıt değildir. Doğrulama `ApprovalProvider` üzerinden yapılır.
+- Sağlayıcı yoksa onay doğrulanamaz ve işlem reddedilir.
+
+Gerçek kullanıcı onay arayüzü: `not_implemented`.
+Onay doğrulama modeli ve test sağlayıcısı: `verified`.
 
 ## Araç güvenliği
 
-- Araçlar yalnızca Tool Registry üzerinden çağrılır.
-- Yeni araç, test ve onay bitene kadar kapalı kalır.
-- Araç kendi başına kabuk, ağ veya host girişi açamaz.
-- Alt ajan doğrudan sistem komutu çalıştırarak politikayı atlayamaz.
+- Araçlar yalnızca Tool Registry ve Tool Gateway üzerinden değerlendirilir.
+- Yeni araç varsayılan olarak kapalıdır.
+- Gateway bu fazda hiçbir araç fonksiyonunu çalıştırmaz.
+- Bütün Gateway sonuçlarında `execution_performed = false` olur.
 
-Durum: `planned`.
+Durum: `verified`.
+
+Gerçek araç yürütmesi: `not_implemented`.
 
 ## API güvenliği
 
 API ileride yalnızca `127.0.0.1` üzerinde dinleyecektir. Yapılandırma: `implemented`. Sunucu: `not_implemented`.
 
-Localhost tek başına güvenlik sınırı değildir. Mimari şunları zorunlu kılar:
-
-- kimlik doğrulama
-- istek doğrulama
-- yetki kontrolü
-- hassas işlemlerde onay
-
-`config/maraton.toml` içinde `auth_required = true` yazılmıştır. Kimlik doğrulama kodu yoktur. Durum: `planned`.
+Localhost tek başına güvenlik sınırı değildir. Kimlik doğrulama kodu: `not_implemented`.
 
 ## Denetim, önizleme, geri alma
 
 | Özellik | Durum |
 | --- | --- |
-| Denetim kaydı dizini `data/audit/` | implemented |
-| Denetim kaydı yazımı | not_implemented |
+| Denetim kaydı modeli | implemented |
+| Bellek içi denetim arayüzü | verified |
+| Ham argümanların kayda yazılmaması | verified |
+| Kalıcı SQLite veya dosya denetim yazımı | not_implemented |
 | İşlem önizlemesi | not_implemented |
 | Proje dosyası geri alma | planned |
-| Host GUI için genel geri alma | yok; host işlemleri küçük adımlı olmalıdır |
+
+Denetim kaydı alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `reason`, `approval_required`, `execution_performed`.
 
 ## Yeniden deneme güvenliği
 
-- Zaman aşımına uğrayan araç otomatik tekrar çalıştırılmaz.
-- Tekrar öncesi yan etki ve idempotency kontrol edilir.
-- Belirsiz sonuçta önce mevcut durum doğrulanır.
-- Çökme sonrası açık görevler kurtarılabilir olmalıdır.
-- Aynı yan etkiyi iki kez üretebilecek kontrolsüz retry yasaktır.
-
-`config/models.toml` içinde `retry_on_timeout = false` ve `retry_tool_side_effects = false` yazılmıştır. Yürütücü: `not_implemented`.
+Yürütücü olmadığı için yeniden deneme de yoktur. Kontrolsüz retry yasağı sözleşme olarak durur. Durum: `planned`.

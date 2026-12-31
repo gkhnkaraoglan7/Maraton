@@ -12,16 +12,20 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Bu depo **Faz 3 iskeletidir**.
+Bu depo **Faz 4 güvenlik katmanını** içerir.
 
 | Özellik | Durum |
 | --- | --- |
 | Dizin ve paket iskeleti | implemented |
 | Yapılandırma dosyaları | implemented |
 | Mimari dokümanlar | implemented |
+| Policy Engine | verified |
+| Tool Registry | verified |
+| Schema Validator | verified |
+| Onay doğrulama | verified |
+| Tool Gateway karar kapısı | verified |
+| Gerçek araç yürütme | not_implemented |
 | Çalışan karar döngüsü | not_implemented |
-| Policy Engine yürütmesi | not_implemented |
-| Tool Registry yürütmesi | not_implemented |
 | Bellek motoru | not_implemented |
 | Model bağlantısı | not_implemented |
 | Bağımsız doğrulama motoru | not_implemented |
@@ -29,7 +33,7 @@ Bu depo **Faz 3 iskeletidir**.
 | Host kontrolü | not_implemented |
 | Harici ajanlar | not_implemented |
 
-`implemented` bu fazda yalnızca dosya ve dizin iskeletinin var olduğunu belirtir. Ajan davranışı yoktur.
+Gateway çağrıları karar üretir. Hiçbir çağrıda araç fonksiyonu çalışmaz.
 
 ## Varsayılan güvenlik duruşu
 
@@ -53,7 +57,13 @@ Localhost tek başına güvenlik sınırı kabul edilmez.
 
 ## Çalıştırma
 
-Bu fazda çalıştırılacak bir ajan yoktur. `python -m maraton` bir sunucu veya model başlatmaz.
+Bu fazda çalıştırılacak bir ajan yoktur. `python -m maraton` bir sunucu, model veya araç başlatmaz.
+
+Testler:
+
+```bash
+python3 -m pytest tests/unit tests/security
+```
 
 ## Belgeler
 

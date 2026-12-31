@@ -2,85 +2,71 @@
 
 Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
-Bütün araçlar merkezi Tool Registry üzerinden yönetilir. Registry kodu: `not_implemented`. Paket dizini `src/maraton/tools/`: `implemented` (iskelet).
+Bütün araçlar merkezi Tool Registry üzerinden yönetilir. Registry: `verified`.
 
 ## Kayıt alanları
 
-Her araç ileride şu bilgileri taşır:
-
-| Alan | Anlam |
+| Alan | Durum |
 | --- | --- |
-| `tool_id` | Benzersiz kimlik |
-| `name` | Görünen ad |
-| `description` | Modelin seçeceği açıklama |
-| `input_schema` | Girdi JSON Schema |
-| `output_schema` | Çıktı şeması; tasarımda yer alır |
-| `permissions` | Gerekli izinler |
-| `risk_level` | Altı risk sınıfından biri |
-| `timeout` | Süre sınırı |
-| `enabled` | Etkinlik |
-| `verification_method` | Sonuç nasıl doğrulanır |
-| `idempotency_behavior` | Tekrarın yan etkisi |
+| `tool_id` | verified |
+| `name` | verified |
+| `description` | verified |
+| `input_schema` | verified |
+| `output_schema` | verified |
+| `permissions` | verified |
+| `risk_level` | verified |
+| `timeout_seconds` | implemented |
+| `enabled` | verified |
+| `verification_method` | implemented |
+| `idempotency_behavior` | verified |
 
-`output_schema` Faz 2 sözleşmesinde vardır ve kayıtta tutulacaktır.
+`idempotency_behavior` değerleri: `idempotent`, `conditional`, `non_idempotent`. Geçersiz değer kayıtta reddedilir.
 
 ## Seçim kuralları
 
-- Model yalnızca kayıtlı ve etkin araçları seçebilir.
-- Kayıtta olmayan araç çağrılamaz.
-- Yeni araç, test ve onay bitene kadar `enabled = false` kalır.
-- Yeni araç eklemek merkezi politikayı değiştirmez.
-- Politika risk sınıfını okur. Araç kendini güvenli ilan edemez.
+- Model yalnızca kayıtlı ve etkin araçları görebilir. Durum: `verified`.
+- Kayıtta olmayan araç çağrılamaz. Durum: `verified`.
+- Yeni araç varsayılan olarak `enabled = false` kalır. Durum: `verified`.
+- Test araçları açıkça etkinleştirilebilir. Durum: `verified`.
+- Aynı `tool_id` ikinci kez kaydedilemez. Durum: `verified`.
+- Dönen tanımlar kopyadır; model tanımı değiştiremez. Durum: `verified`.
+- Yeni araç eklemek merkezi politikayı değiştirmez. Durum: `implemented`.
 
-Durum: `planned`.
+## Şema doğrulama
+
+Desteklenen alt küme: `type`, `properties`, `required`, `additionalProperties`, `enum`, `minimum`, `maximum`, `minLength`, `maxLength`, `items`.
+
+Desteklenmeyen anahtar kayıtta hata verir. Boolean, integer sayılmaz. Durum: `verified`.
 
 ## Çağrı hattı
 
-1. Model araç adı ve argüman üretir.
-2. Ad kayıt defterinde aranır.
-3. Araç yoksa veya kapalıysa çağrı reddedilir.
-4. Argümanlar `input_schema` ile doğrulanır.
-5. Policy Engine izin ve risk kontrolü yapar.
-6. Onay gerekiyorsa yürütme bekler.
-7. Araç kendi zaman aşımı ile çalışır.
-8. Çıktı şeması kontrol edilir.
-9. Verification kanıt ister.
+Tek giriş noktası `ToolGateway.prepare_call`dır.
 
-Bu hat: `not_implemented`.
+1. `tool_id` Registry'de aranır.
+2. Araç etkinliği kontrol edilir.
+3. Argümanlar doğrulanır.
+4. Policy Engine çağrılır.
+5. Onay gerekiyorsa onay kontrol edilir.
+6. Son karar oluşturulur.
 
-Modelin ürettiği serbest metin komut olarak çalıştırılmaz.
+Gateway bu fazda araç fonksiyonunu çağırmaz. `execute` yolu yoktur; çağrılırsa hata verir. Alternatif doğrudan çağrı yolu yoktur.
+
+Sonuç alanları: `status`, `tool_id`, `decision`, `reason`, `validated_arguments`, `approval_id`, `execution_performed`.
+
+Hat durumu: `verified` (karar ve hazırlık). Gerçek yürütme: `not_implemented`.
+
+Modelin ürettiği serbest metin komut olarak çalıştırılmaz. Durum: `verified`.
 
 ## Zaman aşımı ve idempotency
 
-`idempotency_behavior` değerleri planı:
-
-- `idempotent`: aynı çağrı sonucu değiştirmez; durum doğrulandıktan sonra tekrar düşünülebilir.
-- `conditional`: tekrar ancak mevcut durum kontrolünden sonra.
-- `non_idempotent`: otomatik tekrar yasaktır.
-
-Zaman aşımı başarı sayılmaz. Zaman aşımından sonra araç kendiliğinden yeniden çalıştırılmaz. Önce yan etki ve gerçek durum doğrulanır.
-
-Belirsiz sonuç `unknown` kalır. Core bu durumda yeni bir yan etki üretmeden Verification'ı çağırır.
-
-Durum: `planned`.
+Tanım alanları kayıtta tutulur. Zaman aşımına uğrayan aracın yeniden çalıştırılması bu fazda yoktur, çünkü yürütme yoktur. Durum: `planned`.
 
 ## Keşif
 
-Araç keşfi dinamik olacaktır. Core, görevin risk tavanına ve açık izinlere uyan araçların kısa listesini modele verir. Tam şema çağrı anında doğrulanır.
-
-Durum: `planned`.
+Etkin araç listesi Registry'den alınabilir. Core'un görev tavanına göre süzmesi: `not_implemented`.
 
 ## Bağdaştırıcılar
 
-Planlanan katmanlar ayrıdır:
+Dosya, terminal, tarayıcı ve host bağdaştırıcıları yoktur. Durum: `not_implemented`.
 
-- proje dosya sistemi
-- proje terminali
-- tarayıcı
-- host ekranı
-- host fare
-- host klavye
-- pencere keşfi
-- izole konteyner masaüstü
-
-Host katmanları varsayılan kapalıdır. Hiçbir bağdaştırıcı bu fazda yoktur. Durum: `not_implemented`.
+`project_change` dosya araçları ileride proje kökü dışına çıkamaz. Bu gereksinim kayıtlıdır. Dosya aracı: `not_implemented`.
