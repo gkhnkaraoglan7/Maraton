@@ -244,6 +244,10 @@ fn row_to_evidence(row: &rusqlite::Row<'_>) -> rusqlite::Result<Evidence> {
         metadata,
         collector_id: row.get(9)?,
         integrity_status: IntegrityStatus::parse(&row.get::<_, String>(10)?),
-        provenance: EvidenceProvenance::parse(&row.get::<_, String>(11)?),
+        // SQLite provenance metni güvenilir enum'a çevrilmez. Köken collector yeniden doğrulamasıyla kurulur.
+        provenance: {
+            let _claimed = EvidenceProvenance::claimed_label(&row.get::<_, String>(11)?);
+            EvidenceProvenance::Untrusted
+        },
     })
 }

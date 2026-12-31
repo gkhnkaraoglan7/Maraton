@@ -50,7 +50,7 @@ Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanınd
 
 Collector kimliği string olarak yazılmak güven sınırı değildir. Güven, crate içindeki provenance mührüne bağlıdır. Dış çağıran `Evidence` üreterek veya `collector_id` alanını doldurarak güvenilir köken oluşturamaz. `Evidence::trusted` public API değildir.
 
-Kalıcı kayıtta `provenance` saklanır. Eski veya dış kaynaklı kayıt `untrusted` kalır ve `Verified` üretemez.
+Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Canlı command collector yokken kalıcı command provenance `Verified` üretemez. Eski migration kayıtları doğrulanamazsa `Untrusted` kalır.
 
 `model`, `llm` ve `assistant` kaynakları collector kimliği güvenilir görünse bile reddedilir.
 

@@ -5,7 +5,9 @@ pub(crate) enum EvidenceProvenance {
     Untrusted,
     FileCollector,
     StoredCommandCollector,
+    #[allow(dead_code)]
     StoredBrowserCollector,
+    #[allow(dead_code)]
     StoredGuiCollector,
 }
 
@@ -20,13 +22,15 @@ impl EvidenceProvenance {
         }
     }
 
-    pub(crate) fn parse(value: &str) -> Self {
+    /// SQLite metnini denetim için okur. Eşleşen değer güvenilir enum üretmez.
+    pub(crate) fn claimed_label(value: &str) -> &str {
         match value {
-            "file-collector" => Self::FileCollector,
-            "stored-command-collector" => Self::StoredCommandCollector,
-            "stored-browser-collector" => Self::StoredBrowserCollector,
-            "stored-gui-collector" => Self::StoredGuiCollector,
-            _ => Self::Untrusted,
+            "file-collector"
+            | "stored-command-collector"
+            | "stored-browser-collector"
+            | "stored-gui-collector"
+            | "untrusted" => value,
+            _ => "untrusted",
         }
     }
 

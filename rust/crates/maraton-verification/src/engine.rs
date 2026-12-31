@@ -64,12 +64,23 @@ impl VerificationEngine {
 
     pub fn get_evidence(&self, evidence_id: &str) -> Result<Evidence, VerificationError> {
         let evidence = self.store.get_evidence(evidence_id)?;
-        self.ensure_integrity(&evidence)?;
-        Ok(evidence)
+        self.rehydrate_loaded_evidence(evidence)
     }
 
     pub fn list_task_evidence(&self, task_id: &str) -> Result<Vec<Evidence>, VerificationError> {
-        self.store.list_task_evidence(task_id)
+        let items = self.store.list_task_evidence(task_id)?;
+        let mut restored = Vec::new();
+        for item in items {
+            match self.rehydrate_loaded_evidence(item.clone()) {
+                Ok(evidence) => restored.push(evidence),
+                Err(_) => {
+                    let mut untrusted = item;
+                    untrusted.provenance = EvidenceProvenance::Untrusted;
+                    restored.push(untrusted);
+                }
+            }
+        }
+        Ok(restored)
     }
 
     pub fn audit_records(&self) -> Result<Vec<VerificationAuditRecord>, VerificationError> {
@@ -87,7 +98,7 @@ impl VerificationEngine {
             );
         }
 
-        let mut evidence = match self.store.list_task_evidence(&request.task_id) {
+        let mut evidence = match self.list_task_evidence(&request.task_id) {
             Ok(items) => items,
             Err(error) => {
                 let _ = self.audit(&request.task_id, "verification_error", &error.to_string());
@@ -143,7 +154,7 @@ impl VerificationEngine {
                         Vec::new(),
                     );
                 }
-            } else if item.provenance() != EvidenceProvenance::StoredCommandCollector {
+            } else {
                 let _ = self.audit(
                     &request.task_id,
                     "evidence_rejected",
@@ -362,7 +373,13 @@ impl VerificationEngine {
         stdout_contains: Option<&str>,
         evidence: &[Evidence],
     ) -> Result<Vec<String>, VerificationResult> {
-        let _ = self.command_collector.live_collection_supported();
+        if !self.command_collector.live_collection_supported() {
+            return Err(VerificationResult::new(
+                VerificationStatus::NotImplemented,
+                "canlı komut collector yok; kalıcı command provenance tek başına doğrulanamaz",
+                Vec::new(),
+            ));
+        }
         let stored: Vec<&Evidence> = evidence
             .iter()
             .filter(|item| {
@@ -444,6 +461,27 @@ impl VerificationEngine {
         self.ensure_integrity(evidence)?;
         self.revalidate_file_evidence(evidence)?;
         Ok(())
+    }
+
+    fn rehydrate_loaded_evidence(
+        &self,
+        mut evidence: Evidence,
+    ) -> Result<Evidence, VerificationError> {
+        evidence.provenance = EvidenceProvenance::Untrusted;
+        match evidence.evidence_type {
+            EvidenceType::File => {
+                self.ensure_integrity(&evidence)?;
+                self.revalidate_file_evidence(&evidence)?;
+                evidence.provenance = EvidenceProvenance::FileCollector;
+                evidence.collector_id = "file-evidence-collector".into();
+                Ok(evidence)
+            }
+            EvidenceType::CommandOutput
+            | EvidenceType::BrowserSnapshot
+            | EvidenceType::GuiState => Err(VerificationError::Rejected(
+                "kalıcı kayıt collector yeniden doğrulaması olmadan güven kazanamaz".into(),
+            )),
+        }
     }
 
     fn revalidate_file_evidence(&self, evidence: &Evidence) -> Result<(), VerificationError> {
