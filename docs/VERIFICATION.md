@@ -103,7 +103,7 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 ## Bilinçli olarak yok
 
 - Tool sonucunun `verified_success` üretmesi
-- Terminal komutu çalıştırma
+- Model stdout/stderr metninin bağımsız kanıt sayılması
 - Browser açma
 - GUI kontrolü
 - Kanıtsız `Verified`
@@ -112,4 +112,4 @@ Kanıtsız Agent Loop görevi `Completed` kalabilir; bu model cevabıdır, doğr
 - Qwen3.5-9B dışı model
 - Faz 8'in tamamlandığı iddiası
 
-Faz 9 Rust Executor yan etkisiz test araçlarını çalıştırabilir. Bu, Verification Engine'in bağımsızlığını değiştirmez. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir.
+Faz 9 kod/test kabulü tamamlandı. Faz 10 yapılandırılmış terminal komutu çalıştırabilir; bu Verification Engine'i tamamlamaz. `ExecutionResult` ile `VerificationResult` ayrıdır. Process/Command Evidence Collector canlı değildir; `CommandOutput` kuralı `NotImplemented` döner. Exit code 0 görev başarısı değildir. Tool çıktısı tek başına `Verified` veya `verified_success` üretmez. Faz 8 tamamlanmış değildir.

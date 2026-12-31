@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir. Güncel geliştirme fazı Faz 9'dur. Faz 8 tamamlanmış sayılmaz.
+Bu belge Faz 7 Agent Loop sözleşmesidir. Model akıl yürütür. MARATON Core görev yaşam döngüsünü yönetir. Güncel geliştirme fazı Faz 10'dur. Faz 8 tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı. Faz 10 kod/test uygulandı; canlı doğrulama yok.
 
 Kod, test ve canlı doğrulama ayrı durumlardır. Canlı Qwen3.5-9B bağlantısı doğrulanmamıştır. Mock testlerin geçmesi `live_verified` anlamına gelmez.
 
@@ -15,8 +15,9 @@ Kod, test ve canlı doğrulama ayrı durumlardır. Canlı Qwen3.5-9B bağlantıs
 | Policy Engine | Araç izni ve risk kararı | implemented |
 | Tool Gateway | Çağrıyı hazırlar; `invoke_call` ile Executor'a verir | implemented, tested |
 | Verification Engine | Bağımsız kanıt | Faz 8 `in_progress`; kod ve testler gelişiyor; canlı doğrulama yok; faz tamamlanmış değil |
-| Tool Executor | İzinli test handler'ını çalıştırır | implemented, tested; canlı Qwen yok |
-| Terminal, browser, GUI adaptörleri | Sonraki fazlar | not_implemented |
+| Tool Executor | İzinli handler'ı çalıştırır | implemented, tested; canlı Qwen yok |
+| Terminal / OS araçları | Yapılandırılmış komut ve proje dosya/süreç/uygulama gözlemi | Faz 10 kod/test; canlı doğrulama yok |
+| Browser, GUI adaptörleri | Faz 11 ve Faz 12 | not_implemented |
 
 Python sabit görev rotaları karar merkezi değildir.
 
@@ -96,7 +97,7 @@ Model risk veya izin belirleyemez. Gateway atlanamaz. Executor handler öncesind
 
 ## Test ve canlı doğrulama
 
-Deterministik testler `test-support` ve scripted `ModelClient` kullanır. Gerçek ağ, model, terminal veya host işlemi yoktur.
+Deterministik testler `test-support` ve scripted `ModelClient` kullanır. Faz 10 Agent Loop testi scripted model ile `terminal.run` çağırır; canlı Qwen veya host `live_verified` sayılmaz.
 
 Agent Loop kod/test durumu: `tested`. Canlı Qwen Agent Loop: `not_implemented` / yapılmadı. `live_verified` değildir.
 

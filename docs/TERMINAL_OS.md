@@ -1,0 +1,81 @@
+# MARATON Terminal ve İşletim Sistemi
+
+Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
+
+Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Faz 10 `live_verified` değildir. Faz 8 geliştirme aşamasındadır. Faz 11 Browser ve Faz 12 GUI başlatılmadı.
+
+## Amaç
+
+Qwen hedefi anlar, yapılandırılmış araç çağrısı üretir ve sonucu değerlendirir. Core kararı doğrular, Registry/şema/Policy kontrolünü uygular ve Gateway üzerinden Executor'ı çalıştırır. Python sabit komut yönlendirmesi karar merkezi değildir.
+
+## Terminal Execution Engine
+
+Komut modeli serbest shell metni değildir:
+
+- `executable`
+- `argv`
+- `working_directory`
+- `environment`
+- `timeout`
+- `output_limit`
+- `operation_id`
+
+Çalıştırma doğrudan executable + argv iledir. `sh -c`, `bash -c` ve shell birleştirmesi yoktur.
+
+Yakalananlar: stdout, stderr, exit code, süre, pid, timeout, cancellation, kesilme bayrakları, hata kategorisi, termination durumu.
+
+Timeout veya iptalde süreç grubuna önce `SIGTERM`, gerekirse `SIGKILL` gönderilir. Süreç hâlâ duruyorsa sonuç `uncertain` / `termination_uncertain` olur; çalışıyormuş gibi gizlenmez.
+
+stdout/stderr belleğe sınırsız alınmaz. Limit aşılırsa çıktı kesilir ve `stdout_truncated` / `stderr_truncated` true olur.
+
+## İlk komut kapsamı
+
+Gözlem allowlist: `pwd`, `ls`, `cat`, `find`, `stat`, `file`, `which`, `whereis`, `uname`, `whoami`, `id`, `date`, `df`, `free`, `uptime`, `ps`, `lscpu`, `lsblk`, `ip`, `ss`.
+
+`ls`/`cat`/`find`/`stat`/`file` yol argümanları proje köküne bağlanır. `find` için varsayılan `-maxdepth 8` uygulanır; `-exec` ve silme bayrakları reddedilir. `ip` değiştirici alt komutları reddedilir.
+
+Executable yalnızca güvenilir sistem dizinlerinden çözülür. Canonical hedef `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`, `/usr/lib`, `/lib` gibi sistem öneklerinde kalmalıdır. Kullanıcı `PATH` değerine güvenilmez. Komut yoksa sahte çıktı üretilmez.
+
+## Dosya araçları
+
+- `fs.list_directory`
+- `fs.read_file`
+- `fs.file_metadata`
+- `fs.search_files`
+- `fs.create_directory`
+- `fs.write_file`
+- `fs.move_file`
+- `fs.copy_file`
+- `fs.delete_file`
+
+Kapsam Core bellek/proje köküdür. Traversal, canonical kaçış ve symlink ile kök dışına çıkış reddedilir. Binary dosya metin gibi okunmaz. Büyük dosya sınırlı okunur. `fs.write_file` `preview=true` ile diff üretir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur.
+
+## Süreç, uygulama, paket
+
+Süreç gözlemi: `process.list`, `process.detail`, `process.status`, `process.resources`, `process.exists`.
+
+Kapalı yüksek risk: `process.kill`, `service.change`, paket kurulum/kaldırma, sistem yapılandırması, sudo/root.
+
+Uygulama keşfi PATH ve desktop entry tarar. Bulunamazsa `application_not_found` döner. GUI ile uygulama açılmaz.
+
+`package.inspect` / `dependency.inspect` okur. `package.preview` ve `config.preview` kurulumu veya yapılandırmayı uygulamaz.
+
+## Policy ve verification
+
+Bütün araçlar Registry'dedir: input/output schema, permissions, risk_level, timeout, idempotency_behavior, enabled. Kayıt varsayılan kapalıdır; güvenli gözlem araçları açıkça etkinleştirilir.
+
+Policy Engine tek karar merkezidir. Model risk belirleyemez, izin ekleyemez, onay üretemez, araç açamaz, Gateway'i atlayamaz.
+
+Execution audit ve idempotency Faz 9 deposunu kullanır. Tool sonucu `verified_success` üretmez. Command collector canlı olmadığı için doğrulama `NotImplemented` kalır.
+
+## Durum
+
+| Alan | Kod | Test | Canlı doğrulama |
+| --- | --- | --- | --- |
+| Terminal Execution Engine | implemented | tested | yapılmadı |
+| Dosya scope güvenliği | implemented | tested | yapılmadı |
+| Süreç gözlemi | implemented | tested | yapılmadı |
+| Uygulama keşfi | implemented | tested | yapılmadı |
+| Paket/yapılandırma preview | implemented | tested | yapılmadı |
+| Paket kurulumu / servis / kill / GUI açma | not_implemented | — | yapılmadı |
+| Faz 10 genel | kod/test uygulandı | 26 kabul testi | `live_verified` değil |

@@ -9,6 +9,7 @@ description = "MARATON Tool Registry, schema validation, discovery, Gateway and 
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+libc.workspace = true
 maraton-policy = { path = "../maraton-policy" }
 rusqlite.workspace = true
 serde.workspace = true

@@ -198,8 +198,12 @@ impl ToolExecutor {
             HandlerOutcome::Failed(message) => {
                 result.status = ExecutionStatus::Failed;
                 result.reason = "handler_failed".into();
-                result.error = Some(message);
-                result.error_category = Some("handler".into());
+                result.error = Some(message.clone());
+                result.error_category = Some(if message.starts_with("uncertain:") {
+                    "termination_uncertain".into()
+                } else {
+                    "handler".into()
+                });
                 result.execution_performed = false;
                 result.side_effect_state = "possible".into();
             }
@@ -305,6 +309,10 @@ async fn run_with_limits(
                     match outcome {
                         Ok(Ok(value)) => HandlerOutcome::Succeeded(value),
                         Ok(Err(HandlerError::Cancelled)) => HandlerOutcome::Cancelled,
+                        Ok(Err(HandlerError::TimedOut)) => HandlerOutcome::TimedOut,
+                        Ok(Err(HandlerError::Uncertain(message))) => {
+                            HandlerOutcome::Failed(format!("uncertain:{message}"))
+                        }
                         Ok(Err(HandlerError::Failed(message))) => HandlerOutcome::Failed(message),
                         Err(_) => HandlerOutcome::TimedOut,
                     }
@@ -317,6 +325,10 @@ async fn run_with_limits(
                 Ok(Ok(value)) => HandlerOutcome::Succeeded(value),
                 Ok(Err(HandlerError::Cancelled)) => {
                     HandlerOutcome::Failed("uncancellable handler iptal bildiremez".into())
+                }
+                Ok(Err(HandlerError::TimedOut)) => HandlerOutcome::TimedOut,
+                Ok(Err(HandlerError::Uncertain(message))) => {
+                    HandlerOutcome::Failed(format!("uncertain:{message}"))
                 }
                 Ok(Err(HandlerError::Failed(message))) => HandlerOutcome::Failed(message),
                 Err(_) => HandlerOutcome::TimedOut,
@@ -433,7 +445,20 @@ fn idempotency_key(request: &InvokeRequest, arguments: &Value) -> String {
 fn redacted_result_json(result: &ExecutionResult) -> String {
     let mut stored = result.clone();
     stored.gateway.validated_arguments = None;
+    if let Some(output) = stored.output.as_mut() {
+        redact_output(output);
+    }
     serde_json::to_string(&stored).unwrap_or_else(|_| "{}".into())
+}
+
+fn redact_output(output: &mut Value) {
+    if let Some(object) = output.as_object_mut() {
+        for key in ["stdout", "stderr", "content", "detail"] {
+            if let Some(Value::String(text)) = object.get_mut(key) {
+                *text = crate::os_scope::redact_secrets(text);
+            }
+        }
+    }
 }
 
 fn base_result(

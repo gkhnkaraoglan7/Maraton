@@ -84,13 +84,28 @@ impl ToolRegistry {
         &mut self,
         tool_id: &str,
     ) -> Result<ToolDefinition, ToolDefinitionError> {
+        self.set_enabled(tool_id, true)
+    }
+
+    pub fn disable_for_tests(
+        &mut self,
+        tool_id: &str,
+    ) -> Result<ToolDefinition, ToolDefinitionError> {
+        self.set_enabled(tool_id, false)
+    }
+
+    fn set_enabled(
+        &mut self,
+        tool_id: &str,
+        enabled: bool,
+    ) -> Result<ToolDefinition, ToolDefinitionError> {
         let current = self
             .get(tool_id)
             .map_err(|_| ToolDefinitionError(tool_id.to_string()))?;
-        let mut enabled = current;
-        enabled.enabled = true;
-        self.tools.insert(tool_id.to_string(), enabled.clone());
-        Ok(enabled.public_copy())
+        let mut stored = current;
+        stored.enabled = enabled;
+        self.tools.insert(tool_id.to_string(), stored.clone());
+        Ok(stored.public_copy())
     }
 
     pub fn get(&self, tool_id: &str) -> Result<ToolDefinition, ToolNotFoundError> {

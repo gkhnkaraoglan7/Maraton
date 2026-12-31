@@ -76,8 +76,8 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - Gerçek araç yürütmesi, terminal, browser ve GUI kontrolü bu fazda kapalı kalır.
 
 Faz 9 – Real Tool Execution Engine
-Durum: kod ve test kabulü üzerinde çalışıldı; canlı Qwen doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır.
-Kod: Rust Core → Gateway → Policy → Executor → Tool Result zinciri vardır. Test: güvenli test handler'ları ile birim/güvenlik testleri vardır. Canlı doğrulama: yapılmadı.
+Durum: kod ve test kabulü tamamlandı. Canlı Qwen doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır.
+Kod: Rust Core → Gateway → Policy → Executor → Tool Result zinciri vardır. Test: güvenli test handler'ları ile birim/güvenlik testleri geçti. Canlı doğrulama: yapılmadı.
 
 Mevcut karar veren Gateway'in gerçek araç çalıştırma altyapısına dönüştürülmesi.
 - Tool Executor.
@@ -114,15 +114,18 @@ Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli b
 
 BÖLÜM 3 – Bilgisayar ve internet kullanımı
 Faz 10 – Terminal & Operating System Intelligence
-Durum: planlandı.
-- Terminal komutları.
-- Dosya ve klasör yönetimi.
-- İşlem ve servis yönetimi.
-- Sistem bilgisi edinme.
-- Uygulama keşfi.
-- Yazılım yükleme ve yapılandırma.
-- Ortam değişkenleri ve bağımlılık yönetimi.
-- Sistem hatalarını araştırma ve çözme.
+Durum: kod ve test uygulandı. Canlı Qwen/terminal doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 11 ve Faz 12 başlatılmadı.
+Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçları, süreç gözlemi, uygulama keşfi ve paket/yapılandırma önizlemesi Core → Gateway → Policy → Executor zincirine eklendi. Model serbest metni shell'e verilmez; `sh -c` / `bash -c` yoktur. Test: 26 kabul testi geçti. Canlı doğrulama: yapılmadı.
+Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, sudo/root, servis değiştirme, süreç sonlandırma, GUI uygulama açma, browser kontrolü.
+
+- Terminal komutları. Kod/test: yapılandırılmış executable + argv. Canlı: yapılmadı.
+- Dosya ve klasör yönetimi. Kod/test: proje kökü, traversal ve symlink koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
+- İşlem ve servis yönetimi. Kod/test: süreç gözlemi. Sonlandırma ve servis değişikliği kapalı.
+- Sistem bilgisi edinme. Kod/test: allowlist gözlem komutları.
+- Uygulama keşfi. Kod/test: PATH ve desktop entry. GUI açma Faz 12'dedir.
+- Yazılım yükleme ve yapılandırma. Kod/test: inspect/preview. Gerçek kurulum kapalı.
+- Ortam değişkenleri ve bağımlılık yönetimi. Kod/test: PATH kullanıcı değerine güvenilmez; bağımlılık inspect vardır.
+- Sistem hatalarını araştırma ve çözme. Kod/test: yapılandırılmış hata kategorileri. Otomatik onarım yoktur.
 Faz 11 – Browser Intelligence
 Durum: planlandı.
 - Firefox kontrolü.
@@ -354,8 +357,9 @@ Temel altyapı	0–5.5	Core, Rust, hafıza, politika	tamamlandı
 Temel altyapı	6	Yerel Qwen ModelClient	kod tamamlandı; canlı Qwen doğrulaması bekliyor
 Merkezi beyin	7	Planlama ve Agent Loop	kod ve testler tamamlandı; canlı Qwen Agent Loop doğrulaması bekliyor
 Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında
-Merkezi beyin	9	Gerçek araç yürütme	kod/test uygulandı; canlı Qwen doğrulaması bekliyor
-Bilgisayar kullanımı	10–12	Terminal, Firefox, GUI	planlandı
+Merkezi beyin	9	Gerçek araç yürütme	kod/test kabulü tamam; canlı Qwen doğrulaması bekliyor
+Bilgisayar kullanımı	10	Terminal ve işletim sistemi	kod/test uygulandı; canlı doğrulama bekliyor
+Bilgisayar kullanımı	11–12	Firefox, GUI	planlandı; tamamlanmış değil
 Hafıza ve öğrenme	13–17	Gelişen hafıza, skill, tool, araştırma, deneyim	planlandı
 Öz gelişim	18–19	Kendini analiz etme ve geliştirme	planlandı
 Sürekli çalışma	20–22	Kalıcı görevler, alt ajanlar, multimodal	planlandı

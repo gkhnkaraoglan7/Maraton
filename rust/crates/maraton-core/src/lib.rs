@@ -24,7 +24,9 @@ use maraton_model::{
     ConversationContext, ModelClient, ModelError, OpenAiCompatibleClient, ValidatedToolCall,
 };
 use maraton_policy::{load_policy_config, PolicyEngine};
-use maraton_tools::{ExecutionCancel, GatewayResult, ToolGateway, ToolHandler, ToolRegistry};
+use maraton_tools::{
+    install_os_catalog, ExecutionCancel, GatewayResult, ToolGateway, ToolHandler, ToolRegistry,
+};
 use maraton_verification::{VerificationEngine, VerificationRule};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -97,6 +99,7 @@ impl MaratonCore {
         gateway
             .open_execution_audit(memory_root)
             .map_err(CoreError::Task)?;
+        install_os_catalog(&mut gateway, memory_root).map_err(CoreError::Task)?;
         let memory =
             MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
         let verifier = VerificationEngine::open(memory_root)

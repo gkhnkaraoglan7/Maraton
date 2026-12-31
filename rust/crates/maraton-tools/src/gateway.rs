@@ -27,6 +27,7 @@ pub struct ToolGateway {
     audit: Rc<RefCell<InMemoryAuditSink>>,
     executor: ToolExecutor,
     execution_audit: Option<Box<dyn ExecutionAuditStore>>,
+    os_runtime: Option<std::sync::Arc<std::sync::Mutex<crate::terminal::TerminalRuntime>>>,
 }
 
 pub trait ApprovalProviderMut: ApprovalProvider {
@@ -58,6 +59,7 @@ impl ToolGateway {
             audit: Rc::new(RefCell::new(InMemoryAuditSink::new())),
             executor: ToolExecutor::new(),
             execution_audit: None,
+            os_runtime: None,
         }
     }
 
@@ -72,8 +74,34 @@ impl ToolGateway {
         self
     }
 
+    pub fn set_execution_audit(&mut self, store: Box<dyn ExecutionAuditStore>) {
+        self.execution_audit = Some(store);
+    }
+
     pub fn register_handler(&mut self, tool_id: &str, handler: Arc<dyn ToolHandler>) {
         self.executor.register_handler(tool_id, handler);
+    }
+
+    pub fn set_os_runtime(
+        &mut self,
+        runtime: std::sync::Arc<std::sync::Mutex<crate::terminal::TerminalRuntime>>,
+    ) {
+        self.os_runtime = Some(runtime);
+    }
+
+    pub fn allow_test_executable(
+        &self,
+        name: &str,
+        path: std::path::PathBuf,
+    ) -> Result<(), String> {
+        let Some(runtime) = &self.os_runtime else {
+            return Err("os runtime yok".into());
+        };
+        runtime
+            .lock()
+            .expect("runtime")
+            .allow_test_executable(name, path);
+        Ok(())
     }
 
     pub fn execution_audit_records(

@@ -18,6 +18,10 @@ pub enum HandlerError {
     Failed(String),
     #[error("handler iptali gözlemledi")]
     Cancelled,
+    #[error("handler zaman aşımına uğradı")]
+    TimedOut,
+    #[error("{0}")]
+    Uncertain(String),
 }
 
 #[derive(Debug, Clone)]

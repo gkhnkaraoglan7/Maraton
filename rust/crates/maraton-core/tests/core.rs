@@ -69,8 +69,12 @@ fn core_injects_configured_client_without_execution() {
         )
         .unwrap();
     let catalog = core.model_tool_catalog(std::collections::HashSet::from(["observe".into()]));
-    assert_eq!(catalog.len(), 1);
-    assert_eq!(catalog[0]["function"]["name"], "observe.status");
+    assert!(catalog
+        .iter()
+        .any(|item| item["function"]["name"] == "observe.status"));
+    assert!(catalog
+        .iter()
+        .any(|item| item["function"]["name"] == "terminal.run"));
     let hidden = core.model_tool_catalog(std::collections::HashSet::new());
     assert!(hidden.is_empty());
     assert!(core

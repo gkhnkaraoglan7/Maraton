@@ -13,7 +13,8 @@ Kararını mümkünse şu JSON biçimlerinden biriyle ver:
 {\"decision\":\"continue_planning\",\"plan\":{\"steps\":[{\"id\":\"1\",\"description\":\"...\"}]}}
 {\"decision\":\"needs_user_input\",\"question\":\"...\"}
 Araç gerekiyorsa yapılandırılmış tool_calls kullan. Serbest metin nihai cevap da kabul edilir.
-Araç sonucu gelmeden nihai başarı ilan etme.";
+Terminal komutunu serbest metin olarak verme. executable ve argv ayrı alanlar olmalıdır.
+Araç sonucu gelmeden nihai başarı ilan etme. Exit code tek başına doğrulanmış başarı değildir.";
 
 pub fn agent_system_prompt() -> &'static str {
     AGENT_SYSTEM_PROMPT

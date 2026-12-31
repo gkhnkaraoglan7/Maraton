@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`. Eski `verified` kayıtları Python güvenlik katmanının önceki doğrulamasını korur. `planned` henüz başlanmamış işi gösterir. Kod, test ve canlı doğrulama ayrı durumlardır.
 
-Bu belge güncel geliştirme fazı olan Faz 9 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test zinciri vardır; canlı Qwen doğrulaması yapılmamıştır. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. Shell, browser ve GUI adaptörleri bu fazda yoktur.
+Bu belge güncel geliştirme fazı olan Faz 10 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 9 kod/test kabulü tamamlandı; canlı Qwen doğrulaması yapılmamıştır. Faz 10 kod/test uygulandı; canlı doğrulama yapılmamıştır. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. Browser ve GUI adaptörleri yoktur. Terminal komutları serbest shell metniyle çalışmaz.
 
 Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi. Rust varsayılan runtime yapılmadı.
 
@@ -32,7 +32,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 | --- | --- | --- | --- |
 | Core | not_implemented | `maraton-core` | implemented, tested (Agent Loop; üretim Qwen istemcisi; test DI yalnızca `test-support`; canlı model doğrulaması yok) |
 | Policy | verified | `maraton-policy` | implemented |
-| Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor; canlı Qwen yok) |
+| Tools / Gateway | verified (karar kapısı) | `maraton-tools` | implemented, tested (Registry, Gateway, Executor, terminal/OS araçları; canlı Qwen yok) |
 | Memory | verified | `maraton-memory` | implemented |
 | Model | not_implemented | `maraton-model` | implemented (Qwen3.5-9B / llama.cpp istemcisi; kod tamamlandı; canlı bağlantı doğrulanmadı) |
 | Verification | not_implemented | `maraton-verification` | Faz 8 geliştirme aşamasında (motor, evidence, dosya collector ve depo üzerinde çalışılıyor; canlı browser/GUI/process collector yok; faz tamamlanmış değil) |
@@ -186,7 +186,7 @@ Bellek motoru bağımsız çalışır. Konuşma bağlamı bellek kayıtlarından
 
 Rutin bellek işlemleri onay istemez. Yüksek etkili araç çağrıları Policy Engine üzerinden kalır.
 
-Gerçek araç yürütmesi Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`; Python Gateway hâlâ hazırlık kapısıdır. Shell, browser ve GUI adaptörleri `not_implemented`.
+Gerçek araç yürütmesi Gateway arkasındaki Executor'dadır. Durum: Rust kod/test `implemented`, `tested`; Python Gateway hâlâ hazırlık kapısıdır. Terminal/OS araçları Faz 10 kod/test kapsamındadır. Browser ve GUI adaptörleri `not_implemented`.
 
 ## Karar döngüsü
 
@@ -223,7 +223,7 @@ Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 
 Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Command collector henüz canlı değildir; `CommandOutput` kuralı saklanmış çıktı olsun olmasın `NotImplemented` üretir. Kalıcı command provenance `Verified` üretemez.
 
-Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç çağrısı `live_verified` değildir. Verification Engine bağımsız kalır; tool sonucu `verified_success` üretmez.
+Gerçek araç yürütmesi: Rust Executor `implemented`, `tested`. `execution_enabled()` true olur. Canlı Qwen araç çağrısı `live_verified` değildir. Faz 10 terminal sonucu ExecutionResult üretir; VerificationResult ayrı kalır. Command collector canlı olmadığı için `CommandOutput` kuralı `NotImplemented` döner. Tool sonucu `verified_success` üretmez.
 
 ## Araç yürütme
 
@@ -244,4 +244,4 @@ Idempotency anahtarı handler öncesinde `BEGIN IMMEDIATE` transaction ve `PRIMA
 
 Host kontrolü varsayılan kapalıdır ve Policy Engine tarafından reddedilir. Durum: `verified`.
 
-Host bağdaştırıcıları: `not_implemented`.
+Host bağdaştırıcıları: süreç sonlandırma, servis değiştirme, sudo/root ve paket kurulumu `not_implemented` / kapalı. Gözlem amaçlı süreç, uygulama ve paket inspect araçları Faz 10 kod/test kapsamındadır. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).

@@ -63,7 +63,7 @@ Güvenli varsayılanlar:
 - Onay gerektiren ve sınıfı açık işlemde onay yoksa: `requires_approval`
 - Onay doğrulanamıyorsa: `deny`
 
-`project_change` işlemleri ileride yalnızca proje köküyle sınırlandırılmalıdır. Bu, dosya araçları için zorunlu güvenlik gereksinimidir. Bu fazda dosya sistemi aracı yoktur. Durum: `planned`.
+`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, canonical path ve symlink kaçışı reddedilir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı doğrulama yok.
 
 ## Onay
 
@@ -92,7 +92,15 @@ Onay doğrulama modeli ve test sağlayıcısı: `verified`.
 - Handler çağrısı `handler_invoked` ile ayrıca izlenir. Audit yazımı başarısız olsa bile çalışmış handler çalışmamış gibi gösterilmez.
 - Idempotency rezervasyonu handler öncesinde SQLite unique constraint ve immediate transaction ile alınır. Eşzamanlı ikinci çağrı handler çalıştıramaz.
 
-Durum: Policy/Gateway karar kapısı `verified`. Rust Executor kod/test `implemented`, `tested`. Canlı Qwen yürütmesi `live_verified` değildir.
+Durum: Policy/Gateway karar kapısı `verified`. Rust Executor kod/test `implemented`, `tested`. Faz 10 terminal/OS araçları Registry'ye kayıtlıdır ve varsayılan kapalı kayıttan sonra yalnızca açıkça etkinleştirilen güvenli araçlar çalışır. Model risk, izin, onay veya enabled değiştiremez. Canlı Qwen yürütmesi `live_verified` değildir.
+
+Terminal güvenliği:
+- Serbest metin ve `sh -c` / `bash -c` yoktur.
+- Executable adı yol veya shell metakarakteri taşıyamaz.
+- PATH kullanıcı değerine bırakılmaz; güvenilir sistem dizinleri kullanılır.
+- stdout/stderr boyut sınırı vardır; kesilme işaretlenir.
+- Timeout ve iptalde süreç grubu sonlandırılır; sonlandırılamazsa sonuç belirsiz kalır.
+- Audit çıktısında sır benzeri alanlar redakte edilir.
 
 Model `tool_calls` üretse bile bu tek başına yürütme değildir. Core çağrıları doğrular, Gateway karar üretir, Executor yalnızca izinli çağrıyı çalıştırır.
 
@@ -175,7 +183,7 @@ Localhost tek başına güvenlik sınırı değildir. Kimlik doğrulama kodu: `n
 | Bellek içi denetim arayüzü | verified |
 | Ham argümanların kayda yazılmaması | verified |
 | Kalıcı SQLite veya dosya denetim yazımı | implemented (execution audit; Memory/Evidence DB kullanılmaz) |
-| İşlem önizlemesi | not_implemented |
+| İşlem önizlemesi | implemented (fs.write_file preview/diff; paket ve yapılandırma preview kurulumu açmaz) |
 | Proje dosyası geri alma | planned |
 
 Karar denetimi alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `reason`, `approval_required`, `execution_performed`.

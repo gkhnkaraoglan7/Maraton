@@ -87,6 +87,12 @@ Core'un görev tavanına göre ek süzmesi: `not_implemented`.
 
 ## Bağdaştırıcılar
 
-Dosya, terminal, tarayıcı ve host bağdaştırıcıları yoktur. Durum: `not_implemented`. Bu fazdaki gerçek handler'lar yan etkisiz test araçlarıdır. Executor ileride Terminal, Browser ve GUI adaptörlerine uygun arayüz taşır; bu adaptörler henüz yazılmamıştır.
+Faz 10 terminal ve OS araçları Registry + Gateway + Policy + Executor zincirindedir. Durum: kod/test `implemented`; canlı doğrulama yok.
 
-`project_change` dosya araçları ileride proje kökü dışına çıkamaz. Bu gereksinim kayıtlıdır. Dosya aracı: `not_implemented`.
+Gözlem araçları açıkça etkinleştirilir: `terminal.run`, `terminal.discover`, `fs.list_directory`, `fs.read_file`, `fs.file_metadata`, `fs.search_files`, `process.*` gözlemleri, `app.*`, `package.inspect`, `dependency.inspect`, `package.preview`, `config.preview`.
+
+Kapalı kalanlar: `fs.write_file`, `fs.create_directory`, `fs.move_file`, `fs.copy_file`, `fs.delete_file`, `process.kill`, `service.change`, `package.install`, `package.remove`, `config.apply`.
+
+Browser ve GUI bağdaştırıcıları yoktur. Durum: `not_implemented`.
+
+`project_change` dosya araçları proje kökü dışına çıkamaz. Yazma önizlemesi `preview=true` ile diff üretir. Silme `destructive` ve varsayılan kapalıdır. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).
