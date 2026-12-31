@@ -146,7 +146,7 @@ fn open_scripted(name: &str, model: ScriptedModel) -> MaratonCore {
 
 fn register_observe(core: &mut MaratonCore) {
     core.gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .register(
             "observe.status",
             "observe.status",
@@ -583,6 +583,29 @@ async fn needs_user_input_is_classified() {
         .unwrap();
     assert_eq!(task.status, TaskStatus::NeedsUserInput);
     assert_eq!(task.last_decision.as_deref(), Some("NeedsUserInput"));
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn free_text_missing_info_question_needs_user_input() {
+    let mut core = open_scripted(
+        "ask-user-text",
+        ScriptedModel::new(vec![Ok(text_response(
+            "Hangi dosyayı okumak istediğinizi bilmiyorum. Lütfen dosya yolunu belirtiniz.",
+        ))]),
+    );
+    let task_id = core.create_task("dosya seç").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::NeedsUserInput);
+    assert_eq!(task.last_decision.as_deref(), Some("NeedsUserInput"));
+    assert!(task
+        .user_question
+        .as_deref()
+        .unwrap_or("")
+        .contains("Hangi"));
     assert!(!task.verified_success);
 }
 
@@ -1164,4 +1187,86 @@ async fn repeated_truncated_output_fails_closed() {
         .as_deref()
         .unwrap_or("")
         .contains("kesilmiş model çıktısı"));
+}
+
+fn register_browser_click(core: &mut MaratonCore) {
+    core.gateway
+        .registry_mut_for_tests()
+        .register(
+            "test.interact",
+            "test.interact",
+            "etkileşim",
+            json!({"type":"object","properties":{"selector":{"type":"string"}},"required":["selector"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}),
+            vec!["observe".into()],
+            "browser_interaction",
+            5.0,
+            "none",
+            "non_idempotent",
+            true,
+        )
+        .unwrap();
+    core.register_tool_handler(
+        "test.interact",
+        std::sync::Arc::new(maraton_tools::test_handlers::EchoOkHandler),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn approval_required_tool_pauses_until_user_approves() {
+    let model = ScriptedModel::new(vec![
+        Ok(tool_response("test.interact", json!({"selector": "#go"}))),
+        Ok(text_response("tıklama tamam")),
+    ]);
+    let mut core = open_scripted("approval-pause", model);
+    register_browser_click(&mut core);
+    let task_id = core.create_task("tıkla").unwrap();
+    let paused = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.status, TaskStatus::AwaitingApproval);
+    assert!(paused.pending_approval_id.is_some());
+    assert!(paused
+        .execution_results
+        .iter()
+        .all(|item| !item.handler_invoked));
+    assert!(!paused.verified_success);
+    let approval_id = paused.pending_approval_id.clone().unwrap();
+    assert!(core.approve_task(&task_id, "appr-forged").is_err());
+    core.approve_task(&task_id, &approval_id).unwrap();
+    let done = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(done.status, TaskStatus::Completed);
+    assert!(done
+        .execution_results
+        .iter()
+        .any(|item| item.handler_invoked && item.tool_id == "test.interact"));
+    assert!(!done.verified_success);
+}
+
+#[tokio::test]
+async fn approval_cannot_be_replayed_or_minted_by_model() {
+    let model = ScriptedModel::new(vec![Ok(tool_response(
+        "test.interact",
+        json!({"selector": "#go"}),
+    ))]);
+    let mut core = open_scripted("approval-replay", model);
+    register_browser_click(&mut core);
+    let task_id = core.create_task("tıkla").unwrap();
+    let paused = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    let approval_id = paused.pending_approval_id.clone().unwrap();
+    core.approve_task(&task_id, &approval_id).unwrap();
+    let after = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_ne!(after.status, TaskStatus::AwaitingApproval);
+    assert!(core.approve_task(&task_id, &approval_id).is_err());
 }

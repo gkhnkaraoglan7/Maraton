@@ -10,6 +10,7 @@ pub enum RiskLevel {
     HostControl,
     ExternalEffect,
     Destructive,
+    BrowserInteraction,
 }
 
 impl RiskLevel {
@@ -21,6 +22,7 @@ impl RiskLevel {
             "host_control" => Some(Self::HostControl),
             "external_effect" => Some(Self::ExternalEffect),
             "destructive" => Some(Self::Destructive),
+            "browser_interaction" => Some(Self::BrowserInteraction),
             _ => None,
         }
     }
@@ -33,10 +35,11 @@ impl RiskLevel {
             Self::HostControl => "host_control",
             Self::ExternalEffect => "external_effect",
             Self::Destructive => "destructive",
+            Self::BrowserInteraction => "browser_interaction",
         }
     }
 
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         [
             Self::Observation,
             Self::ProjectChange,
@@ -44,6 +47,7 @@ impl RiskLevel {
             Self::HostControl,
             Self::ExternalEffect,
             Self::Destructive,
+            Self::BrowserInteraction,
         ]
     }
 }

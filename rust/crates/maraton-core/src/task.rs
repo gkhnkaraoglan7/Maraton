@@ -19,6 +19,7 @@ pub enum TaskStatus {
     Failed,
     Cancelled,
     NeedsUserInput,
+    AwaitingApproval,
 }
 
 impl TaskStatus {
@@ -27,7 +28,7 @@ impl TaskStatus {
     }
 
     pub fn is_paused(self) -> bool {
-        matches!(self, Self::NeedsUserInput)
+        matches!(self, Self::NeedsUserInput | Self::AwaitingApproval)
     }
 }
 
@@ -92,6 +93,11 @@ pub struct Task {
     pub(crate) used_call_ids: std::collections::HashSet<String>,
     pub(crate) last_tool_fingerprint: Option<String>,
     pub(crate) repeated_tool_calls: u32,
+    pub pending_approval_id: Option<String>,
+    pub pending_tool_id: Option<String>,
+    pub pending_call_id: Option<String>,
+    pub pending_arguments: Option<Value>,
+    pub granted_approval_id: Option<String>,
 }
 
 impl Task {
@@ -150,6 +156,11 @@ impl Task {
             used_call_ids: std::collections::HashSet::new(),
             last_tool_fingerprint: None,
             repeated_tool_calls: 0,
+            pending_approval_id: None,
+            pending_tool_id: None,
+            pending_call_id: None,
+            pending_arguments: None,
+            granted_approval_id: None,
         }
     }
 
@@ -219,14 +230,30 @@ fn can_transition(from: TaskStatus, to: TaskStatus) -> bool {
         (Created, Running | Failed | Cancelled)
             | (
                 Running,
-                Planning | AwaitingToolExecution | Completed | Failed | Cancelled | NeedsUserInput
+                Planning
+                    | AwaitingToolExecution
+                    | Completed
+                    | Failed
+                    | Cancelled
+                    | NeedsUserInput
+                    | AwaitingApproval
             )
             | (
                 Planning,
-                Running | AwaitingToolExecution | Completed | Failed | Cancelled | NeedsUserInput
+                Running
+                    | AwaitingToolExecution
+                    | Completed
+                    | Failed
+                    | Cancelled
+                    | NeedsUserInput
+                    | AwaitingApproval
             )
-            | (AwaitingToolExecution, Running | Cancelled | Failed)
+            | (
+                AwaitingToolExecution,
+                Running | Cancelled | Failed | AwaitingApproval
+            )
             | (NeedsUserInput, Running | Cancelled | Failed)
+            | (AwaitingApproval, Running | Cancelled | Failed)
     )
 }
 

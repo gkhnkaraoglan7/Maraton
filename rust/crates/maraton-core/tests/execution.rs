@@ -116,7 +116,7 @@ fn temp_root(name: &str) -> std::path::PathBuf {
 
 fn register(core: &mut MaratonCore, handler: Arc<dyn maraton_tools::ToolHandler>) {
     core.gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .register(
             "observe.status",
             "observe.status",
@@ -281,7 +281,7 @@ async fn execution_timeout_does_not_crash_agent_loop() {
     )
     .unwrap();
     core.gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .register(
             "observe.status",
             "observe.status",

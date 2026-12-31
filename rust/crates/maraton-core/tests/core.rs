@@ -53,7 +53,7 @@ fn core_injects_configured_client_without_execution() {
     assert_eq!(core.model().provider_status().kind, "llama-cpp");
     assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
     core.gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .register(
             "observe.status",
             "observe.status",
@@ -125,7 +125,7 @@ fn core_validates_tool_calls_and_does_not_execute() {
     let root = std::env::temp_dir().join("maraton-core-tools");
     let mut core = MaratonCore::open_disconnected(&root).unwrap();
     core.gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .register(
             "observe.status",
             "observe.status",

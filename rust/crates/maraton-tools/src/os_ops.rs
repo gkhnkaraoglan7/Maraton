@@ -142,9 +142,12 @@ pub fn preview_write(scope: &ProjectScope, path: &str, content: &str) -> Result<
     Ok(json!({
         "ok": true,
         "preview": true,
-        "path": resolved,
+        "path": path,
+        "resolved_path": resolved,
+        "reuse_arguments": {"path": path, "content": content},
         "diff": simple_diff(&previous, content),
         "bytes": content.len(),
+        "next": "Gerçek yazmada preview çağrısındaki path ve content değerlerini aynen kullan; resolved_path mutlak olsa da argümanı değiştirme.",
     }))
 }
 
@@ -157,9 +160,39 @@ pub fn write_file(scope: &ProjectScope, path: &str, content: &str) -> Result<Val
     Ok(json!({"ok": true, "preview": false, "path": resolved, "bytes": content.len()}))
 }
 
+pub fn preview_create_directory(scope: &ProjectScope, path: &str) -> Result<Value, String> {
+    let resolved = scope.resolve_for_write(path)?;
+    Ok(
+        json!({"ok": true, "preview": true, "path": path, "resolved_path": resolved, "reuse_arguments": {"path": path}, "action": "create_directory"}),
+    )
+}
+
 pub fn create_directory(scope: &ProjectScope, path: &str) -> Result<Value, String> {
     let resolved = mkdir_path(scope, path)?;
     Ok(json!({"ok": true, "path": resolved}))
+}
+
+pub fn preview_copy_file(scope: &ProjectScope, from: &str, to: &str) -> Result<Value, String> {
+    let src = scope.resolve_existing(from)?;
+    let dst = scope.resolve_for_write(to)?;
+    Ok(
+        json!({"ok": true, "preview": true, "from": from, "to": to, "resolved_from": src, "resolved_to": dst, "reuse_arguments": {"path": from, "to": to}, "action": "copy_file"}),
+    )
+}
+
+pub fn preview_move_file(scope: &ProjectScope, from: &str, to: &str) -> Result<Value, String> {
+    let src = scope.resolve_existing(from)?;
+    let dst = scope.resolve_for_write(to)?;
+    Ok(
+        json!({"ok": true, "preview": true, "from": from, "to": to, "resolved_from": src, "resolved_to": dst, "reuse_arguments": {"path": from, "to": to}, "action": "move_file"}),
+    )
+}
+
+pub fn preview_delete_file(scope: &ProjectScope, path: &str) -> Result<Value, String> {
+    let resolved = scope.resolve_existing(path)?;
+    Ok(
+        json!({"ok": true, "preview": true, "path": path, "resolved_path": resolved, "reuse_arguments": {"path": path}, "action": "delete_file"}),
+    )
 }
 
 pub fn copy_file(scope: &ProjectScope, from: &str, to: &str) -> Result<Value, String> {

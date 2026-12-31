@@ -363,6 +363,19 @@ impl MaratonCore {
         true
     }
 
+    pub fn grant_session_tool(&mut self, tool_id: &str) -> Result<(), CoreError> {
+        const ALLOWED: [&str; 4] = [
+            "fs.write_file",
+            "fs.create_directory",
+            "fs.copy_file",
+            "fs.move_file",
+        ];
+        if !ALLOWED.contains(&tool_id) {
+            return Err(CoreError::Task(format!("oturum aracı açılamaz: {tool_id}")));
+        }
+        maraton_tools::enable_tool(&mut self.gateway, tool_id).map_err(CoreError::Task)
+    }
+
     pub fn register_tool_handler(
         &mut self,
         tool_id: &str,

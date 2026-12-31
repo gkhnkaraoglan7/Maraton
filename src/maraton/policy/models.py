@@ -16,6 +16,7 @@ class RiskLevel(Enum):
     HOST_CONTROL = "host_control"
     EXTERNAL_EFFECT = "external_effect"
     DESTRUCTIVE = "destructive"
+    BROWSER_INTERACTION = "browser_interaction"
 
     @classmethod
     def parse(cls, value: object) -> RiskLevel | None:

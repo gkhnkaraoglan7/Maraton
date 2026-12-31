@@ -50,6 +50,12 @@ approval_required = true
 preview_required = true
 enabled_by_default = false
 
+[risk.browser_interaction]
+id = 7
+name = "browser_interaction"
+approval_required = true
+enabled_by_default = true
+
 [approval]
 timeout_means = "deny"
 scope = "exact_tool_and_arguments"

@@ -348,16 +348,36 @@ impl ToolHandler for FsHandler {
                     os_ops::write_file(&self.scope, &path, &content)
                 }
             }
-            "fs.create_directory" => os_ops::create_directory(&self.scope, &path),
+            "fs.create_directory" => {
+                if preview_flag(&ctx.arguments) {
+                    os_ops::preview_create_directory(&self.scope, &path)
+                } else {
+                    os_ops::create_directory(&self.scope, &path)
+                }
+            }
             "fs.copy_file" => {
                 let to = arg_str(&ctx.arguments, "to").unwrap_or_default();
-                os_ops::copy_file(&self.scope, &path, &to)
+                if preview_flag(&ctx.arguments) {
+                    os_ops::preview_copy_file(&self.scope, &path, &to)
+                } else {
+                    os_ops::copy_file(&self.scope, &path, &to)
+                }
             }
             "fs.move_file" => {
                 let to = arg_str(&ctx.arguments, "to").unwrap_or_default();
-                os_ops::move_file(&self.scope, &path, &to)
+                if preview_flag(&ctx.arguments) {
+                    os_ops::preview_move_file(&self.scope, &path, &to)
+                } else {
+                    os_ops::move_file(&self.scope, &path, &to)
+                }
             }
-            "fs.delete_file" => os_ops::delete_file(&self.scope, &path),
+            "fs.delete_file" => {
+                if preview_flag(&ctx.arguments) {
+                    os_ops::preview_delete_file(&self.scope, &path)
+                } else {
+                    os_ops::delete_file(&self.scope, &path)
+                }
+            }
             _ => Err("unknown_fs_tool".into()),
         };
         result.map_err(HandlerError::Failed)
@@ -478,6 +498,13 @@ fn parse_command(ctx: &HandlerContext) -> Result<CommandRequest, HandlerError> {
     })
 }
 
+fn preview_flag(arguments: &Value) -> bool {
+    arguments
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 fn arg_str(arguments: &Value, key: &str) -> Option<String> {
     arguments
         .get(key)
@@ -548,9 +575,18 @@ fn tool_input(tool_id: &str) -> Value {
             "required": ["path"],
             "additionalProperties": false
         }),
-        "fs.file_metadata" | "fs.create_directory" | "fs.delete_file" => json!({
+        "fs.file_metadata" => json!({
             "type": "object",
             "properties": {"path": {"type": "string", "minLength": 1}},
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        "fs.create_directory" | "fs.delete_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "preview": {"type": "boolean"}
+            },
             "required": ["path"],
             "additionalProperties": false
         }),
@@ -574,7 +610,8 @@ fn tool_input(tool_id: &str) -> Value {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "minLength": 1},
-                "to": {"type": "string", "minLength": 1}
+                "to": {"type": "string", "minLength": 1},
+                "preview": {"type": "boolean"}
             },
             "required": ["path", "to"],
             "additionalProperties": false

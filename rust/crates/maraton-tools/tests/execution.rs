@@ -335,7 +335,7 @@ fn approval_gateway_with(
             level: RiskLevel::ProjectChange,
             approval_required: true,
             enabled: true,
-            preview_required: true,
+            preview_required: false,
         },
     );
     let mut registry = ToolRegistry::new();

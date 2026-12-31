@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const REASONING_CONTINUE_PROMPT: &str = "İç düşünce nihai cevap değildir. Kullanıcıya yönelik content veya yapılandırılmış tool_calls üret. Reasoning metnini tekrar etme.";
 const TRUNCATED_CONTINUE_PROMPT: &str = "Önceki model çıktısı token sınırında kesildi. Kesilmiş metin nihai cevap değildir. Görevi araç çağrısı veya kısa nihai cevapla sürdür.";
+const PLAN_CONTINUE_PROMPT: &str = "Plan kaydedildi. Aynı planı tekrarlama. Uygun araç varsa yapılandırılmış tool_calls ile ilk adımı uygula. Araç yoksa kısa nihai cevap veya needs_user_input ver.";
 
 impl MaratonCore {
     pub fn create_task(&mut self, goal: impl Into<String>) -> Result<String, CoreError> {
@@ -38,6 +39,24 @@ impl MaratonCore {
             .get(task_id)
             .cloned()
             .ok_or_else(|| CoreError::Task(format!("görev bulunamadı: {task_id}")))
+    }
+
+    pub fn approve_task(&mut self, task_id: &str, approval_id: &str) -> Result<(), CoreError> {
+        let task = self.task_mut(task_id)?;
+        if task.status != TaskStatus::AwaitingApproval {
+            return Err(CoreError::Task("görev onay beklemiyor".into()));
+        }
+        let Some(pending) = task.pending_approval_id.as_deref() else {
+            return Err(CoreError::Task("bekleyen onay yok".into()));
+        };
+        if pending != approval_id {
+            return Err(CoreError::Task(
+                "onay kimliği bekleyen çağrıyla eşleşmiyor".into(),
+            ));
+        }
+        task.granted_approval_id = Some(approval_id.to_string());
+        task.transition(TaskStatus::Running)?;
+        Ok(())
     }
 
     pub fn cancel_task(&mut self, task_id: &str) -> Result<(), CoreError> {
@@ -114,6 +133,13 @@ impl MaratonCore {
             }
         }
         self.inject_task_memory(task_id)?;
+        self.resume_approved_tool(task_id, granted_permissions.clone(), cancellation)
+            .await?;
+        if self.task_ref(task_id)?.status.is_paused()
+            || self.task_ref(task_id)?.status.is_terminal()
+        {
+            return Ok(());
+        }
 
         loop {
             if let LoopStopOrContinue::Done = self.guard_loop(task_id, cancellation)? {
@@ -239,6 +265,7 @@ impl MaratonCore {
                     let task = self.task_mut(task_id)?;
                     task.transition(TaskStatus::Planning)?;
                     task.plan_history.push(plan);
+                    task.context.push_user(PLAN_CONTINUE_PROMPT);
                     if task.model_turns >= task.max_turns {
                         task.fail("ContinuePlanning", "maksimum model turu aşıldı");
                         return Ok(());
@@ -609,6 +636,64 @@ impl MaratonCore {
         }
     }
 
+    async fn resume_approved_tool(
+        &mut self,
+        task_id: &str,
+        granted_permissions: HashSet<String>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), CoreError> {
+        let (approval_id, tool_id, call_id, arguments) = {
+            let task = self.task_ref(task_id)?;
+            match (
+                task.granted_approval_id.clone(),
+                task.pending_tool_id.clone(),
+                task.pending_call_id.clone(),
+                task.pending_arguments.clone(),
+            ) {
+                (Some(approval_id), Some(tool_id), Some(call_id), Some(arguments)) => {
+                    (approval_id, tool_id, call_id, arguments)
+                }
+                _ => return Ok(()),
+            }
+        };
+        let (exec_cancel, watcher) = self.watch_execution_cancel(task_id, cancellation)?;
+        let result = self
+            .gateway
+            .invoke_call(
+                InvokeRequest {
+                    task_id: task_id.to_string(),
+                    call_id: Some(call_id.clone()),
+                    tool_id: tool_id.clone(),
+                    arguments,
+                    granted_permissions,
+                    approval_id: Some(approval_id),
+                    requested_risk_level: None,
+                    raw_model_text: None,
+                },
+                &exec_cancel,
+            )
+            .await;
+        watcher.abort();
+        self.collect_task_command_evidence(&result)?;
+        self.collect_task_browser_evidence(&result).await?;
+        let message = result.tool_message();
+        {
+            let task = self.task_mut(task_id)?;
+            task.used_call_ids.insert(call_id.clone());
+            task.context
+                .push_tool(&call_id, &tool_id, &clip_tool_context(&message));
+            task.gateway_results.push(result.gateway.clone());
+            task.execution_results.push(result);
+            task.pending_approval_id = None;
+            task.pending_tool_id = None;
+            task.pending_call_id = None;
+            task.pending_arguments = None;
+            task.granted_approval_id = None;
+            task.user_question = None;
+        }
+        Ok(())
+    }
+
     async fn handle_tool_request(
         &mut self,
         task_id: &str,
@@ -697,17 +782,43 @@ impl MaratonCore {
                 continue;
             }
             let (exec_cancel, watcher) = self.watch_execution_cancel(task_id, cancellation)?;
+            let granted_approval = self.task_ref(task_id)?.granted_approval_id.clone();
             let request = InvokeRequest {
                 task_id: task_id.to_string(),
                 call_id: Some(call.call_id.clone()),
                 tool_id: call.tool_id.clone(),
                 arguments: call.arguments.clone(),
                 granted_permissions: granted_permissions.clone(),
-                approval_id: None,
+                approval_id: granted_approval.clone(),
                 requested_risk_level: None,
                 raw_model_text: None,
             };
             let result = self.gateway.invoke_call(request, &exec_cancel).await;
+            if result.gateway.decision == "requires_approval"
+                || result.reason == "approval_required"
+            {
+                let approval = self
+                    .gateway
+                    .issue_approval(&call.tool_id, &call.arguments, 120)
+                    .map_err(CoreError::Task)?;
+                let task = self.task_mut(task_id)?;
+                task.pending_approval_id = Some(approval.approval_id.clone());
+                task.pending_tool_id = Some(call.tool_id.clone());
+                task.pending_call_id = Some(call.call_id.clone());
+                task.pending_arguments = Some(call.arguments.clone());
+                task.granted_approval_id = None;
+                task.user_question = Some(format!(
+                    "Onay gerekli: araç={} approval_id={} argümanlar tam eşleşmelidir. Model onay üretemez.",
+                    call.tool_id, approval.approval_id
+                ));
+                task.gateway_results.push(result.gateway.clone());
+                task.execution_results.push(result);
+                task.transition(TaskStatus::AwaitingApproval)?;
+                return Ok(ToolHandle::Stop);
+            }
+            if granted_approval.is_some() {
+                self.task_mut(task_id)?.granted_approval_id = None;
+            }
             watcher.abort();
             self.collect_task_command_evidence(&result)?;
             self.collect_task_browser_evidence(&result).await?;

@@ -78,6 +78,42 @@ fn allow(gateway: &ToolGateway, name: &str, path: PathBuf) {
     gateway.allow_test_executable(name, path).unwrap();
 }
 
+async fn preview_then_mutate(
+    gateway: &mut ToolGateway,
+    task_id: &str,
+    tool_id: &str,
+    call_id: &str,
+    args: serde_json::Value,
+    perms: HashSet<String>,
+) -> maraton_tools::ExecutionResult {
+    let mut preview_args = args.clone();
+    preview_args
+        .as_object_mut()
+        .expect("preview args object")
+        .insert("preview".into(), json!(true));
+    let preview = gateway
+        .invoke_call(
+            request(
+                task_id,
+                tool_id,
+                &format!("{call_id}-preview"),
+                preview_args,
+                perms.clone(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    if preview.status != ExecutionStatus::Succeeded {
+        return preview;
+    }
+    gateway
+        .invoke_call(
+            request(task_id, tool_id, call_id, args, perms),
+            &ExecutionCancel::new(),
+        )
+        .await
+}
+
 #[tokio::test]
 async fn safe_readonly_command_runs() {
     let root = temp_root("pwd");
@@ -135,7 +171,7 @@ async fn disabled_tool_is_rejected() {
     let root = temp_root("disabled");
     let mut gateway = os_gateway(&root);
     gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .disable_for_tests("terminal.run")
         .unwrap();
     let result = gateway
@@ -660,6 +696,9 @@ async fn write_preview_produces_diff_without_changing_file() {
     assert_eq!(result.status, ExecutionStatus::Succeeded);
     let output = result.output.unwrap();
     assert_eq!(output["preview"], true);
+    assert_eq!(output["path"], "notes.txt");
+    assert_eq!(output["reuse_arguments"]["path"], "notes.txt");
+    assert_eq!(output["reuse_arguments"]["content"], "yeni");
     assert!(output["diff"].as_str().unwrap().contains("eski"));
     assert_eq!(fs::read_to_string(root.join("notes.txt")).unwrap(), "eski");
 }
@@ -753,7 +792,7 @@ async fn policy_deny_does_not_run_handler() {
     let root = temp_root("policy-deny");
     let mut gateway = os_gateway(&root);
     gateway
-        .registry_mut()
+        .registry_mut_for_tests()
         .disable_for_tests("fs.read_file")
         .unwrap();
     let result = gateway
@@ -1018,35 +1057,29 @@ async fn copy_and_move_cannot_follow_outside_symlink() {
     let mut gateway = os_gateway(&root);
     enable_tool(&mut gateway, "fs.copy_file").unwrap();
     enable_tool(&mut gateway, "fs.move_file").unwrap();
-    let copy = gateway
-        .invoke_call(
-            request(
-                "task-1",
-                "fs.copy_file",
-                "call-copy",
-                json!({"path": "src.txt", "to": "dest-link"}),
-                project(),
-            ),
-            &ExecutionCancel::new(),
-        )
-        .await;
+    let copy = preview_then_mutate(
+        &mut gateway,
+        "task-1",
+        "fs.copy_file",
+        "call-copy",
+        json!({"path": "src.txt", "to": "dest-link"}),
+        project(),
+    )
+    .await;
     assert_eq!(copy.status, ExecutionStatus::Failed);
     assert_eq!(
         fs::read_to_string(outside.join("dest.txt")).unwrap(),
         "dokunma"
     );
-    let moved = gateway
-        .invoke_call(
-            request(
-                "task-1",
-                "fs.move_file",
-                "call-move",
-                json!({"path": "src.txt", "to": "dest-link"}),
-                project(),
-            ),
-            &ExecutionCancel::new(),
-        )
-        .await;
+    let moved = preview_then_mutate(
+        &mut gateway,
+        "task-1",
+        "fs.move_file",
+        "call-move",
+        json!({"path": "src.txt", "to": "dest-link"}),
+        project(),
+    )
+    .await;
     assert_eq!(moved.status, ExecutionStatus::Failed);
     assert_eq!(
         fs::read_to_string(outside.join("dest.txt")).unwrap(),
@@ -1177,18 +1210,15 @@ async fn hardlinked_file_is_rejected_as_copy_source() {
     fs::hard_link(outside.join("secret.txt"), root.join("alias.txt")).unwrap();
     let mut gateway = os_gateway(&root);
     enable_tool(&mut gateway, "fs.copy_file").unwrap();
-    let result = gateway
-        .invoke_call(
-            request(
-                "task-1",
-                "fs.copy_file",
-                "call-1",
-                json!({"path": "alias.txt", "to": "copied.txt"}),
-                project(),
-            ),
-            &ExecutionCancel::new(),
-        )
-        .await;
+    let result = preview_then_mutate(
+        &mut gateway,
+        "task-1",
+        "fs.copy_file",
+        "call-1",
+        json!({"path": "alias.txt", "to": "copied.txt"}),
+        project(),
+    )
+    .await;
     assert_eq!(result.status, ExecutionStatus::Failed);
     assert!(!root.join("copied.txt").exists());
     assert_eq!(
@@ -1245,4 +1275,131 @@ async fn normal_single_link_file_read_still_works() {
         .await;
     assert_eq!(result.status, ExecutionStatus::Succeeded);
     assert_eq!(result.output.unwrap()["content"], "tek-link");
+}
+
+#[tokio::test]
+async fn preview_cannot_be_reused_after_argument_change() {
+    let root = temp_root("preview-rebind");
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let preview = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-preview",
+                json!({"path": "out.txt", "content": "bir", "preview": true}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(preview.status, ExecutionStatus::Succeeded);
+    let changed = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-write",
+                json!({"path": "out.txt", "content": "iki"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(changed.status, ExecutionStatus::Denied);
+    assert_eq!(changed.reason, "preview_required");
+    assert!(!root.join("out.txt").exists());
+}
+
+#[tokio::test]
+async fn preview_receipt_is_single_use() {
+    let root = temp_root("preview-once");
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let preview = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-preview",
+                json!({"path": "out.txt", "content": "bir", "preview": true}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(preview.status, ExecutionStatus::Succeeded);
+    let first = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-write-1",
+                json!({"path": "out.txt", "content": "bir"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(first.status, ExecutionStatus::Succeeded);
+    let replay = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-write-2",
+                json!({"path": "out.txt", "content": "bir"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(replay.status, ExecutionStatus::Denied);
+    assert_eq!(replay.reason, "preview_required");
+    assert!(!replay.handler_invoked);
+}
+
+#[tokio::test]
+async fn copy_without_preview_is_denied() {
+    let root = temp_root("copy-no-preview");
+    fs::write(root.join("src.txt"), "kaynak").unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.copy_file").unwrap();
+    let denied = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.copy_file",
+                "call-copy",
+                json!({"path": "src.txt", "to": "dst.txt"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(denied.status, ExecutionStatus::Denied);
+    assert_eq!(denied.reason, "preview_required");
+    assert!(!denied.handler_invoked);
+    assert!(!root.join("dst.txt").exists());
+}
+
+#[tokio::test]
+async fn write_stays_disabled_without_session_grant() {
+    let root = temp_root("write-closed");
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-1",
+                json!({"path": "out.txt", "content": "x", "preview": true}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Denied);
+    assert!(!result.handler_invoked);
 }
