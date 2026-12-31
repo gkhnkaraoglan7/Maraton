@@ -214,6 +214,7 @@ fn binary_file_hash_uses_content_ref_and_verifies() {
         }],
     });
     assert_eq!(result.status, VerificationStatus::Verified);
+    assert!(result.verified_success);
 }
 
 #[test]

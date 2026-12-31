@@ -219,7 +219,7 @@ Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 - Gerçek araç çıktısıyla `live_verified` doğrulama
 - Python `src/maraton/verify` uygulaması
 
-Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Process kuralı saklanmış çıktı yoksa `NotImplemented` üretir.
+Canlı olmayan collector `Verified` döndürmez. Browser ve GUI kuralları mevcut kodda `NotImplemented` üretir. Command collector henüz canlı değildir; `CommandOutput` kuralı saklanmış çıktı olsun olmasın `NotImplemented` üretir. Kalıcı command provenance `Verified` üretemez.
 
 Gerçek araç yürütmesi: `not_implemented`. `execution_enabled()` false kalır. Faz 9 öncesinde yürütme açılamaz.
 

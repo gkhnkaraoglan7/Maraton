@@ -48,7 +48,7 @@ fn fake_model_evidence_is_rejected() {
             expected_content: None,
         }],
     });
-    assert_ne!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::Failed);
     assert!(!result.verified_success);
 }
 
@@ -121,7 +121,7 @@ fn conflicting_file_hashes_do_not_verify() {
             expected_content: None,
         }],
     });
-    assert_ne!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::Failed);
     assert!(!result.verified_success);
 }
 
@@ -217,7 +217,7 @@ fn fake_provenance_cannot_produce_verified() {
             stdout_contains: Some("ok".into()),
         }],
     });
-    assert_ne!(command_result.status, VerificationStatus::Verified);
+    assert_eq!(command_result.status, VerificationStatus::NotImplemented);
     assert!(!command_result.verified_success);
 
     let file_result = engine.verify(&VerificationRequest {
@@ -231,7 +231,7 @@ fn fake_provenance_cannot_produce_verified() {
             expected_content: None,
         }],
     });
-    assert_ne!(file_result.status, VerificationStatus::Verified);
+    assert_eq!(file_result.status, VerificationStatus::Failed);
     assert!(!file_result.verified_success);
 }
 
@@ -298,7 +298,7 @@ fn sqlite_command_provenance_tamper_cannot_verify() {
             stdout_contains: Some("ok".into()),
         }],
     });
-    assert_ne!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
     assert!(!result.verified_success);
 }
 
@@ -342,7 +342,7 @@ fn sqlite_file_provenance_tamper_requires_file_revalidation() {
             expected_content: Some("sahte".into()),
         }],
     });
-    assert_ne!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::Failed);
     assert!(!result.verified_success);
 }
 
@@ -390,7 +390,7 @@ fn sqlite_hash_and_provenance_tamper_cannot_forge_evidence() {
             expected_content: Some(fake.into()),
         }],
     });
-    assert_ne!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::Failed);
     assert!(!result.verified_success);
 }
 
@@ -490,7 +490,174 @@ fn legacy_migration_rows_are_not_trusted() {
             stdout_contains: Some("ok".into()),
         }],
     });
-    assert_ne!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn persisted_command_evidence_with_command_rule_is_not_implemented() {
+    let root = temp_root("persist-cmd");
+    {
+        let _engine = VerificationEngine::open(&root).unwrap();
+    }
+    let payload = r#"{"exit_code":0,"stdout":"ok","stderr":""}"#;
+    let conn = open_evidence_db(&root);
+    conn.execute(
+        "INSERT INTO evidence (
+            evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+            content_hash, metadata_json, collector_id, integrity_status, provenance
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            "ev-persist-cmd",
+            "task-cmd",
+            "command_output",
+            "stored-command-output",
+            "2026-12-31T00:00:00.000Z",
+            payload,
+            Option::<String>::None,
+            sha256_hex(payload.as_bytes()),
+            "{}",
+            "stored-command-evidence",
+            "intact",
+            "untrusted"
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-cmd".into(),
+        expected_result: "komut".into(),
+        actual_result: "başarılı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::CommandOutput {
+            expected_exit_code: 0,
+            stdout_contains: Some("ok".into()),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn sqlite_command_hash_and_provenance_tamper_is_not_verified() {
+    let root = temp_root("sql-cmd-hash");
+    {
+        let _engine = VerificationEngine::open(&root).unwrap();
+    }
+    let payload = r#"{"exit_code":0,"stdout":"forged","stderr":""}"#;
+    let conn = open_evidence_db(&root);
+    conn.execute(
+        "INSERT INTO evidence (
+            evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+            content_hash, metadata_json, collector_id, integrity_status, provenance
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            "ev-tamper-cmd",
+            "task-cmd",
+            "command_output",
+            "stored-command-output",
+            "2026-12-31T00:00:00.000Z",
+            payload,
+            Option::<String>::None,
+            sha256_hex(payload.as_bytes()),
+            "{}",
+            "stored-command-evidence",
+            "intact",
+            "stored-command-collector"
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-cmd".into(),
+        expected_result: "komut".into(),
+        actual_result: "başarılı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::CommandOutput {
+            expected_exit_code: 0,
+            stdout_contains: Some("forged".into()),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn sqlite_command_hash_mismatch_fails_integrity() {
+    let root = temp_root("sql-cmd-mismatch");
+    {
+        let _engine = VerificationEngine::open(&root).unwrap();
+    }
+    let payload = r#"{"exit_code":0,"stdout":"ok","stderr":""}"#;
+    let conn = open_evidence_db(&root);
+    conn.execute(
+        "INSERT INTO evidence (
+            evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+            content_hash, metadata_json, collector_id, integrity_status, provenance
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            "ev-mismatch-cmd",
+            "task-cmd",
+            "command_output",
+            "stored-command-output",
+            "2026-12-31T00:00:00.000Z",
+            payload,
+            Option::<String>::None,
+            sha256_hex(b"baska-hash"),
+            "{}",
+            "stored-command-evidence",
+            "intact",
+            "stored-command-collector"
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-cmd".into(),
+        expected_result: "komut".into(),
+        actual_result: "başarılı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::CommandOutput {
+            expected_exit_code: 0,
+            stdout_contains: Some("ok".into()),
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::Failed);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn external_command_output_is_rejected() {
+    let collector = CommandEvidenceCollector;
+    let result = collector.ingest_stored(
+        "task-cmd",
+        "attacker",
+        r#"{"exit_code":0,"stdout":"ok","stderr":""}"#,
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn missing_command_evidence_is_not_implemented() {
+    let root = temp_root("cmd-missing-exact");
+    let mut engine = VerificationEngine::open(&root).unwrap();
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-cmd".into(),
+        expected_result: "komut".into(),
+        actual_result: "çalıştı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::CommandOutput {
+            expected_exit_code: 0,
+            stdout_contains: None,
+        }],
+    });
+    assert_eq!(result.status, VerificationStatus::NotImplemented);
     assert!(!result.verified_success);
 }
 

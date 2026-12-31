@@ -133,11 +133,7 @@ impl VerificationEngine {
                 );
             }
             let _ = self.audit(&request.task_id, "hash_checked", "intact");
-            if !item.provenance().is_trusted()
-                || !item.provenance_matches_collector()
-                || !trusted_collector(&item.collector_id)
-                || untrusted_source(&item.source)
-            {
+            if untrusted_source(&item.source) {
                 let _ = self.audit(&request.task_id, "evidence_rejected", "sahte kaynak");
                 return VerificationResult::new(
                     VerificationStatus::Failed,
@@ -145,26 +141,67 @@ impl VerificationEngine {
                     Vec::new(),
                 );
             }
-            if item.provenance() == EvidenceProvenance::FileCollector {
-                if let Err(error) = self.revalidate_file_evidence(item) {
-                    let _ = self.audit(&request.task_id, "evidence_rejected", &error.to_string());
-                    return VerificationResult::new(
-                        VerificationStatus::Failed,
-                        error.to_string(),
-                        Vec::new(),
+            match item.evidence_type {
+                EvidenceType::File => {
+                    if !item.provenance().is_trusted()
+                        || !item.provenance_matches_collector()
+                        || !trusted_collector(&item.collector_id)
+                    {
+                        let _ = self.audit(&request.task_id, "evidence_rejected", "sahte kaynak");
+                        return VerificationResult::new(
+                            VerificationStatus::Failed,
+                            "güvenilir olmayan kanıt kaynağı",
+                            Vec::new(),
+                        );
+                    }
+                    if item.provenance() != EvidenceProvenance::FileCollector {
+                        let _ = self.audit(
+                            &request.task_id,
+                            "evidence_rejected",
+                            "canlı collector kökeni yok",
+                        );
+                        return VerificationResult::new(
+                            VerificationStatus::Failed,
+                            "doğrulanmamış collector kökeni",
+                            Vec::new(),
+                        );
+                    }
+                    if let Err(error) = self.revalidate_file_evidence(item) {
+                        let _ =
+                            self.audit(&request.task_id, "evidence_rejected", &error.to_string());
+                        return VerificationResult::new(
+                            VerificationStatus::Failed,
+                            error.to_string(),
+                            Vec::new(),
+                        );
+                    }
+                }
+                EvidenceType::CommandOutput
+                | EvidenceType::BrowserSnapshot
+                | EvidenceType::GuiState => {
+                    // SQLite provenance güven üretmez. Canlı collector yokken kayıt Untrusted
+                    // kalır ve ilgili kural NotImplemented üretebilir. Güven ileride yalnızca
+                    // gerçek collector doğrulamasından kurulur.
+                    if item.provenance().is_trusted()
+                        || self.live_collection_supported(item.evidence_type)
+                    {
+                        let _ = self.audit(
+                            &request.task_id,
+                            "evidence_rejected",
+                            "desteklenmeyen collector kökeni",
+                        );
+                        return VerificationResult::new(
+                            VerificationStatus::Failed,
+                            "doğrulanmamış collector kökeni",
+                            Vec::new(),
+                        );
+                    }
+                    let _ = self.audit(
+                        &request.task_id,
+                        "evidence_rejected",
+                        "canlı collector yok; kayıt güvenilir sayılmadı",
                     );
                 }
-            } else {
-                let _ = self.audit(
-                    &request.task_id,
-                    "evidence_rejected",
-                    "canlı collector kökeni yok",
-                );
-                return VerificationResult::new(
-                    VerificationStatus::Failed,
-                    "doğrulanmamış collector kökeni",
-                    Vec::new(),
-                );
             }
         }
 
@@ -542,6 +579,15 @@ impl VerificationEngine {
             ));
         }
         Ok(())
+    }
+
+    fn live_collection_supported(&self, evidence_type: EvidenceType) -> bool {
+        match evidence_type {
+            EvidenceType::File => self.file_collector.live_collection_supported(),
+            EvidenceType::CommandOutput => self.command_collector.live_collection_supported(),
+            EvidenceType::BrowserSnapshot => self.browser_collector.live_collection_supported(),
+            EvidenceType::GuiState => self.gui_collector.live_collection_supported(),
+        }
     }
 
     fn audit(&mut self, task_id: &str, event: &str, detail: &str) -> Result<(), VerificationError> {

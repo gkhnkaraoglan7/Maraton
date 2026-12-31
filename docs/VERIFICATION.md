@@ -50,7 +50,7 @@ Bütünlük SHA-256 ile kontrol edilir. UTF-8 dosya içeriği `content` alanınd
 
 Collector kimliği string olarak yazılmak güven sınırı değildir. Güven, crate içindeki provenance mührüne bağlıdır. Dış çağıran `Evidence` üreterek veya `collector_id` alanını doldurarak güvenilir köken oluşturamaz. `Evidence::trusted` public API değildir.
 
-Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Canlı command collector yokken kalıcı command provenance `Verified` üretemez. Eski migration kayıtları doğrulanamazsa `Untrusted` kalır.
+Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güvenilir enum'a çevrilmez. Yüklenen kayıt `Untrusted` başlar. Dosya kanıtı ancak gerçek collector scope ve SHA-256 kontrolünden sonra güven kazanır. Canlı command collector henüz yoktur; bu nedenle kalıcı command provenance, hash doğru olsa bile `Verified` üretemez. `CommandOutput` kuralı bu aşamada `NotImplemented` döner. Hash bütünlüğü bozulmuş kayıt `Failed` kalır. Eski migration kayıtları doğrulanamazsa `Untrusted` kalır.
 
 `model`, `llm` ve `assistant` kaynakları collector kimliği güvenilir görünse bile reddedilir.
 
@@ -59,11 +59,11 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 | Collector | Mevcut kod | Durum |
 | --- | --- | --- |
 | File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; Faz 8 kapanışı yok |
-| Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok | arayüz `implemented`; canlı collector `not_implemented` |
+| Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok; canlı collector yoktur | arayüz `implemented`; canlı collector `not_implemented` |
 | Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır; Firefox açılmaz | arayüz `implemented`; canlı collector `not_implemented` |
 | GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |
 
-Browser kuralı mevcut kodda her durumda `NotImplemented` döner. GUI kuralı `NotImplemented` döner. Process kuralı saklanmış komut kanıtı yoksa `NotImplemented` döner. Desteklenmeyen canlı collector `Verified` döndürmez.
+Browser kuralı mevcut kodda her durumda `NotImplemented` döner. GUI kuralı `NotImplemented` döner. Command collector henüz canlı değildir; bu nedenle `CommandOutput` kuralı saklanmış komut kanıtı olsun olmasın `NotImplemented` döner. Kalıcı command evidence veya dışarıdan sağlanan komut çıktısı güvenilir kanıt sayılmaz. Desteklenmeyen canlı collector `Verified` döndürmez. Dosya kanıtı için provenance yeniden doğrulaması, scope ve SHA-256 kontrolleri durur.
 
 Kod test sonuçlarının, terminal işlemlerinin, tarayıcı ve GUI işlemlerinin canlı doğrulanması bu belgede tamamlanmış gösterilmez.
 
