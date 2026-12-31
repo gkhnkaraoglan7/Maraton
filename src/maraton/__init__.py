@@ -1,6 +1,6 @@
 """MARATON paketi.
 
-Faz 4: Policy Engine, Tool Registry ve güvenli çağrı kapısı vardır.
+Faz 5: Policy Engine, Tool Registry, güvenli çağrı kapısı ve kalıcı bellek vardır.
 Karar döngüsü, model bağlantısı ve gerçek araç yürütmesi yoktur.
 """
 

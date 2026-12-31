@@ -12,7 +12,7 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Bu depo **Faz 4 güvenlik katmanını** içerir.
+Bu depo **Faz 5 kalıcı bellek motorunu** içerir.
 
 | Özellik | Durum |
 | --- | --- |
@@ -24,9 +24,10 @@ Bu depo **Faz 4 güvenlik katmanını** içerir.
 | Schema Validator | verified |
 | Onay doğrulama | verified |
 | Tool Gateway karar kapısı | verified |
+| Model araç keşfi | verified |
+| Kalıcı bellek motoru | verified |
 | Gerçek araç yürütme | not_implemented |
 | Çalışan karar döngüsü | not_implemented |
-| Bellek motoru | not_implemented |
 | Model bağlantısı | not_implemented |
 | Bağımsız doğrulama motoru | not_implemented |
 | Yerel API sunucusu | not_implemented |
@@ -34,6 +35,8 @@ Bu depo **Faz 4 güvenlik katmanını** içerir.
 | Harici ajanlar | not_implemented |
 
 Gateway çağrıları karar üretir. Hiçbir çağrıda araç fonksiyonu çalışmaz.
+
+Bellek motoru SQLite ve FTS5 kullanır. Rutin hafıza işlemleri onay istemez.
 
 ## Varsayılan güvenlik duruşu
 

@@ -111,6 +111,24 @@ Model yalnızca `tool_id`, `name`, `description` ve `input_schema` görür. Risk
 
 Durum: `verified`.
 
+## Bellek güvenliği
+
+Rutin bellek okuma, yazma, arama ve güncelleme onay istemez. Durum: `verified`.
+
+Uygulanan kontroller:
+
+- parametreli SQL
+- path traversal reddi
+- export/import yol doğrulaması
+- JSON boyut sınırı
+- geçersiz kategori ve metadata reddi
+- SQLite bütünlük kontrolü
+- import transaction
+- kesin sır kalıplarının kaydedilmemesi
+- belirsiz hassas eşleşmenin kesin sır sayılmaması
+
+Politika dosyası gevşetilmemiştir. Host kontrolü kapalıdır.
+
 ## API güvenliği
 
 API ileride yalnızca `127.0.0.1` üzerinde dinleyecektir. Yapılandırma: `implemented`. Sunucu: `not_implemented`.

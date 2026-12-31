@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
-Bu belge Faz 4 durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
+Bu belge Faz 5 durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
 
 ## Tek karar merkezi
 
@@ -30,10 +30,11 @@ Tüm modüller aynı Python paketindedir.
 | `maraton.policy` | Risk, izin, onay, denetim kaydı | verified |
 | `maraton.tools` | Tool Registry, şema, Gateway | verified |
 | `maraton.adapters` | Dosya, terminal, host, tarayıcı bağdaştırıcıları | not_implemented |
-| `maraton.memory` | Yedi bellek kategorisi | not_implemented |
+| `maraton.memory` | Yedi bellek kategorisi, SQLite, FTS5 | verified |
 | `maraton.model` | OpenAI uyumlu model istemcisi | not_implemented |
 | `maraton.verify` | Bağımsız doğrulama | not_implemented |
 | `maraton.learn` | Deneyim ve beceri kapısı | not_implemented |
+
 | `maraton.api` | Yerel API ve kullanıcı yüzeyi | not_implemented |
 
 ## Süreç sınırları
@@ -59,7 +60,9 @@ Planlanan akışın bu fazdaki parçası:
 6. Denetim kaydı yazılır.
 7. Gateway yürütme yapmadan döner.
 
-Core, model, bellek, Verification ve kullanıcı arayüzü bu akışa henüz bağlı değildir. Durum: `planned`.
+Bellek motoru bağımsız çalışır. Core, model, Verification ve kullanıcı arayüzü bu akışa henüz bağlı değildir. Durum: `planned`.
+
+Rutin bellek işlemleri onay istemez. Yüksek etkili araç çağrıları Policy Engine üzerinden kalır.
 
 Gerçek araç yürütmesi Gateway'in arkasına sonra eklenecektir. Bugün Gateway hiçbir aracı çalıştırmaz. Durum: `not_implemented`.
 

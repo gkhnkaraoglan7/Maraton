@@ -2,107 +2,104 @@
 
 Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
-MARATON'un kendi belleği birincil veri kaynağıdır. Letta veya başka bir dış bellek, kullanılırsa, bağdaştırıcı olur. Kaynak yine MARATON kayıtlarıdır.
+MARATON'un kendi belleği birincil veri kaynağıdır. Ana depo SQLite'tır. Letta bağdaştırıcısı yoktur.
 
-Bellek motoru bu fazda uygulanmamıştır. Durum: `not_implemented`.
-
-Dizinler oluşturulmuştur:
-
-- `data/memory/`
-- `data/tasks/`
-- `data/skills/`
-
-Durum: `implemented` (yalnızca dizin).
+Rutin okuma, yazma, arama ve güncelleme kullanıcı onayı istemez. Onay, yüksek etkili araç işlemleri içindir.
 
 ## Yedi kategori
 
-| Kategori | İçerik | Durum |
-| --- | --- | --- |
-| `user` | Kullanıcı tercihleri ve kısıtları | planned |
-| `machine` | Bu bilgisayarın doğrulanmış gerçekleri | planned |
-| `experience` | Başarı ve başarısızlık dersleri | planned |
-| `task` | Açık ve kapanmış görev durumu | planned |
-| `tool` | Araç kullanım gözlemleri | planned |
-| `skill` | Test edilip doğrulanmış yordamlar | planned |
-| `project` | Belirli proje bağlamı | planned |
+| Kategori | İçerik | Taşınabilir | Durum |
+| --- | --- | --- | --- |
+| `user` | Tercihler, çalışma biçimi, kullanıcı bilgisi | evet | verified |
+| `machine` | Donanım, OS, kurulu araçlar, makine ayarları | hayır | verified |
+| `experience` | Başarı, başarısızlık, hata, çözüm, çıkarım | evet | verified |
+| `task` | Hedef, plan, durum, sonuç, kanıt | evet | verified |
+| `tool` | Yetenek, kullanım, sorun, performans | evet | verified |
+| `skill` | Prosedür, koşul, doğrulama, sürüm | evet | verified |
+| `project` | Hedef, mimari karar, bağlam, geçmiş | evet | verified |
 
-Bir kayıt yanlış kategoriye yazılmaz. Kullanıcı belleği ile makine belleği ayrıdır.
+Kategoriler aynı veritabanında `category` alanı ile ayrılır. User ve machine kayıtları birbirine yazılmaz.
 
-## Depolama yaklaşımı
+## Kayıt alanları
 
-Planlanan depolama:
+`memory_id`, `category`, `title`, `content`, `tags`, `source`, `confidence`, `created_at`, `updated_at`, `last_accessed_at`, `access_count`, `importance`, `status`, `version`, `metadata`.
 
-- Kayıtlar Markdown veya JSON dosyalarıdır.
-- `data/memory/` bir Git deposu olarak sürümlenir.
-- Arama SQLite FTS5 ile yapılır.
-- İkinci bir gömme modeli ilk tasarımda yoktur.
+Kurallar:
 
-Git deposu bellek için bu fazda başlatılmamıştır. Proje kökünde yerel Git vardır; bellek Git'i ayrı ve sonraki fazdadır. SQLite dosyası oluşturulmamıştır.
+- `memory_id` benzersizdir.
+- Tarihler UTC ISO 8601'dir.
+- `confidence` 0.0–1.0 arasındadır.
+- `importance` 0–100 arasındadır.
+- `status`: `active`, `archived`, `deleted`.
+- Güncelleme `version` artırır.
+- Geçmiş sürümler `rollback_memory` ile geri alınır.
 
-Her kayıt en az şu alanları taşır:
+Durum: `verified`.
 
-- `id`
-- `store`
-- `title`
-- `body`
-- `status`
-- `version`
-- `source_task`
-- `created_at`
-- `updated_at`
+## Depolama
 
-`status` değerleri: `draft`, `active`, `retired`.
+```text
+data/memory/
+  user/ machine/ experience/ task/ tool/ skill/ project/
+  index/maraton_memory.sqlite3
+```
+
+SQLite ayarları: WAL, foreign keys, transaction, indeksler, migration tablosu.
+
+Arama SQLite FTS5 iledir. FTS5 yoksa motor açık hata verir.
+
+Markdown dışa aktarma bu fazda yoktur. JSON export vardır.
+
+Git bellek sürümlemesi: `not_implemented`. SQLite sürüm geçmişi: `verified`.
 
 ## İşlemler
 
-| İşlem | Planlanan yöntem | Durum |
-| --- | --- | --- |
-| Yazma | Yeni dosya, Git commit, FTS güncellemesi | planned |
-| Güncelleme | Yeni sürüm; eski içerik Git geçmişinde kalır | planned |
-| Silme | Önce yumuşak silme; kalıcı silme ayrı onay | planned |
-| Arama | FTS5, ardından kategori ve etiket süzgeci | planned |
-| Sürümleme | Git commit | planned |
-| Geri alma | Belirli commit'e dönüş | planned |
+| İşlem | Durum |
+| --- | --- |
+| `create_memory` | verified |
+| `get_memory` | verified |
+| `update_memory` | verified |
+| `archive_memory` | verified |
+| `restore_memory` | verified |
+| `delete_memory` (soft delete) | verified |
+| `search_memory` | verified |
+| `list_memories` | verified |
+| `get_memory_history` | verified |
+| `rollback_memory` | verified |
+| `export_memories` | verified |
+| `import_memories` | verified |
+| Kalıcı fiziksel silme | not_implemented |
 
-Model bellek dosyalarını doğrudan değiştirmez. Bellek araçları politika ve şema kontrolünden geçer. Durum: `planned`.
+Arama: kategori, etiket, durum, metin, önem/güven/erişim/güncelleme sıralaması, limit ve offset. Sonuçlar özet döndürür.
+
+## Deneyim ve skill
+
+Başarısız görev deneyimi hata, araçlar, neden, denenen çözüm, sonuç ve çıkarım kaydeder. Başarılı görev yöntem, kanıt ve koşulları kaydeder.
+
+Deneyim otomatik doğrulanmış skill olmaz.
+
+Skill yaşam döngüsü: `candidate` → `testing` → `verified` → `active` → `deprecated`.
+
+Test edilmemiş skill `active` olamaz. `verified` için test kanıtı gerekir.
+
+Kod üretip çalıştıran skill sistemi: `not_implemented`.
+
+## Export / import
+
+Export JSON'dur, şema sürümü ve SHA-256 manifest içerir. `machine` varsayılan olarak dışarı çıkmaz.
+
+Import şema ve hash doğrular, bozuk kaydı reddeder, aynı `memory_id` üzerine yazmaz, çakışmayı raporlar, transaction kullanır, dry-run destekler.
+
+Otomatik senkronizasyon: `not_implemented`.
+
+## Güvenlik
+
+Parametreli SQL, path doğrulama, JSON boyut sınırı, geçersiz kategori/metadata reddi, bütünlük kontrolü uygulanır.
+
+Kesin sır kalıpları kaydedilmez. Belirsiz eşleşme `sensitivity=uncertain` olarak işaretlenir; kesin sır sayılmaz.
 
 ## Tutarlılık
 
-Git ve SQLite birlikte güncellenirken tek bir işlem kimliği kullanılır.
+Yazma, sürüm kaydı ve FTS güncellemesi aynı transaction içindedir. Import hata verirse mevcut kayıtlar korunur.
 
-Planlanan sıra:
-
-1. İşlem günlüğüne niyet yazılır.
-2. Dosya yazılır.
-3. Git commit alınır.
-4. SQLite FTS güncellenir.
-5. İşlem tamamlandı olarak işaretlenir.
-
-Herhangi bir adım başarısız olursa işlem tamamlanmış sayılmaz. Arama dizini, dosya içeriğinden yeniden kurulabilir olmalıdır.
-
-## Hata durumunda geri alma
-
-- Commit alınmadan önceki dosya değişikliği geri alınır.
-- Commit alındıktan sonra FTS yazılamazsa indeks yeniden kurulur.
-- Yarım kalan işlem `recovery` durumunda bırakılır.
-- Geri alma denetim kaydına yazılır.
-
-Bu mekanizma: `not_implemented`.
-
-## Yeniden başlatma sonrası kurtarma
-
-Süreç çökerse:
-
-1. Tamamlanmamış bellek işlemleri günlükten okunur.
-2. Dosya, Git ve FTS durumu karşılaştırılır.
-3. Eksik indeks yeniden kurulur.
-4. Tutarsız işlem kullanıcıya veya Core'a `needs_review` olarak bildirilir.
-5. Açık görevler `data/tasks/` kayıtlarından yüklenir.
-
-Kurtarma motoru: `not_implemented`.
-
-## Öğrenme ile ilişki
-
-Bellek güncellemesi kayıt yazmaktır. Model eğitimi ağırlık değiştirmektir. İkisi aynı işlem değildir.
-
-Başarısız görevden çıkan deneyim önce `draft` olur. Doğrulanmadan beceri olarak açılamaz. Durum: `planned`.
+Çökme sonrası FTS yeniden kurulum aracı: `not_implemented`.
