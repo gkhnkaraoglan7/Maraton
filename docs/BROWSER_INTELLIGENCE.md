@@ -87,6 +87,10 @@ Erişilebilirlik ağacı, sayfa içi yapısal bir özetdir. AT-SPI canlı collec
 
 ### Etkileşim
 
+Gözlem: `browser.scroll`, `browser.hover`. Bunlar sayfa durumunu okumaya yakındır; `observation` kalır.
+
+Etkileşim: `browser.click`, `browser.type`, `browser.select`, `browser.press_key`, `browser.fill_form`. Bunlar `browser_interaction` sınıfındadır; `approval_required` açıktır. Sayfa okumak ile form göndermek, satın alma veya hesap değişikliği aynı risk değildir. Model risk sınıfı seçemez.
+
 - `browser.click`
 - `browser.type`
 - `browser.select`
@@ -95,7 +99,7 @@ Erişilebilirlik ağacı, sayfa içi yapısal bir özetdir. AT-SPI canlı collec
 - `browser.hover`
 - `browser.fill_form`
 
-`browser.fill_form` alanları doldurur, formu göndermez.
+`browser.fill_form` alanları doldurur, formu göndermez. Gönderme etkisi tıklama veya Enter ile oluşabilir; bu yüzden etkileşim araçları onay ister.
 
 ### Dosya
 
@@ -132,7 +136,7 @@ Uygulanan kontroller:
 Kalan sınırlar:
 
 - DNS rebinding: doğrulama anındaki çözüm ile Firefox'un sonraki çözümü aynı olmak zorunda değildir.
-- Tıklanan öğenin gönderim olup olmadığı Policy sınıfını değiştirmez. `browser.click` observation kalır. Otomatik gönderim yasağı prompt ve kullanıcı hedefi iledir; ayrı bir submit aracı yoktur.
+- Tıklanan öğenin gönderim düğmesi olup olmadığı ayrı bir submit aracıyla ayrılmaz. `browser.click` yine de `browser_interaction` sınıfındadır ve onay olmadan handler çalışmaz. Hedef sayfa bağlamı Policy'nin yerine geçmez.
 - Canlı cookie içeriği modele ham dökülmez; yine de sayfa oturumu izole profil içindedir.
 
 ## Verification ayrımı

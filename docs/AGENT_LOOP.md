@@ -109,3 +109,5 @@ Canlı G senaryosunda test harness `allow_browser_loopback_for_tests()` kulland�
 `completion_claim` ile `verified_success` aynı şey değildir. Tool sonucu bağımsız verification yerine geçmez.
 
 Verification Engine durumu Agent Loop'tan ayrıdır: Faz 8 geliştirme aşamasındadır. Gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir. GUI collector `not_implemented` ve `phase_12_dependency`dir. Python verification istemcisi Rust motora bağlıdır. Faz 12 henüz başlatılmadı.
+
+Onay gerektiren araç çağrısı Agent Loop'u `AwaitingApproval` durumuna alır. Core onay bileti üretir; model `approval_id` üretemez. Kullanıcı onayı tam araç kimliği ve argüman hash'ine bağlıdır, tek kullanımlıktır ve süresi dolunca reddedilir. Onay yoksa handler çalışmaz.

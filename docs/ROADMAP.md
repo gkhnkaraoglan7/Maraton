@@ -37,8 +37,14 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 Ölçülebilir kod/test kabulü: `run_task` mock model ile plan, araç hazırlığı, iptal, tur/zaman sınırı ve `completion_claim` üretir. Faz 7 kapanışında gerçek yürütme kapalıydı. Faz 9 Executor `execution_enabled()` değerini açar. Canlı A–H senaryoları gerçek yerel Qwen3.5-9B ile çalıştırıldı. Canlı test çalıştırılması fazın `live_verified` kapanışı değildir.
 
 Faz 8 – Independent Verification & Evidence Engine
-Durum: geliştirme aşamasında. Faz tamamlanmış değildir.
+Durum: geliştirme aşamasında. Faz tamamlanmış değildir. Faz 8 `accepted` değildir.
 Kod: kısmi uygulama depoda vardır. Test: mevcut birim/güvenlik testleri vardır. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: gerçek dosya hash doğrulaması `Verified` üretebildi. Command ve Browser Evidence gerçek yürütme/gözlem hattından toplanabilir. GUI collector eksiktir. Faz kapanışı yapılmadı.
+
+Faz 8 bağımsız doğrulama çekirdeği sınırı:
+- File Evidence Collector, Command Evidence Collector ve Browser Evidence Collector ayrı ayrı doğrulanır.
+- GUI Evidence Collector canlı toplama yapmaz; `collect_live` `NotImplemented` döner ve hiçbir durumda `Verified` üretmez.
+- GUI collector sözleşmesi, türleri ve fail-closed davranışı tanımlıdır. Uygulama Faz 12 `phase_12_dependency` olarak kalır.
+- Bu ayrım Faz 8 kabul kriterini düşürmez. GUI collector olmadan Faz 8 kapanmaz. Kullanıcı onayı olmadan GUI borcu Faz 12'ye sessizce devredilmez.
 
 MARATON'un yaptığı işi gerçekten kontrol edebilmesi.
 - Independent Verification Engine.
@@ -74,6 +80,7 @@ Kabul kriteri: Qwen bir işin tamamlandığını söylese bile MARATON bağıms�
 - Sahte kaynak, taklit collector kimliği, bozuk hash, path traversal, mükerrer ve çelişkili kanıt `Verified` üretmez.
 - Model `verified_success` değerini doğrudan değiştiremez.
 - GUI kontrolü Faz 12 `phase_12_dependency` olarak açıktır; GUI collector bu fazda tamamlanmış sayılmaz. Terminal ve browser yürütmesi sonraki fazlarda açılmıştır; Faz 8 kapanışı bu yüzden otomatik değildir.
+- Faz 8 ile Faz 12 döngüsü GUI kodu yazılarak çözülmez. Faz 12 GUI runtime, mouse, keyboard veya Computer Use bu görevde başlatılmaz. Faz 8 kapanışı için GUI collector zorunluysa bu açık blokajdır.
 
 Faz 9 – Real Tool Execution Engine
 Durum: kod ve test kabulü tamamlandı. Gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi. Faz `live_verified` kapanışı yapılmadı. Faz 8 hâlâ geliştirme aşamasındadır.

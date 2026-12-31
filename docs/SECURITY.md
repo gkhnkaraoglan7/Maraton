@@ -4,7 +4,7 @@ Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
 Politika değerleri `config/policy.toml` içindedir. Bu dosya Faz 4'te gevşetilmemiştir.
 
-Üretim güvenlik kapısı Rust `maraton-policy` ve Rust Gateway'dir. Python Policy Engine referans uygulamadır; `python -m maraton` karar vermez. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Executor yalnızca Policy allow sonrası çalışır. Python verification FFI ayrı bir Core değildir; komut ve tarayıcı kanıtı yine Rust Gateway üzerinden üretilir.
+Üretim güvenlik kapısı Rust `maraton-policy` ve Rust Gateway'dir. Python Policy Engine referans uygulamadır; `python -m maraton` karar vermez. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Executor yalnızca Policy allow sonrası çalışır. Python verification FFI ayrı bir Core değildir. Üretim FFI komut veya tarayıcı aracı çalıştırmaz; mevcut görev kanıtını okur. Kanıt yoksa `Verified` üretmez. `test-support` derlemesi Python testleri için aynı Policy/Gateway hattını kullanabilir.
 
 ## Merkezi politika
 
@@ -63,7 +63,7 @@ Güvenli varsayılanlar:
 - Onay gerektiren ve sınıfı açık işlemde onay yoksa: `requires_approval`
 - Onay doğrulanamıyorsa: `deny`
 
-`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dizini `/` descriptor'ından bileşen bileşen `openat2` ile açılır; symlink takip edilmez. Canonical path ile `open` arasındaki yarışa güvenilmez. Kök mount noktası olabilir. Alt çözümlemede `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` uygulanır; nested veya bind mount geçişi `mount_crossing` döner. Regular file okuma ve kopya kaynağı `st_nlink > 1` ise `hardlink_rejected` ile durur. Hard link hedefi path tahminiyle bulunmaz. Yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa veya platform Linux değilse güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Etkin yazmada `preview_required` uygulanır; önizlemesiz `fs.write_file` handler çalıştırmaz. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı Qwen senaryolarında proje dosya araçları kullanıldı; dosya güvenliği `live_verified` kapanışı yapılmadı.
+`project_change` dosya işlemleri proje köküyle sınırlıdır. Path traversal, symlink ve kök dışına çıkış reddedilir. Dosya araçları canonicalize sonrası `fs::write`/`fs::copy`/`fs::rename`/`fs::remove_file` yoluna güvenmez. Kök dizini `/` descriptor'ından bileşen bileşen `openat2` ile açılır; symlink takip edilmez. Canonical path ile `open` arasındaki yarışa güvenilmez. Kök mount noktası olabilir. Alt çözümlemede `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` uygulanır; nested veya bind mount geçişi `mount_crossing` döner. Regular file okuma ve kopya kaynağı `st_nlink > 1` ise `hardlink_rejected` ile durur. Hard link hedefi path tahminiyle bulunmaz. Yazma `renameat2`, silme `unlinkat` ile aynı handle üzerinde yapılır. `openat2` yoksa veya platform Linux değilse güvenli olmayan fallback yoktur. Yazma araçları varsayılan kapalıdır. Etkin `project_change` ve `destructive` işlemlerde `preview_required` politika/metadata üzerinden uygulanır; şemada `preview` alanı olması tek başına yeterli değildir. Önizlemesiz `fs.write_file`, `fs.copy_file`, `fs.move_file` ve `fs.create_directory` handler çalıştırmaz. Önizleme makbuzu görev, araç ve argüman hash'ine bağlıdır; argüman değişince eski önizleme kullanılamaz. Silme `destructive` sınıftadır ve varsayılan deny korunur. Paralel bir izin mekanizması yoktur; karar Policy Engine'dedir. Durum: kod/test `implemented`; canlı Qwen senaryolarında proje dosya araçları kullanıldı; dosya güvenliği `live_verified` kapanışı yapılmadı.
 
 Kalan sınır: terminal komutları doğrulanmış yol metnini child sürece verir. `st_nlink > 1` reddi, her iki ad da proje içinde olsa bile regular file okumasını durdurur.
 
@@ -120,9 +120,10 @@ Uygulanan kontroller:
 - DOM/metin çıktısında sır benzeri alanlar redakte edilir.
 - `browser.upload_file` ve `browser.download_file` `external_effect` sınıfındadır ve varsayılan deny kalır.
 - Yükleme proje scope dışına çıkamaz; çalıştırılabilir dosya yüklenmez veya indirilip çalıştırılmaz.
-- Rutin sayfa okuma observation sınıfındadır ve gereksiz onay istemez.
+- Rutin sayfa okuma, kaydırma ve hover observation sınıfındadır ve gereksiz onay istemez.
+- `browser.click`, `browser.type`, `browser.select`, `browser.press_key` ve `browser.fill_form` `browser_interaction` sınıfındadır; onay olmadan handler çalışmaz.
 
-Kalan sınır: DNS rebinding tam kapatılmamıştır. `browser.click` gönderim düğmesini Policy sınıfı olarak ayırmaz; otomatik gönderim kullanıcı hedefi ve mevcut Policy varsayımlarına bağlıdır. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
+Kalan sınır: DNS rebinding tam kapatılmamıştır. Tıklamanın gönderim düğmesi olup olmadığı ayrı bir araçla ayrılmaz; etkileşim yine onay ister. Ayrıntı: [BROWSER_INTELLIGENCE.md](BROWSER_INTELLIGENCE.md).
 
 Durum: kod/test `implemented`; gerçek Firefox + Qwen canlı denendi; `live_verified` kapanışı yapılmadı.
 
@@ -205,7 +206,7 @@ Localhost tek başına güvenlik sınırı değildir. Kimlik doğrulama kodu: `n
 | Bellek içi denetim arayüzü | verified |
 | Ham argümanların kayda yazılmaması | verified |
 | Kalıcı SQLite veya dosya denetim yazımı | implemented (execution audit; Memory/Evidence DB kullanılmaz) |
-| İşlem önizlemesi | implemented (fs.write_file preview/diff; paket ve yapılandırma preview kurulumu açmaz) |
+| İşlem önizlemesi | implemented (project_change/destructive preview; argüman hash bağı; paket ve yapılandırma preview kurulumu açmaz) |
 | Proje dosyası geri alma | planned |
 
 Karar denetimi alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `reason`, `approval_required`, `execution_performed`.

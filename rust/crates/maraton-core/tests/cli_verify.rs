@@ -170,7 +170,7 @@ fn cli_help_lists_file_verification_flags() {
 fn cli_requires_verify_file_and_hash_together() {
     let project = temp_root("pair-project");
     let memory = temp_root("pair-memory");
-    let (_, _, stderr) = run_cli(&[
+    let (code, _, stderr) = run_cli(&[
         "--goal",
         "doğrula",
         "--project",
@@ -180,6 +180,7 @@ fn cli_requires_verify_file_and_hash_together() {
         "--verify-file",
         "note.txt",
     ]);
+    assert_eq!(code, 64);
     assert!(
         stderr.contains("birlikte") || stderr.contains("--verify-sha256"),
         "eşleşmeyen parametre reddedilmeli: {stderr}"
@@ -283,14 +284,16 @@ fn cli_json_reports_verified_and_insufficient_evidence() {
     ]);
     let report: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| panic!("JSON yok code={code} stderr={stderr} stdout={stdout}"));
+    assert_eq!(code, 0);
     assert_eq!(report["status"], "Completed");
     assert_eq!(report["verification_status"], "Verified");
     assert_eq!(report["verified_success"], true);
+    assert_eq!(report["real_success"], true);
 
     let project2 = temp_root("json-norule-project");
     let memory2 = temp_root("json-norule-memory");
     fs::write(project2.join("note.txt"), "cli disk içeriği").unwrap();
-    let (_code, stdout, stderr) = run_cli(&[
+    let (code, stdout, stderr) = run_cli(&[
         "--goal",
         "kural yok",
         "--project",
@@ -300,14 +303,16 @@ fn cli_json_reports_verified_and_insufficient_evidence() {
     ]);
     let report: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| panic!("JSON yok stderr={stderr} stdout={stdout}"));
+    assert_eq!(code, 2);
     assert_eq!(report["status"], "Completed");
     assert_eq!(report["verified_success"], false);
+    assert_eq!(report["real_success"], false);
     assert_eq!(report["verification_status"], "InsufficientEvidence");
 
     let project3 = temp_root("json-badhash-project");
     let memory3 = temp_root("json-badhash-memory");
     fs::write(project3.join("note.txt"), "cli disk içeriği").unwrap();
-    let (_code, stdout, stderr) = run_cli(&[
+    let (code, stdout, stderr) = run_cli(&[
         "--goal",
         "yanlış hash",
         "--project",
@@ -321,6 +326,7 @@ fn cli_json_reports_verified_and_insufficient_evidence() {
     ]);
     let report: Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| panic!("JSON yok stderr={stderr} stdout={stdout}"));
+    assert_eq!(code, 2);
     assert_eq!(report["status"], "Completed");
     assert_eq!(report["verified_success"], false);
     assert_eq!(report["verification_status"], "Failed");

@@ -4,9 +4,13 @@ Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, 
 
 Bu belge güncel geliştirme fazı olan Faz 11 durumunu yansıtır. Faz 8 geliştirme aşamasındadır; tamamlanmış sayılmaz. Faz 12 henüz başlatılmadı. Agent Loop ile Verification Engine ayrı durumlardır. Karar döngüsü Core içinde vardır. Bağımsız doğrulama kanıt olmadan başarı üretmez. GUI adaptörü yoktur. Terminal komutları serbest shell metniyle çalışmaz. Browser kontrolü Firefox/geckodriver üzerindendir.
 
+Faz 8 çekirdeği File, Command ve Browser collector'larıdır. GUI collector `phase_12_dependency`dir ve yokken `NotImplemented` üretir. Faz 8 kapanışı GUI collector olmadan yapılmaz; GUI kodu bu belgede Faz 12 işi olarak durur.
+
 Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. Faz 6: yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi; `live_verified` kapanışı henüz yapılmadı. Faz 7: gerçek Qwen ile Agent Loop A–H senaryoları çalıştırıldı; `live_verified` kapanışı henüz yapılmadı. Faz 8: gerçek dosya hash doğrulaması `Verified` üretebildi; Command ve Browser Evidence gerçek yürütme/gözlem makbuzundan toplanabilir; GUI collector eksiktir; Python istemci Rust motora bağlıdır; faz kapanışı yoktur. Faz 9: gerçek Qwen ile araç yürütme ve sonuçların modele dönmesi canlı senaryolarda denendi; `live_verified` kapanışı yapılmadı. Faz 10: canlı testte proje dosya araçları kullanıldı; bu, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamaz. Faz 11: gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı; ilk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Canlı G senaryosu test harness içinde `allow_browser_loopback_for_tests()` kullandı. Üretim yolunda localhost engeli `localhost_blocked` olarak duruyor.
 
-Üretim görev yürütmesi Rust Core CLI ve yerel Qwen3.5-9B üzerindedir. `python -m maraton` karar vermez; derlenmiş Rust `maraton` CLI'yi başlatır. Python kodu silinmedi; bütün sistem tamamen Rust'a taşınmış değildir. `project_root` dosya/terminal kapsamıdır. `memory_root` SQLite bellek köküdür. İkisi ayrıdır.
+Üretim görev yürütmesi Rust Core CLI ve yerel Qwen3.5-9B üzerindedir. `python -m maraton` karar vermez; derlenmiş Rust `maraton` CLI'yi başlatır. Python `policy.engine`, `tools.gateway` ve `memory.engine` referans/legacy katmandır; üretim giriş noktası bunları import etmez. Python kodu silinmedi; bütün sistem tamamen Rust'a taşınmış değildir. `project_root` dosya/terminal kapsamıdır. `memory_root` SQLite bellek köküdür. İkisi ayrıdır.
+
+CLI çıkış kodu: `0` yalnızca `Completed` ve `verified_success`; `1` `Failed`; `2` tamamlandı ama doğrulanmadı veya model yok; `3` `NeedsUserInput`; `4` `AwaitingApproval`; `5` verification `Error`; `64` CLI kullanım hatası; `130` `Cancelled`. JSON `completion_claim`, `verified_success`, `real_success` ve `verification_status` ayrı alanlardır.
 
 ## Tek karar merkezi
 

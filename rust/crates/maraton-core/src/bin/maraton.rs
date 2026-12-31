@@ -1,9 +1,10 @@
 use maraton_core::{default_memory_root, default_project_root, MaratonCore, TaskStatus};
 use maraton_model::CancellationToken;
-use maraton_verification::VerificationRule;
+use maraton_verification::{VerificationRule, VerificationStatus};
 use serde_json::json;
 use std::collections::HashSet;
 use std::env;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,7 +14,11 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(message) => {
             eprintln!("{message}");
-            ExitCode::from(2)
+            if is_model_unavailable(&message) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::from(64)
+            }
         }
     }
 }
@@ -24,6 +29,8 @@ async fn run() -> Result<ExitCode, String> {
     let mut memory = default_memory_root();
     let mut goal = None;
     let mut permissions = HashSet::new();
+    let mut grant_tools = Vec::new();
+    let mut approve_id = None;
     let mut verify_rules = Vec::new();
     let mut pending_verify_file = None;
     while let Some(arg) = args.next() {
@@ -39,6 +46,12 @@ async fn run() -> Result<ExitCode, String> {
             }
             "--permission" => {
                 permissions.insert(args.next().ok_or("--permission değeri gerekli")?);
+            }
+            "--grant-tool" => {
+                grant_tools.push(args.next().ok_or("--grant-tool değeri gerekli")?);
+            }
+            "--approve" => {
+                approve_id = Some(args.next().ok_or("--approve değeri gerekli")?);
             }
             "--verify-file" => {
                 if pending_verify_file.is_some() {
@@ -95,7 +108,7 @@ async fn run() -> Result<ExitCode, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>]..."
+                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--grant-tool fs.write_file] [--approve <approval_id>] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>]..."
                 );
                 return Ok(ExitCode::SUCCESS);
             }
@@ -120,6 +133,10 @@ async fn run() -> Result<ExitCode, String> {
     let mut core =
         MaratonCore::open_with_roots(&project, &memory).map_err(|err| err.to_string())?;
     apply_cli_limits(&mut core)?;
+    for tool_id in &grant_tools {
+        core.grant_session_tool(tool_id)
+            .map_err(|err| err.to_string())?;
+    }
     let cancellation = CancellationToken::new();
     spawn_signal_cancel(cancellation.clone());
     let task_id = core.create_task(goal).map_err(|err| err.to_string())?;
@@ -127,7 +144,10 @@ async fn run() -> Result<ExitCode, String> {
         core.set_task_verification_rules(&task_id, verify_rules)
             .map_err(|err| err.to_string())?;
     }
-    let task = match core.run_task(&task_id, permissions, &cancellation).await {
+    let mut task = match core
+        .run_task(&task_id, permissions.clone(), &cancellation)
+        .await
+    {
         Ok(task) => task,
         Err(err) => {
             let text = err.to_string();
@@ -137,6 +157,41 @@ async fn run() -> Result<ExitCode, String> {
             return Err(text);
         }
     };
+    while task.status == TaskStatus::AwaitingApproval {
+        let Some(pending) = task.pending_approval_id.clone() else {
+            break;
+        };
+        let accepted = if approve_id.as_deref() == Some(pending.as_str()) {
+            true
+        } else if io::stdin().is_terminal() {
+            eprint!("Onay için approval_id yazın ({pending}): ");
+            let _ = io::stderr().flush();
+            let mut line = String::new();
+            let _ = io::stdin().lock().read_line(&mut line);
+            line.trim() == pending
+        } else {
+            false
+        };
+        if !accepted {
+            break;
+        }
+        core.approve_task(&task_id, &pending)
+            .map_err(|err| err.to_string())?;
+        approve_id = None;
+        task = match core
+            .run_task(&task_id, permissions.clone(), &cancellation)
+            .await
+        {
+            Ok(task) => task,
+            Err(err) => {
+                let text = err.to_string();
+                if is_model_unavailable(&text) {
+                    return Err(format!("ModelUnavailable: {text}"));
+                }
+                return Err(text);
+            }
+        };
+    }
     if let Some(error) = task.error.as_deref() {
         if is_model_unavailable(error) {
             eprintln!("ModelUnavailable: {error}");
@@ -172,6 +227,9 @@ async fn run() -> Result<ExitCode, String> {
         "model_answer": task.final_answer,
         "completion_claim": task.completion_claim,
         "verified_success": task.verified_success,
+        "real_success": task.status == TaskStatus::Completed && task.verified_success,
+        "pending_approval_id": task.pending_approval_id,
+        "user_question": task.user_question,
         "verification_status": task.verification_status,
         "verification_reason": task.verification_reason,
         "model_turns": task.model_turns,
@@ -205,8 +263,18 @@ async fn run() -> Result<ExitCode, String> {
         Ok(ExitCode::from(130))
     } else if task.status == TaskStatus::Failed {
         Ok(ExitCode::from(1))
-    } else {
+    } else if task.status == TaskStatus::NeedsUserInput {
+        Ok(ExitCode::from(3))
+    } else if task.status == TaskStatus::AwaitingApproval {
+        Ok(ExitCode::from(4))
+    } else if task.verification_status == Some(VerificationStatus::Error) {
+        Ok(ExitCode::from(5))
+    } else if task.status == TaskStatus::Completed && task.verified_success {
         Ok(ExitCode::SUCCESS)
+    } else if task.status == TaskStatus::Completed {
+        Ok(ExitCode::from(2))
+    } else {
+        Ok(ExitCode::from(1))
     }
 }
 
