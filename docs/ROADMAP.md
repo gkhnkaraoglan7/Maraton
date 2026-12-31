@@ -4,15 +4,15 @@ Durum ayrımı: kodun yazılması, testlerin geçmesi ve canlı sistemde doğrul
 
 BÖLÜM 1 – Temel mimari ve altyapı
 Faz	İçerik	Kod	Test	Canlı doğrulama	Durum
-0	Sistem ve donanım envanteri	tamamlandı	tamamlandı	uygulandı	tamamlandı
-1	Teknoloji araştırması ve proje gereksinimleri	tamamlandı	tamamlandı	uygulandı	tamamlandı
-2	MARATON genel mimarisinin tasarımı	tamamlandı	tamamlandı	uygulandı	tamamlandı
-3	Rust proje iskeleti, modüler yapı ve temel sözleşmeler	tamamlandı	tamamlandı	uygulandı	tamamlandı
-4	Policy Engine, Approval ve Tool Registry	tamamlandı	tamamlandı	uygulandı	tamamlandı
-4.1	Modelin araçları keşfetmesi ve araç kataloğu	tamamlandı	tamamlandı	uygulandı	tamamlandı
-5	Memory Engine: SQLite, FTS5, yedi hafıza kategorisi, sürümleme	tamamlandı	tamamlandı	uygulandı	tamamlandı
-5.5	Python altyapısının Rust'a taşınması	tamamlandı	tamamlandı	uygulandı	tamamlandı
-6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	tamamlandı	mock/birim testleri geçti	canlı bağlantı, streaming ve tool-call denendi	kod tamamlandı; faz `live_verified` kapanışı yapılmadı
+0	Sistem ve donanım envanteri	implemented	tested	envanter ölçüldü	accepted değil; `live_verified` kapanışı yok
+1	Teknoloji araştırması ve proje gereksinimleri	implemented	izlenebilirlik kısmi	uygulanmadı	accepted değil
+2	MARATON genel mimarisinin tasarımı	implemented	tested	üretim yolu Rust CLI	accepted değil; `live_verified` kapanışı yok
+3	Rust proje iskeleti, modüler yapı ve temel sözleşmeler	implemented	tested	uygulanmadı	accepted değil
+4	Policy Engine, Approval ve Tool Registry	implemented	tested	canlı deny denendi	accepted değil; `live_verified` kapanışı yok
+4.1	Modelin araçları keşfetmesi ve araç kataloğu	implemented	tested	canlı katalog kullanıldı	accepted değil
+5	Memory Engine: SQLite, FTS5, yedi hafıza kategorisi, sürümleme	implemented	tested	canlı görev belleği kullanıldı	accepted değil
+5.5	Python altyapısının Rust'a taşınması	kısmi	tested	üretim `python -m maraton` Rust CLI çalıştırır	accepted değil; Python Policy/Memory/Gateway referans olarak duruyor
+6	Qwen3.5-9B ModelClient, yerel API bağlantısı, streaming ve tool-call ayrıştırma	implemented	mock/birim testleri geçti	canlı bağlantı, streaming ve tool-call denendi	`live_verified` kapanışı yapılmadı
 
 Faz 6 kabul kriteri: istemci yalnızca yerel `Qwen3.5-9B` `Q4_K_M` kullanır; cloud ve fallback reddedilir. Yerel Qwen3.5-9B ModelClient gerçek llama.cpp sunucusuna bağlandı; canlı bağlantı, streaming ve tool-call senaryoları denendi. Canlı test çalıştırılması fazın `live_verified` kapanışı değildir.
 
