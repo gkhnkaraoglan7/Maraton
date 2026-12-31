@@ -118,13 +118,13 @@ impl MockReply {
 
 fn test_config(base_url: &str) -> ModelConfig {
     ModelConfig {
-        provider_kind: "openai-compatible".into(),
+        provider_kind: "llama-cpp".into(),
         provider_name: "mock".into(),
         base_url: base_url.into(),
         health_path: "/health".into(),
         models_path: "/models".into(),
         chat_completions_path: "/chat/completions".into(),
-        model: "mock-model".into(),
+        model: "Qwen3.5-9B".into(),
         quant: "Q4_K_M".into(),
         allow_fallback: false,
         allow_cloud: false,
@@ -438,13 +438,12 @@ async fn api_key_not_in_debug_and_model_provider_switch() {
     assert!(!rendered.contains("super-secret-key-value"));
     assert!(!format!("{:?}", client).contains("super-secret-key-value"));
     let status = client.provider_status();
-    assert_eq!(status.kind, "openai-compatible");
+    assert_eq!(status.kind, "llama-cpp");
+    assert_eq!(status.model, "Qwen3.5-9B");
     let mut switched = test_config(&server.base_url);
     switched.model = "other-model".into();
     switched.provider_name = "other-provider".into();
-    let other = OpenAiCompatibleClient::new(switched).unwrap();
-    assert_eq!(other.provider_status().model, "other-model");
-    assert_eq!(other.provider_status().name, "other-provider");
+    assert!(OpenAiCompatibleClient::new(switched).is_err());
     std::env::remove_var("MARATON_TEST_MODEL_API_KEY");
 }
 

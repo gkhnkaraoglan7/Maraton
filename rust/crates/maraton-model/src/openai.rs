@@ -29,25 +29,28 @@ impl std::fmt::Debug for OpenAiCompatibleClient {
 
 impl OpenAiCompatibleClient {
     pub fn new(config: ModelConfig) -> Result<Self, ModelError> {
-        let base = if config.allow_cloud {
-            Url::parse(&config.base_url)
-                .map_err(|_| ModelError::InvalidResponse("geçersiz endpoint".into()))?
-        } else {
-            parse_loopback_base_url(&config.base_url)
-                .map_err(|_| ModelError::Invalid("model uç noktası yalnızca yerel loopback olabilir".into()))?
-        };
-        if base.scheme() != "http" && base.scheme() != "https" {
-            return Err(ModelError::InvalidResponse("geçersiz endpoint".into()));
+        if config.allow_cloud {
+            return Err(ModelError::Invalid("bulut bağlantısı yasaktır".into()));
         }
         if config.allow_fallback {
             return Err(ModelError::Invalid("fallback yasaktır".into()));
         }
-        if !config.model.is_empty() && config.model != "Qwen3.5-9B" && config.provider_kind == "llama-cpp"
-        {
+        if config.provider_kind != "llama-cpp" {
+            return Err(ModelError::Invalid(
+                "bu fazda yalnızca yerel llama-cpp sağlayıcısı vardır".into(),
+            ));
+        }
+        if config.model != "Qwen3.5-9B" {
             return Err(ModelError::Invalid(
                 "tek ana model Qwen3.5-9B olmalıdır".into(),
             ));
         }
+        if config.quant != "Q4_K_M" {
+            return Err(ModelError::Invalid(
+                "Qwen3.5-9B için yalnızca Q4_K_M kullanılabilir".into(),
+            ));
+        }
+        let base = parse_loopback_base_url(&config.base_url)?;
         let chat_url = join_under_base(&base, &config.chat_completions_path)?;
         let health_url = join_health(&base, &config.health_path)?;
         let models_url = join_under_base(&base, &config.models_path)?;
