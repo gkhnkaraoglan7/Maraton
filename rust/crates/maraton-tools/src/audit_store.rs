@@ -1,11 +1,11 @@
 use crate::execution::{ExecutionResult, ExecutionStatus};
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-pub const EXECUTION_SCHEMA_VERSION: i64 = 1;
+pub const EXECUTION_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("{0}")]
@@ -27,6 +27,14 @@ pub struct ExecutionAuditRecord {
     pub error_category: String,
     pub idempotency_result: String,
     pub reason: String,
+    pub handler_invoked: bool,
+    pub side_effect_state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReservationAttempt {
+    Acquired,
+    Occupied(StoredIdempotency),
 }
 
 pub trait ExecutionAuditStore {
@@ -37,9 +45,25 @@ pub trait ExecutionAuditStore {
         key: &str,
     ) -> Result<Option<StoredIdempotency>, ExecutionAuditError>;
     fn store_idempotency(&mut self, record: &StoredIdempotency) -> Result<(), ExecutionAuditError>;
+    fn reserve_idempotency(
+        &mut self,
+        key: &str,
+        execution_id: &str,
+        task_id: &str,
+        tool_id: &str,
+    ) -> Result<ReservationAttempt, ExecutionAuditError>;
+    fn mark_handler_started(
+        &mut self,
+        key: &str,
+        execution_id: &str,
+    ) -> Result<(), ExecutionAuditError>;
+    fn complete_idempotency(
+        &mut self,
+        record: &StoredIdempotency,
+    ) -> Result<(), ExecutionAuditError>;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredIdempotency {
     pub key: String,
     pub execution_id: String,
@@ -49,6 +73,20 @@ pub struct StoredIdempotency {
     pub result_json: String,
     pub uncertain: bool,
     pub side_effect_applied: bool,
+    pub reservation_state: String,
+    pub handler_invoked: bool,
+    pub side_effect_state: String,
+}
+
+impl StoredIdempotency {
+    pub fn blocks_retry(&self) -> bool {
+        self.uncertain
+            || self.handler_invoked
+            || matches!(
+                self.reservation_state.as_str(),
+                "reserved" | "handler_started" | "uncertain"
+            )
+    }
 }
 
 pub struct SqliteExecutionAuditStore {
@@ -61,13 +99,7 @@ impl SqliteExecutionAuditStore {
         let index = root.join("execution").join("index");
         fs::create_dir_all(&index).map_err(|err| ExecutionAuditError(err.to_string()))?;
         let db_path = index.join("maraton_execution.sqlite3");
-        let mut connection =
-            Connection::open(&db_path).map_err(|err| ExecutionAuditError(err.to_string()))?;
-        apply_migrations(&mut connection)?;
-        Ok(Self {
-            db_path,
-            connection,
-        })
+        Self::open_path(&db_path)
     }
 
     pub fn open_path(db_path: &Path) -> Result<Self, ExecutionAuditError> {
@@ -94,8 +126,9 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
             "INSERT INTO tool_execution_audit (
                 execution_id, task_id, tool_id, timestamp, decision, risk_level,
                 approval_required, approval_result, execution_status, execution_performed,
-                duration_ms, error_category, idempotency_result, reason
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                duration_ms, error_category, idempotency_result, reason,
+                handler_invoked, side_effect_state
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 record.execution_id,
                 record.task_id,
@@ -110,7 +143,9 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
                 record.duration_ms as i64,
                 record.error_category,
                 record.idempotency_result,
-                record.reason
+                record.reason,
+                record.handler_invoked as i64,
+                record.side_effect_state
             ],
         )
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
@@ -125,7 +160,8 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
             .prepare(
                 "SELECT execution_id, task_id, tool_id, timestamp, decision, risk_level,
                         approval_required, approval_result, execution_status, execution_performed,
-                        duration_ms, error_category, idempotency_result, reason
+                        duration_ms, error_category, idempotency_result, reason,
+                        handler_invoked, side_effect_state
                  FROM tool_execution_audit ORDER BY id ASC",
             )
             .map_err(|err| ExecutionAuditError(err.to_string()))?;
@@ -146,6 +182,8 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
                     error_category: row.get(11)?,
                     idempotency_result: row.get(12)?,
                     reason: row.get(13)?,
+                    handler_invoked: row.get::<_, i64>(14).unwrap_or(0) != 0,
+                    side_effect_state: row.get::<_, String>(15).unwrap_or_else(|_| "none".into()),
                 })
             })
             .map_err(|err| ExecutionAuditError(err.to_string()))?;
@@ -160,67 +198,116 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
         &self,
         key: &str,
     ) -> Result<Option<StoredIdempotency>, ExecutionAuditError> {
-        self.connection
-            .query_row(
-                "SELECT idempotency_key, execution_id, task_id, tool_id, status, result_json,
-                        uncertain, side_effect_applied
-                 FROM tool_execution_idempotency WHERE idempotency_key = ?1",
-                params![key],
-                |row| {
-                    let status = match row.get::<_, String>(4)?.as_str() {
-                        "succeeded" => ExecutionStatus::Succeeded,
-                        "failed" => ExecutionStatus::Failed,
-                        "timed_out" => ExecutionStatus::TimedOut,
-                        "cancelled" => ExecutionStatus::Cancelled,
-                        "denied" => ExecutionStatus::Denied,
-                        "audit_failed" => ExecutionStatus::AuditFailed,
-                        "running" => ExecutionStatus::Running,
-                        _ => ExecutionStatus::Pending,
-                    };
-                    Ok(StoredIdempotency {
-                        key: row.get(0)?,
-                        execution_id: row.get(1)?,
-                        task_id: row.get(2)?,
-                        tool_id: row.get(3)?,
-                        status,
-                        result_json: row.get(5)?,
-                        uncertain: row.get::<_, i64>(6)? != 0,
-                        side_effect_applied: row.get::<_, i64>(7)? != 0,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|err| ExecutionAuditError(err.to_string()))
+        lookup_idempotency_conn(&self.connection, key)
     }
 
     fn store_idempotency(&mut self, record: &StoredIdempotency) -> Result<(), ExecutionAuditError> {
+        self.complete_idempotency(record)
+    }
+
+    fn reserve_idempotency(
+        &mut self,
+        key: &str,
+        execution_id: &str,
+        task_id: &str,
+        tool_id: &str,
+    ) -> Result<ReservationAttempt, ExecutionAuditError> {
         let tx = self
             .connection
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        if let Some(existing) = lookup_idempotency_tx(&tx, key)? {
+            tx.commit()
+                .map_err(|err| ExecutionAuditError(err.to_string()))?;
+            return Ok(ReservationAttempt::Occupied(existing));
+        }
         tx.execute(
             "INSERT INTO tool_execution_idempotency (
                 idempotency_key, execution_id, task_id, tool_id, status, result_json,
-                uncertain, side_effect_applied
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-            ON CONFLICT(idempotency_key) DO UPDATE SET
-                execution_id = excluded.execution_id,
-                status = excluded.status,
-                result_json = excluded.result_json,
-                uncertain = excluded.uncertain,
-                side_effect_applied = excluded.side_effect_applied",
+                uncertain, side_effect_applied, reservation_state, handler_invoked,
+                side_effect_state
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
-                record.key,
-                record.execution_id,
-                record.task_id,
-                record.tool_id,
-                record.status.as_str(),
-                record.result_json,
-                record.uncertain as i64,
-                record.side_effect_applied as i64
+                key,
+                execution_id,
+                task_id,
+                tool_id,
+                ExecutionStatus::Pending.as_str(),
+                "{}",
+                1,
+                0,
+                "reserved",
+                0,
+                "none"
             ],
         )
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        tx.commit()
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        Ok(ReservationAttempt::Acquired)
+    }
+
+    fn mark_handler_started(
+        &mut self,
+        key: &str,
+        execution_id: &str,
+    ) -> Result<(), ExecutionAuditError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        let changed = tx
+            .execute(
+                "UPDATE tool_execution_idempotency
+                 SET status = ?1, reservation_state = 'handler_started',
+                     handler_invoked = 1, uncertain = 1, side_effect_state = 'possible'
+                 WHERE idempotency_key = ?2 AND execution_id = ?3
+                   AND reservation_state = 'reserved'",
+                params![ExecutionStatus::Running.as_str(), key, execution_id],
+            )
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        if changed != 1 {
+            return Err(ExecutionAuditError(
+                "idempotency rezervasyonu sahibi handler başlatamadı".into(),
+            ));
+        }
+        tx.commit()
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        Ok(())
+    }
+
+    fn complete_idempotency(
+        &mut self,
+        record: &StoredIdempotency,
+    ) -> Result<(), ExecutionAuditError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        let changed = tx
+            .execute(
+                "UPDATE tool_execution_idempotency
+                 SET status = ?1, result_json = ?2, uncertain = ?3, side_effect_applied = ?4,
+                     reservation_state = ?5, handler_invoked = ?6, side_effect_state = ?7
+                 WHERE idempotency_key = ?8 AND execution_id = ?9",
+                params![
+                    record.status.as_str(),
+                    record.result_json,
+                    record.uncertain as i64,
+                    record.side_effect_applied as i64,
+                    record.reservation_state,
+                    record.handler_invoked as i64,
+                    record.side_effect_state,
+                    record.key,
+                    record.execution_id
+                ],
+            )
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        if changed != 1 {
+            return Err(ExecutionAuditError(
+                "idempotency kaydı rezervasyon sahibi olmadan güncellenemez".into(),
+            ));
+        }
         tx.commit()
             .map_err(|err| ExecutionAuditError(err.to_string()))?;
         Ok(())
@@ -251,6 +338,31 @@ impl ExecutionAuditStore for FailingExecutionAuditStore {
     ) -> Result<(), ExecutionAuditError> {
         Err(ExecutionAuditError("audit yazımı başarısız".into()))
     }
+
+    fn reserve_idempotency(
+        &mut self,
+        _key: &str,
+        _execution_id: &str,
+        _task_id: &str,
+        _tool_id: &str,
+    ) -> Result<ReservationAttempt, ExecutionAuditError> {
+        Err(ExecutionAuditError("audit rezervasyonu başarısız".into()))
+    }
+
+    fn mark_handler_started(
+        &mut self,
+        _key: &str,
+        _execution_id: &str,
+    ) -> Result<(), ExecutionAuditError> {
+        Err(ExecutionAuditError("audit yazımı başarısız".into()))
+    }
+
+    fn complete_idempotency(
+        &mut self,
+        _record: &StoredIdempotency,
+    ) -> Result<(), ExecutionAuditError> {
+        Err(ExecutionAuditError("audit yazımı başarısız".into()))
+    }
 }
 
 pub fn record_from_result(result: &ExecutionResult, reason: &str) -> ExecutionAuditRecord {
@@ -269,12 +381,90 @@ pub fn record_from_result(result: &ExecutionResult, reason: &str) -> ExecutionAu
         error_category: result.error_category.clone().unwrap_or_default(),
         idempotency_result: result.idempotency_result.clone(),
         reason: reason.to_string(),
+        handler_invoked: result.handler_invoked,
+        side_effect_state: result.side_effect_state.clone(),
+    }
+}
+
+fn lookup_idempotency_conn(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<StoredIdempotency>, ExecutionAuditError> {
+    connection
+        .query_row(
+            "SELECT idempotency_key, execution_id, task_id, tool_id, status, result_json,
+                    uncertain, side_effect_applied, reservation_state, handler_invoked,
+                    side_effect_state
+             FROM tool_execution_idempotency WHERE idempotency_key = ?1",
+            params![key],
+            map_stored,
+        )
+        .optional()
+        .map_err(|err| ExecutionAuditError(err.to_string()))
+}
+
+fn lookup_idempotency_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+) -> Result<Option<StoredIdempotency>, ExecutionAuditError> {
+    tx.query_row(
+        "SELECT idempotency_key, execution_id, task_id, tool_id, status, result_json,
+                uncertain, side_effect_applied, reservation_state, handler_invoked,
+                side_effect_state
+         FROM tool_execution_idempotency WHERE idempotency_key = ?1",
+        params![key],
+        map_stored,
+    )
+    .optional()
+    .map_err(|err| ExecutionAuditError(err.to_string()))
+}
+
+fn map_stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredIdempotency> {
+    let status = parse_status(&row.get::<_, String>(4)?);
+    let reservation_state = row
+        .get::<_, String>(8)
+        .unwrap_or_else(|_| "completed".into());
+    let handler_invoked = row.get::<_, i64>(9).unwrap_or(0) != 0;
+    let mut uncertain = row.get::<_, i64>(6)? != 0;
+    if matches!(
+        reservation_state.as_str(),
+        "reserved" | "handler_started" | "uncertain"
+    ) {
+        uncertain = true;
+    }
+    Ok(StoredIdempotency {
+        key: row.get(0)?,
+        execution_id: row.get(1)?,
+        task_id: row.get(2)?,
+        tool_id: row.get(3)?,
+        status,
+        result_json: row.get(5)?,
+        uncertain,
+        side_effect_applied: row.get::<_, i64>(7)? != 0,
+        reservation_state,
+        handler_invoked,
+        side_effect_state: row.get::<_, String>(10).unwrap_or_else(|_| "none".into()),
+    })
+}
+
+fn parse_status(value: &str) -> ExecutionStatus {
+    match value {
+        "succeeded" => ExecutionStatus::Succeeded,
+        "failed" => ExecutionStatus::Failed,
+        "timed_out" => ExecutionStatus::TimedOut,
+        "cancelled" => ExecutionStatus::Cancelled,
+        "denied" => ExecutionStatus::Denied,
+        "audit_failed" => ExecutionStatus::AuditFailed,
+        "running" => ExecutionStatus::Running,
+        _ => ExecutionStatus::Pending,
     }
 }
 
 fn apply_migrations(connection: &mut Connection) -> Result<(), ExecutionAuditError> {
     connection
-        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+        .execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
     let tx = connection
         .transaction()
@@ -334,7 +524,107 @@ fn apply_migrations(connection: &mut Connection) -> Result<(), ExecutionAuditErr
         )
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
     }
+    if current < 2 {
+        migrate_to_v2(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+            params![2, Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)],
+        )
+        .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    }
     tx.commit()
         .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    Ok(())
+}
+
+fn migrate_to_v2(tx: &rusqlite::Transaction<'_>) -> Result<(), ExecutionAuditError> {
+    add_column_if_missing(
+        tx,
+        "tool_execution_audit",
+        "handler_invoked",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        tx,
+        "tool_execution_audit",
+        "side_effect_state",
+        "TEXT NOT NULL DEFAULT 'none'",
+    )?;
+    add_column_if_missing(
+        tx,
+        "tool_execution_idempotency",
+        "reservation_state",
+        "TEXT NOT NULL DEFAULT 'completed'",
+    )?;
+    add_column_if_missing(
+        tx,
+        "tool_execution_idempotency",
+        "handler_invoked",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        tx,
+        "tool_execution_idempotency",
+        "side_effect_state",
+        "TEXT NOT NULL DEFAULT 'none'",
+    )?;
+    tx.execute_batch(
+        r#"
+        UPDATE tool_execution_audit
+           SET handler_invoked = CASE WHEN execution_performed = 1 THEN 1 ELSE handler_invoked END,
+               side_effect_state = CASE
+                   WHEN execution_performed = 1 THEN 'applied'
+                   ELSE side_effect_state
+               END;
+        UPDATE tool_execution_idempotency
+           SET reservation_state = CASE
+                   WHEN status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'denied', 'audit_failed')
+                       THEN 'completed'
+                   WHEN status = 'running' THEN 'handler_started'
+                   ELSE reservation_state
+               END,
+               handler_invoked = CASE
+                   WHEN status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'running')
+                       THEN 1
+                   ELSE handler_invoked
+               END,
+               side_effect_state = CASE
+                   WHEN status = 'succeeded' THEN 'applied'
+                   WHEN uncertain = 1 OR status IN ('timed_out', 'cancelled', 'running') THEN 'unknown'
+                   WHEN status = 'failed' THEN 'possible'
+                   ELSE side_effect_state
+               END,
+               uncertain = CASE
+                   WHEN status IN ('running', 'timed_out', 'cancelled') THEN 1
+                   ELSE uncertain
+               END;
+        "#,
+    )
+    .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    Ok(())
+}
+
+fn add_column_if_missing(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), ExecutionAuditError> {
+    let mut statement = tx
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    let exists = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|err| ExecutionAuditError(err.to_string()))?
+        .filter_map(Result::ok)
+        .any(|name| name == column);
+    drop(statement);
+    if !exists {
+        tx.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )
+        .map_err(|err| ExecutionAuditError(err.to_string()))?;
+    }
     Ok(())
 }

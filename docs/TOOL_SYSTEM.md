@@ -62,7 +62,7 @@ Modelin ürettiği serbest metin komut olarak çalıştırılmaz. Durum: `verifi
 
 ## Zaman aşımı ve idempotency
 
-Tanım alanları kayıtta tutulur. Registry `timeout_seconds` Executor'da uygulanır. Timeout `timed_out`, iptal `cancelled` üretir. `idempotent` ve `conditional` aynı doğrulanmış anahtarda yan etkiyi yinelemez; `conditional` kayıt sözlüğündeki güvenli tekrar davranışıdır. `non_idempotent` belirsiz sonuçta otomatik tekrar yapmaz. Anahtar `task_id`, `tool_id` ve doğrulanmış argüman hash'inden oluşur. Durum: `implemented`, `tested`.
+Tanım alanları kayıtta tutulur. Registry `timeout_seconds` Executor'da uygulanır. Timeout `timed_out`, iptal `cancelled` üretir. Idempotency anahtarı handler çalışmadan SQLite üzerinde rezerve edilir. `idempotent` ve `conditional` aynı doğrulanmış anahtarda başarılı sonucu tekrarlar, yarım veya belirsiz kaydı yeniden çalıştırmaz; `conditional` kayıt sözlüğündeki güvenli tekrar davranışıdır. `non_idempotent` belirsiz sonuçta otomatik tekrar yapmaz. Anahtar `task_id`, `tool_id` ve doğrulanmış argüman hash'inden oluşur. Durum: `implemented`, `tested`.
 
 ## Keşif
 

@@ -105,6 +105,9 @@ Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli b
 - Input/output schema doğrulanır.
 - Timeout ve cancellation ayrı durumlardır.
 - Idempotency davranışı uygulanır.
+- Handler çalışmadan önce SQLite üzerinde atomik idempotency rezervasyonu yapılır.
+- Aynı anahtar için ikinci Gateway veya bağlantı handler çalıştıramaz.
+- Belirsiz veya yarım kalmış rezervasyon otomatik retry üretmez.
 - Kalıcı execution audit restart sonrasında okunur.
 - Tool sonucu Agent Loop'a döner; `verified_success` üretmez.
 - Canlı Qwen ile doğrulama ayrı durumdur.

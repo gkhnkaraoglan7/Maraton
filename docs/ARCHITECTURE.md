@@ -42,7 +42,7 @@ Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taş�
 
 Bağımlılık yönü: `maraton-core` → policy, tools, memory, model, verification. `maraton-tools` → policy. `maraton-api` → core. Memory bağımsızdır. Döngüsel bağımlılık yoktur.
 
-Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine kararını yeniden uygular. `prepare_call` yürütmez. `invoke_call` yalnızca izinli çağrıda handler çalıştırır. `execution_performed` yalnızca başarılı handler ve output schema sonrası true olabilir.
+Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine kararını yeniden uygular. `prepare_call` yürütmez. `invoke_call` yalnızca izinli çağrıda, atomik idempotency rezervasyonundan sonra handler çalıştırır. `execution_performed` yalnızca başarılı handler ve output schema sonrası true olabilir. `handler_invoked` handler çağrısının kendisini izler.
 
 ## ModelClient mimarisi
 
@@ -236,7 +236,9 @@ Hazırlama, politika, onay, execution, execution sonucu ve bağımsız verificat
 - Execution sonucu: yapılandırılmış `ExecutionResult`.
 - Verification: yalnızca Verification Engine `verified_success` üretir.
 
-Kalıcı audit `{root}/execution/index/maraton_execution.sqlite3` dosyasındadır. Memory ve Evidence SQLite dosyaları kullanılmaz. Audit yazılamazsa execution başarılı sayılmaz. `ToolExecutor` dışarı açılmaz; yürütme yalnızca Gateway `invoke_call` ile başlar. Idempotency kaydı ham argüman tutmaz. `run_task` görevi `HashMap` dışında bırakmaz; `task_status` ve `cancel_task` aynı görev kimliğine erişebilir.
+Kalıcı audit `{root}/execution/index/maraton_execution.sqlite3` dosyasındadır. Memory ve Evidence SQLite dosyaları kullanılmaz. Audit yazılamazsa execution başarılı sayılmaz. `ToolExecutor` dışarı açılmaz; yürütme yalnızca Gateway `invoke_call` ile başlar.
+
+Idempotency anahtarı handler öncesinde `BEGIN IMMEDIATE` transaction ve `PRIMARY KEY` ile rezerve edilir. Aynı veritabanına bağlı ikinci bağlantı aynı anahtarı alamaz. Rezervasyon durumları: `reserved`, `handler_started`, `completed`, `uncertain`. `handler_invoked` handler'ın gerçekten çağrıldığını, `side_effect_state` ise `none` / `possible` / `applied` / `unknown` ayrımını tutar. `execution_performed` yalnızca başarılı handler ve geçerli output schema sonrası true olabilir. Handler çalıştıktan sonra final audit yazımı başarısız olsa bile `handler_invoked` kaybolmaz; sonuç `audit_failed` kalır ve başarı iddiası üretilmez. Yarım rezervasyon retry ile yeniden çalıştırılmaz. Idempotency kaydı ham argüman tutmaz. Şema sürümü 2 eski kayıtları koruyarak yeni sütunları ekler. `run_task` görevi `HashMap` dışında bırakmaz; `task_status` ve `cancel_task` aynı görev kimliğine erişebilir.
 
 ## Host ve dış sistem
 

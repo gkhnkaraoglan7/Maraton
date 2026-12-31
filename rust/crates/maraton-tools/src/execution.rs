@@ -43,12 +43,20 @@ pub struct ExecutionResult {
     pub error: Option<String>,
     pub error_category: Option<String>,
     pub execution_performed: bool,
+    #[serde(default)]
+    pub handler_invoked: bool,
+    #[serde(default = "default_side_effect_state")]
+    pub side_effect_state: String,
     pub duration_ms: u64,
     pub idempotency_result: String,
     pub approval_required: bool,
     pub approval_result: String,
     pub risk_level: String,
     pub gateway: GatewayResult,
+}
+
+fn default_side_effect_state() -> String {
+    "none".into()
 }
 
 impl ExecutionResult {
@@ -62,6 +70,8 @@ impl ExecutionResult {
             "error": self.error,
             "error_category": self.error_category,
             "execution_performed": self.execution_performed,
+            "handler_invoked": self.handler_invoked,
+            "side_effect_state": self.side_effect_state,
         })
         .to_string()
     }

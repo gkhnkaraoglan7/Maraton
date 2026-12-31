@@ -7,8 +7,9 @@ use maraton_tools::test_handlers::{
     UncancellableSleepHandler,
 };
 use maraton_tools::{
-    ExecutionCancel, ExecutionStatus, FailingExecutionAuditStore, InvokeRequest,
-    SqliteExecutionAuditStore, ToolGateway, ToolRegistry,
+    ExecutionAuditRecord, ExecutionAuditStore, ExecutionCancel, ExecutionStatus,
+    FailingExecutionAuditStore, InvokeRequest, ReservationAttempt, SqliteExecutionAuditStore,
+    StoredIdempotency, ToolGateway, ToolRegistry,
 };
 use serde_json::json;
 use std::collections::HashSet;
@@ -1041,4 +1042,537 @@ async fn raw_execute_path_stays_closed() {
         .execute("test.echo", &json!({"path": "readme"}))
         .unwrap_err();
     assert!(err.contains("yürütme yolu yoktur"));
+}
+
+fn execution_db(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("execution")
+        .join("index")
+        .join("maraton_execution.sqlite3")
+}
+
+fn gateway_on_db(db: &std::path::Path, registry: ToolRegistry) -> ToolGateway {
+    let store = SqliteExecutionAuditStore::open_path(db).unwrap();
+    ToolGateway::new(
+        registry,
+        PolicyEngine::new(load_policy_config(None, None).unwrap()),
+    )
+    .with_execution_audit(Box::new(store))
+}
+
+fn counter_registry(idempotency: &str) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    register(
+        &mut registry,
+        "test.counter",
+        "observation",
+        vec!["observe".into()],
+        true,
+        2.0,
+        idempotency,
+        counter_output_schema(),
+    );
+    registry
+}
+
+#[test]
+fn two_sqlite_connections_cannot_reserve_same_key() {
+    let root = temp_root("reserve-race");
+    let db = execution_db(&root);
+    let first = SqliteExecutionAuditStore::open_path(&db).unwrap();
+    let second = SqliteExecutionAuditStore::open_path(&db).unwrap();
+    let key = "task-1:test.counter:abc";
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let left_barrier = std::sync::Arc::clone(&barrier);
+    let right_barrier = std::sync::Arc::clone(&barrier);
+    let left = std::thread::spawn(move || {
+        let mut store = first;
+        left_barrier.wait();
+        store
+            .reserve_idempotency(key, "ex-left", "task-1", "test.counter")
+            .unwrap()
+    });
+    let right = std::thread::spawn(move || {
+        let mut store = second;
+        right_barrier.wait();
+        store
+            .reserve_idempotency(key, "ex-right", "task-1", "test.counter")
+            .unwrap()
+    });
+    let left = left.join().unwrap();
+    let right = right.join().unwrap();
+    let acquired = [&left, &right]
+        .into_iter()
+        .filter(|item| matches!(item, ReservationAttempt::Acquired))
+        .count();
+    let occupied = [&left, &right]
+        .into_iter()
+        .filter(|item| matches!(item, ReservationAttempt::Occupied(_)))
+        .count();
+    assert_eq!(acquired, 1);
+    assert_eq!(occupied, 1);
+}
+
+#[tokio::test]
+async fn concurrent_gateways_do_not_run_handler_twice() {
+    let root = temp_root("gw-race");
+    let db = execution_db(&root);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut gateway_a = gateway_on_db(&db, counter_registry("idempotent"));
+    let mut gateway_b = gateway_on_db(&db, counter_registry("idempotent"));
+    gateway_b.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    gateway_a.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let cancel_a = ExecutionCancel::new();
+    let cancel_b = ExecutionCancel::new();
+    let (left, right) = tokio::join!(
+        gateway_a.invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-a",
+                json!({"path": "readme"})
+            ),
+            &cancel_a,
+        ),
+        gateway_b.invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-b",
+                json!({"path": "readme"})
+            ),
+            &cancel_b,
+        )
+    );
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    let statuses = [left.status, right.status];
+    assert!(statuses.contains(&ExecutionStatus::Succeeded));
+    assert!(left.handler_invoked || right.handler_invoked);
+}
+
+#[tokio::test]
+async fn uncertain_after_handler_start_blocks_retry() {
+    let root = temp_root("uncertain-start");
+    let db = execution_db(&root);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let args = json!({"path": "readme"});
+    let key = format!("task-1:test.counter:{}", hash_arguments(&args).unwrap());
+    {
+        let mut store = SqliteExecutionAuditStore::open_path(&db).unwrap();
+        assert!(matches!(
+            store
+                .reserve_idempotency(&key, "ex-crash", "task-1", "test.counter")
+                .unwrap(),
+            ReservationAttempt::Acquired
+        ));
+        store.mark_handler_started(&key, "ex-crash").unwrap();
+    }
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut gateway = gateway_on_db(&db, counter_registry("idempotent"));
+    gateway.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let result = gateway
+        .invoke_call(
+            request("task-1", "test.counter", "call-retry", args),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert!(!result.handler_invoked);
+    assert_eq!(result.idempotency_result, "blocked_uncertain");
+}
+
+#[tokio::test]
+async fn non_idempotent_crash_uncertainty_blocks_retry() {
+    let root = temp_root("non-idem-crash");
+    let db = execution_db(&root);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let args = json!({"path": "readme"});
+    let key = format!("task-1:test.effect:{}", hash_arguments(&args).unwrap());
+    {
+        let mut store = SqliteExecutionAuditStore::open_path(&db).unwrap();
+        store
+            .reserve_idempotency(&key, "ex-crash", "task-1", "test.effect")
+            .unwrap();
+        store.mark_handler_started(&key, "ex-crash").unwrap();
+    }
+    let mut registry = ToolRegistry::new();
+    register(
+        &mut registry,
+        "test.effect",
+        "observation",
+        vec!["observe".into()],
+        true,
+        2.0,
+        "non_idempotent",
+        output_schema(),
+    );
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut gateway = gateway_on_db(&db, registry);
+    gateway.register_handler(
+        "test.effect",
+        Arc::new(SideEffectHandler {
+            counter: Arc::clone(&counter),
+            fail_after_effect: false,
+        }),
+    );
+    let result = gateway
+        .invoke_call(
+            request("task-1", "test.effect", "call-retry", args),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert_eq!(result.idempotency_result, "retry_blocked");
+    assert!(!result.execution_performed);
+}
+
+struct FailFinalAuditStore {
+    inner: SqliteExecutionAuditStore,
+}
+
+impl ExecutionAuditStore for FailFinalAuditStore {
+    fn write_record(
+        &mut self,
+        record: &ExecutionAuditRecord,
+    ) -> Result<(), maraton_tools::ExecutionAuditError> {
+        if record.execution_status != "running" && record.execution_status != "reserved" {
+            return Err(maraton_tools::ExecutionAuditError(
+                "final audit yazımı başarısız".into(),
+            ));
+        }
+        self.inner.write_record(record)
+    }
+
+    fn records(&self) -> Result<Vec<ExecutionAuditRecord>, maraton_tools::ExecutionAuditError> {
+        self.inner.records()
+    }
+
+    fn lookup_idempotency(
+        &self,
+        key: &str,
+    ) -> Result<Option<StoredIdempotency>, maraton_tools::ExecutionAuditError> {
+        self.inner.lookup_idempotency(key)
+    }
+
+    fn store_idempotency(
+        &mut self,
+        record: &StoredIdempotency,
+    ) -> Result<(), maraton_tools::ExecutionAuditError> {
+        self.inner.store_idempotency(record)
+    }
+
+    fn reserve_idempotency(
+        &mut self,
+        key: &str,
+        execution_id: &str,
+        task_id: &str,
+        tool_id: &str,
+    ) -> Result<ReservationAttempt, maraton_tools::ExecutionAuditError> {
+        self.inner
+            .reserve_idempotency(key, execution_id, task_id, tool_id)
+    }
+
+    fn mark_handler_started(
+        &mut self,
+        key: &str,
+        execution_id: &str,
+    ) -> Result<(), maraton_tools::ExecutionAuditError> {
+        self.inner.mark_handler_started(key, execution_id)
+    }
+
+    fn complete_idempotency(
+        &mut self,
+        record: &StoredIdempotency,
+    ) -> Result<(), maraton_tools::ExecutionAuditError> {
+        self.inner.complete_idempotency(record)
+    }
+}
+
+#[tokio::test]
+async fn final_audit_failure_preserves_handler_invoked() {
+    let root = temp_root("final-audit");
+    let db = execution_db(&root);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let store = FailFinalAuditStore {
+        inner: SqliteExecutionAuditStore::open_path(&db).unwrap(),
+    };
+    let mut gateway = ToolGateway::new(
+        counter_registry("idempotent"),
+        PolicyEngine::new(load_policy_config(None, None).unwrap()),
+    )
+    .with_execution_audit(Box::new(store));
+    let counter = Arc::new(AtomicUsize::new(0));
+    gateway.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-1",
+                json!({"path": "readme"}),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert_eq!(result.status, ExecutionStatus::AuditFailed);
+    assert!(result.handler_invoked);
+    assert!(result.execution_performed);
+    assert_ne!(result.status, ExecutionStatus::Succeeded);
+
+    let mut retry = gateway_on_db(&db, counter_registry("idempotent"));
+    retry.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let second = retry
+        .invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-2",
+                json!({"path": "readme"}),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert!(!second.handler_invoked || second.idempotency_result == "replayed");
+}
+
+#[tokio::test]
+async fn reservation_failure_does_not_run_handler() {
+    let mut gateway = ToolGateway::new(
+        counter_registry("idempotent"),
+        PolicyEngine::new(load_policy_config(None, None).unwrap()),
+    )
+    .with_execution_audit(Box::new(FailingExecutionAuditStore));
+    let counter = Arc::new(AtomicUsize::new(0));
+    gateway.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-1",
+                json!({"path": "readme"}),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert_eq!(result.status, ExecutionStatus::AuditFailed);
+    assert!(!result.handler_invoked);
+    assert!(!result.execution_performed);
+}
+
+#[tokio::test]
+async fn successful_idempotent_replay_returns_previous_result() {
+    let root = temp_root("replay-safe");
+    let mut gateway = gateway_for(&root, counter_registry("idempotent"));
+    let counter = Arc::new(AtomicUsize::new(0));
+    gateway.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let first = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-1",
+                json!({"path": "readme"}),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    let second = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "test.counter",
+                "call-2",
+                json!({"path": "readme"}),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(first.status, ExecutionStatus::Succeeded);
+    assert_eq!(second.status, ExecutionStatus::Succeeded);
+    assert_eq!(second.idempotency_result, "replayed");
+    assert_eq!(first.output, second.output);
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn different_idempotency_keys_do_not_block() {
+    let root = temp_root("keys");
+    let mut gateway = gateway_for(&root, counter_registry("idempotent"));
+    let counter = Arc::new(AtomicUsize::new(0));
+    gateway.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let first = gateway
+        .invoke_call(
+            request("task-1", "test.counter", "call-1", json!({"path": "one"})),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    let second = gateway
+        .invoke_call(
+            request("task-1", "test.counter", "call-2", json!({"path": "two"})),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(first.status, ExecutionStatus::Succeeded);
+    assert_eq!(second.status, ExecutionStatus::Succeeded);
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn reservation_and_uncertainty_survive_restart() {
+    let root = temp_root("reserve-restart");
+    let db = execution_db(&root);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let args = json!({"path": "readme"});
+    let key = format!("task-1:test.counter:{}", hash_arguments(&args).unwrap());
+    {
+        let mut store = SqliteExecutionAuditStore::open_path(&db).unwrap();
+        store
+            .reserve_idempotency(&key, "ex-crash", "task-1", "test.counter")
+            .unwrap();
+        store.mark_handler_started(&key, "ex-crash").unwrap();
+    }
+    let store = SqliteExecutionAuditStore::open_path(&db).unwrap();
+    let stored = store.lookup_idempotency(&key).unwrap().unwrap();
+    assert!(stored.handler_invoked);
+    assert!(stored.uncertain);
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut gateway = gateway_on_db(&db, counter_registry("idempotent"));
+    gateway.register_handler(
+        "test.counter",
+        Arc::new(CounterHandler {
+            counter: Arc::clone(&counter),
+        }),
+    );
+    let result = gateway
+        .invoke_call(
+            request("task-1", "test.counter", "call-retry", args),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert_eq!(result.idempotency_result, "blocked_uncertain");
+}
+
+#[test]
+fn old_schema_migration_preserves_records() {
+    let root = temp_root("migrate-v1");
+    let db = execution_db(&root);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    {
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
+                INSERT INTO schema_migrations(version, applied_at) VALUES (1, '2026-01-01T00:00:00Z');
+                CREATE TABLE tool_execution_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    execution_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    tool_id TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    risk_level TEXT NOT NULL,
+                    approval_required INTEGER NOT NULL,
+                    approval_result TEXT NOT NULL,
+                    execution_status TEXT NOT NULL,
+                    execution_performed INTEGER NOT NULL,
+                    duration_ms INTEGER NOT NULL,
+                    error_category TEXT NOT NULL,
+                    idempotency_result TEXT NOT NULL,
+                    reason TEXT NOT NULL
+                );
+                INSERT INTO tool_execution_audit (
+                    execution_id, task_id, tool_id, timestamp, decision, risk_level,
+                    approval_required, approval_result, execution_status, execution_performed,
+                    duration_ms, error_category, idempotency_result, reason
+                ) VALUES (
+                    'ex-old', 'task-old', 'test.echo', '2026-01-01T00:00:00Z', 'allow',
+                    'observation', 0, 'not_required', 'succeeded', 1, 4, '', 'recorded', 'executed'
+                );
+                CREATE TABLE tool_execution_idempotency (
+                    idempotency_key TEXT PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    tool_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    uncertain INTEGER NOT NULL,
+                    side_effect_applied INTEGER NOT NULL
+                );
+                INSERT INTO tool_execution_idempotency (
+                    idempotency_key, execution_id, task_id, tool_id, status, result_json,
+                    uncertain, side_effect_applied
+                ) VALUES (
+                    'task-old:test.echo:hash', 'ex-old', 'task-old', 'test.echo', 'succeeded',
+                    '{"execution_id":"ex-old"}', 0, 1
+                );
+                "#,
+            )
+            .unwrap();
+    }
+    let store = SqliteExecutionAuditStore::open_path(&db).unwrap();
+    let records = store.records().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].execution_id, "ex-old");
+    let stored = store
+        .lookup_idempotency("task-old:test.echo:hash")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.execution_id, "ex-old");
+    assert_eq!(stored.status, ExecutionStatus::Succeeded);
+    let version: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(version >= 2);
 }

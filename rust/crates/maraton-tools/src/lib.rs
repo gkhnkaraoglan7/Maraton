@@ -14,7 +14,7 @@ pub mod test_handlers;
 
 pub use audit_store::{
     ExecutionAuditError, ExecutionAuditRecord, ExecutionAuditStore, FailingExecutionAuditStore,
-    SqliteExecutionAuditStore, EXECUTION_SCHEMA_VERSION,
+    ReservationAttempt, SqliteExecutionAuditStore, StoredIdempotency, EXECUTION_SCHEMA_VERSION,
 };
 pub use cancel::ExecutionCancel;
 pub use discovery::{discover_tools_for_model, ModelToolView};

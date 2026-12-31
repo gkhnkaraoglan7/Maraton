@@ -89,6 +89,8 @@ Onay doğrulama modeli ve test sağlayıcısı: `verified`.
 - Bilinmeyen araç, devre dışı araç, hatalı input schema, eksik izin ve geçersiz onay yürütülmez.
 - Hatalı output schema başarısız execution üretir.
 - `execution_performed` yalnızca handler başarıyla çalışıp output schema geçince true olabilir.
+- Handler çağrısı `handler_invoked` ile ayrıca izlenir. Audit yazımı başarısız olsa bile çalışmış handler çalışmamış gibi gösterilmez.
+- Idempotency rezervasyonu handler öncesinde SQLite unique constraint ve immediate transaction ile alınır. Eşzamanlı ikinci çağrı handler çalıştıramaz.
 
 Durum: Policy/Gateway karar kapısı `verified`. Rust Executor kod/test `implemented`, `tested`. Canlı Qwen yürütmesi `live_verified` değildir.
 
@@ -178,10 +180,10 @@ Localhost tek başına güvenlik sınırı değildir. Kimlik doğrulama kodu: `n
 
 Karar denetimi alanları: `timestamp`, `tool_id`, `decision`, `risk_level`, `reason`, `approval_required`, `execution_performed`.
 
-Execution audit alanları: `execution_id`, `task_id`, `tool_id`, `timestamp`, `decision`, `risk_level`, `approval_required`, `approval_result`, `execution_status`, `execution_performed`, `duration`, `error_category`, `idempotency_result`. Ham argüman, API anahtarı ve token yazılmaz. Audit yazımı başarısızsa execution başarılı gösterilmez.
+Execution audit alanları: `execution_id`, `task_id`, `tool_id`, `timestamp`, `decision`, `risk_level`, `approval_required`, `approval_result`, `execution_status`, `execution_performed`, `handler_invoked`, `side_effect_state`, `duration`, `error_category`, `idempotency_result`. Ham argüman, API anahtarı ve token yazılmaz. Audit yazımı başarısızsa execution başarılı gösterilmez. Handler başladıktan sonra süreç çökerse anahtar belirsiz kalır ve otomatik retry yapılmaz.
 
 ## Yeniden deneme güvenliği
 
-Model istemcisi bağlantı hatası, HTTP 429 ve geçici 5xx için sınırlı yeniden deneme yapar. Geçersiz JSON otomatik tekrarlanmaz. Executor `idempotent` ve `conditional` çağrıda aynı `task_id`/`tool_id`/argüman anahtarının yan etkisini tekrarlamaz. `non_idempotent` belirsiz sonuçta otomatik tekrar yoktur. İptalden sonra yeni handler başlatılmaz. Yürütme yalnızca Gateway `invoke_call` yolundadır.
+Model istemcisi bağlantı hatası, HTTP 429 ve geçici 5xx için sınırlı yeniden deneme yapar. Geçersiz JSON otomatik tekrarlanmaz. Executor handler öncesinde idempotency anahtarını atomik rezerve eder. `idempotent` ve `conditional` başarılı kayıtta önceki sonucu döndürür; belirsiz veya yarım kayıtta yeniden çalıştırmaz. `non_idempotent` belirsiz sonuçta otomatik tekrar yoktur. İptalden sonra yeni handler başlatılmaz. Yürütme yalnızca Gateway `invoke_call` yolundadır.
 
 Durum: model HTTP yeniden denemesi `implemented`. Executor idempotency `implemented`, `tested`.

@@ -58,7 +58,7 @@ Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altınd
 | Host kontrolü | not_implemented |
 | Harici ajanlar | not_implemented |
 
-Gateway `prepare_call` karar üretir. Yürütme yalnızca Core → Gateway `invoke_call` → Policy → Executor zincirindedir. Model doğrudan executor çağıramaz. Tool sonucu `verified_success` üretmez. Shell, browser ve GUI bu fazda yoktur.
+Gateway `prepare_call` karar üretir. Yürütme yalnızca Core → Gateway `invoke_call` → Policy → Executor zincirindedir. Model doğrudan executor çağıramaz. Handler öncesinde SQLite idempotency rezervasyonu alınır. Tool sonucu `verified_success` üretmez. Shell, browser ve GUI bu fazda yoktur.
 
 Rust `maraton-model` yerel llama.cpp üzerindeki tek ana model `Qwen3.5-9B` `Q4_K_M` için istemciyi içerir. Model adı ve uç nokta `config/models.toml` dosyasından okunur. Fallback ve bulut bağlantısı kapalıdır. API anahtarı `MARATON_MODEL_API_KEY` ortam değişkeninden alınır.
 

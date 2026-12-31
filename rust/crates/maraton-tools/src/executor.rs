@@ -1,4 +1,6 @@
-use crate::audit_store::{record_from_result, ExecutionAuditStore, StoredIdempotency};
+use crate::audit_store::{
+    record_from_result, ExecutionAuditStore, ReservationAttempt, StoredIdempotency,
+};
 use crate::cancel::ExecutionCancel;
 use crate::execution::{ExecutionResult, ExecutionStatus, InvokeRequest};
 use crate::handler::{CancellationSupport, HandlerContext, HandlerError, ToolHandler};
@@ -68,18 +70,27 @@ impl ToolExecutor {
         };
 
         let idempotency_key = idempotency_key(request, &arguments);
-        match apply_idempotency(audit, tool, &idempotency_key, &mut result) {
-            IdempotencyDecision::Replay(replayed) => {
-                return finish_without_success(replayed, audit, "idempotent tekrar");
+        match audit.reserve_idempotency(
+            &idempotency_key,
+            &execution_id,
+            &request.task_id,
+            &request.tool_id,
+        ) {
+            Ok(ReservationAttempt::Acquired) => {
+                result.idempotency_result = "reserved".into();
             }
-            IdempotencyDecision::Refuse(refused) => {
-                return finish_without_success(
-                    refused,
-                    audit,
-                    "belirsiz non-idempotent tekrar reddedildi",
-                );
+            Ok(ReservationAttempt::Occupied(previous)) => {
+                return occupied_result(previous, tool, &mut result, audit);
             }
-            IdempotencyDecision::Proceed => {}
+            Err(error) => {
+                result.status = ExecutionStatus::AuditFailed;
+                result.reason = "audit_reservation_failed".into();
+                result.error = Some(error.0);
+                result.error_category = Some("audit".into());
+                result.idempotency_result = "reservation_failed".into();
+                result.duration_ms = started.elapsed().as_millis() as u64;
+                return finish_without_success(result, audit, "audit rezervasyonu başarısız");
+            }
         }
 
         let Some(handler) = self.handlers.get(&tool.tool_id).cloned() else {
@@ -88,6 +99,15 @@ impl ToolExecutor {
             result.error = Some("kayıtlı handler yok".into());
             result.error_category = Some("handler_missing".into());
             result.duration_ms = started.elapsed().as_millis() as u64;
+            let _ = complete_reservation(
+                audit,
+                &idempotency_key,
+                &result,
+                "completed",
+                false,
+                "none",
+                false,
+            );
             return finish_without_success(result, audit, "handler yok");
         };
 
@@ -104,10 +124,39 @@ impl ToolExecutor {
             result.reason = "audit_write_failed".into();
             result.error = Some(error.0);
             result.error_category = Some("audit".into());
-            result.execution_performed = false;
             result.duration_ms = started.elapsed().as_millis() as u64;
+            let _ = complete_reservation(
+                audit,
+                &idempotency_key,
+                &result,
+                "completed",
+                false,
+                "none",
+                false,
+            );
             return result;
         }
+
+        if let Err(error) = audit.mark_handler_started(&idempotency_key, &execution_id) {
+            result.status = ExecutionStatus::AuditFailed;
+            result.reason = "audit_write_failed".into();
+            result.error = Some(error.0);
+            result.error_category = Some("audit".into());
+            result.duration_ms = started.elapsed().as_millis() as u64;
+            let _ = complete_reservation(
+                audit,
+                &idempotency_key,
+                &result,
+                "completed",
+                false,
+                "none",
+                false,
+            );
+            return result;
+        }
+
+        result.handler_invoked = true;
+        result.side_effect_state = "possible".into();
 
         {
             let mut inflight = self.inflight.lock().expect("inflight");
@@ -136,6 +185,7 @@ impl ToolExecutor {
                 result.reason = "execution_cancelled".into();
                 result.error_category = Some("cancelled".into());
                 result.execution_performed = false;
+                result.side_effect_state = "unknown".into();
             }
             HandlerOutcome::TimedOut => {
                 result.status = ExecutionStatus::TimedOut;
@@ -143,6 +193,7 @@ impl ToolExecutor {
                 result.error = Some("araç zaman aşımına uğradı".into());
                 result.error_category = Some("timeout".into());
                 result.execution_performed = false;
+                result.side_effect_state = "unknown".into();
             }
             HandlerOutcome::Failed(message) => {
                 result.status = ExecutionStatus::Failed;
@@ -150,6 +201,7 @@ impl ToolExecutor {
                 result.error = Some(message);
                 result.error_category = Some("handler".into());
                 result.execution_performed = false;
+                result.side_effect_state = "possible".into();
             }
             HandlerOutcome::Succeeded(output) => {
                 if validate_instance(&output, &tool.output_schema, "$").is_err() {
@@ -159,6 +211,7 @@ impl ToolExecutor {
                     result.error_category = Some("output_schema".into());
                     result.output = Some(output);
                     result.execution_performed = false;
+                    result.side_effect_state = "possible".into();
                 } else {
                     result.status = ExecutionStatus::Succeeded;
                     result.reason = "executed".into();
@@ -166,6 +219,7 @@ impl ToolExecutor {
                     result.execution_performed = true;
                     result.gateway.execution_performed = true;
                     result.gateway.status = "executed".into();
+                    result.side_effect_state = "applied".into();
                 }
             }
         }
@@ -179,33 +233,31 @@ impl ToolExecutor {
 
         let uncertain = matches!(
             result.status,
-            ExecutionStatus::TimedOut | ExecutionStatus::Cancelled | ExecutionStatus::AuditFailed
+            ExecutionStatus::TimedOut | ExecutionStatus::Cancelled
         ) || (result.status == ExecutionStatus::Failed
             && result.error_category.as_deref() == Some("output_schema"));
 
-        let stored = StoredIdempotency {
-            key: idempotency_key,
-            execution_id: result.execution_id.clone(),
-            task_id: result.task_id.clone(),
-            tool_id: result.tool_id.clone(),
-            status: result.status,
-            result_json: redacted_result_json(&result),
-            uncertain: uncertain
+        if complete_reservation(
+            audit,
+            &idempotency_key,
+            &result,
+            if uncertain { "uncertain" } else { "completed" },
+            result.handler_invoked,
+            &result.side_effect_state,
+            uncertain
                 || (tool.idempotency_behavior == IdempotencyBehavior::NonIdempotent
-                    && result.status != ExecutionStatus::Succeeded
-                    && result.status != ExecutionStatus::Denied),
-            side_effect_applied: result.execution_performed
-                || matches!(
-                    result.status,
-                    ExecutionStatus::TimedOut | ExecutionStatus::Cancelled
-                ),
-        };
-        if audit.store_idempotency(&stored).is_err() {
+                    && result.status != ExecutionStatus::Succeeded),
+        )
+        .is_err()
+        {
             result.status = ExecutionStatus::AuditFailed;
             result.reason = "audit_write_failed".into();
             result.error_category = Some("audit".into());
-            result.execution_performed = false;
-            result.gateway.execution_performed = false;
+            result.side_effect_state = if result.handler_invoked {
+                "unknown".into()
+            } else {
+                result.side_effect_state.clone()
+            };
         }
 
         if audit
@@ -215,8 +267,6 @@ impl ToolExecutor {
             result.status = ExecutionStatus::AuditFailed;
             result.reason = "audit_write_failed".into();
             result.error_category = Some("audit".into());
-            result.execution_performed = false;
-            result.gateway.execution_performed = false;
         }
         result
     }
@@ -236,7 +286,6 @@ enum HandlerOutcome {
 }
 
 enum IdempotencyDecision {
-    Proceed,
     Replay(ExecutionResult),
     Refuse(ExecutionResult),
 }
@@ -276,85 +325,104 @@ async fn run_with_limits(
     }
 }
 
-fn apply_idempotency(
-    audit: &dyn ExecutionAuditStore,
+fn occupied_result(
+    previous: StoredIdempotency,
     tool: &ToolDefinition,
-    key: &str,
     result: &mut ExecutionResult,
-) -> IdempotencyDecision {
-    let previous = match audit.lookup_idempotency(key) {
-        Ok(Some(previous)) => previous,
-        Ok(None) => return IdempotencyDecision::Proceed,
-        Err(_) => {
-            result.status = ExecutionStatus::AuditFailed;
-            result.reason = "audit_lookup_failed".into();
-            result.error_category = Some("audit".into());
-            result.idempotency_result = "lookup_failed".into();
-            return IdempotencyDecision::Refuse(result.clone());
+    audit: &mut dyn ExecutionAuditStore,
+) -> ExecutionResult {
+    match apply_occupied(previous, tool, result) {
+        IdempotencyDecision::Replay(replayed) => {
+            finish_without_success(replayed, audit, "idempotent tekrar")
         }
-    };
-    match tool.idempotency_behavior {
-        IdempotencyBehavior::Idempotent => {
-            if previous.status == ExecutionStatus::Succeeded {
-                if let Ok(mut replayed) =
-                    serde_json::from_str::<ExecutionResult>(&previous.result_json)
-                {
-                    replayed.execution_id = result.execution_id.clone();
-                    replayed.idempotency_result = "replayed".into();
-                    replayed.reason = "idempotent_replay".into();
-                    return IdempotencyDecision::Replay(replayed);
-                }
-            }
-            if previous.uncertain {
-                result.status = ExecutionStatus::Failed;
-                result.reason = "idempotent_uncertain_previous".into();
-                result.error_category = Some("idempotency".into());
-                result.idempotency_result = "blocked_uncertain".into();
-                return IdempotencyDecision::Refuse(result.clone());
-            }
-            IdempotencyDecision::Proceed
-        }
-        IdempotencyBehavior::Conditional => {
-            if previous.status == ExecutionStatus::Succeeded {
-                if let Ok(mut replayed) =
-                    serde_json::from_str::<ExecutionResult>(&previous.result_json)
-                {
-                    replayed.execution_id = result.execution_id.clone();
-                    replayed.idempotency_result = "replayed".into();
-                    replayed.reason = "conditional_replay".into();
-                    return IdempotencyDecision::Replay(replayed);
-                }
-            }
-            if previous.uncertain {
-                result.status = ExecutionStatus::Failed;
-                result.reason = "conditional_uncertain_previous".into();
-                result.error_category = Some("idempotency".into());
-                result.idempotency_result = "blocked_uncertain".into();
-                return IdempotencyDecision::Refuse(result.clone());
-            }
-            IdempotencyDecision::Proceed
-        }
-        IdempotencyBehavior::NonIdempotent => {
-            if previous.uncertain || previous.side_effect_applied {
-                result.status = if previous.status == ExecutionStatus::Succeeded {
-                    ExecutionStatus::Failed
-                } else {
-                    previous.status
-                };
-                if previous.status == ExecutionStatus::Succeeded {
-                    result.status = ExecutionStatus::Failed;
-                    result.reason = "non_idempotent_duplicate_blocked".into();
-                } else {
-                    result.reason = "non_idempotent_uncertain_no_retry".into();
-                }
-                result.error_category = Some("idempotency".into());
-                result.idempotency_result = "retry_blocked".into();
-                result.execution_performed = false;
-                return IdempotencyDecision::Refuse(result.clone());
-            }
-            IdempotencyDecision::Proceed
+        IdempotencyDecision::Refuse(refused) => {
+            finish_without_success(refused, audit, "idempotency tekrarı reddedildi")
         }
     }
+}
+
+fn apply_occupied(
+    previous: StoredIdempotency,
+    tool: &ToolDefinition,
+    result: &mut ExecutionResult,
+) -> IdempotencyDecision {
+    match tool.idempotency_behavior {
+        IdempotencyBehavior::Idempotent | IdempotencyBehavior::Conditional => {
+            if previous.status == ExecutionStatus::Succeeded && !previous.uncertain {
+                if let Ok(mut replayed) =
+                    serde_json::from_str::<ExecutionResult>(&previous.result_json)
+                {
+                    replayed.execution_id = result.execution_id.clone();
+                    replayed.idempotency_result = "replayed".into();
+                    replayed.reason =
+                        if tool.idempotency_behavior == IdempotencyBehavior::Conditional {
+                            "conditional_replay".into()
+                        } else {
+                            "idempotent_replay".into()
+                        };
+                    replayed.handler_invoked = false;
+                    return IdempotencyDecision::Replay(replayed);
+                }
+            }
+            result.status = ExecutionStatus::Failed;
+            result.reason = if previous.blocks_retry() {
+                "idempotent_uncertain_previous".into()
+            } else {
+                "idempotent_previous_incomplete".into()
+            };
+            result.error_category = Some("idempotency".into());
+            result.idempotency_result = "blocked_uncertain".into();
+            IdempotencyDecision::Refuse(result.clone())
+        }
+        IdempotencyBehavior::NonIdempotent => {
+            result.status = if previous.status == ExecutionStatus::Succeeded {
+                ExecutionStatus::Failed
+            } else if previous.blocks_retry() {
+                previous.status
+            } else {
+                ExecutionStatus::Failed
+            };
+            result.reason = if previous.status == ExecutionStatus::Succeeded {
+                "non_idempotent_duplicate_blocked".into()
+            } else {
+                "non_idempotent_uncertain_no_retry".into()
+            };
+            result.error_category = Some("idempotency".into());
+            result.idempotency_result = "retry_blocked".into();
+            result.execution_performed = false;
+            result.handler_invoked = false;
+            IdempotencyDecision::Refuse(result.clone())
+        }
+    }
+}
+
+fn complete_reservation(
+    audit: &mut dyn ExecutionAuditStore,
+    key: &str,
+    result: &ExecutionResult,
+    reservation_state: &str,
+    handler_invoked: bool,
+    side_effect_state: &str,
+    uncertain: bool,
+) -> Result<(), crate::audit_store::ExecutionAuditError> {
+    audit.complete_idempotency(&StoredIdempotency {
+        key: key.to_string(),
+        execution_id: result.execution_id.clone(),
+        task_id: result.task_id.clone(),
+        tool_id: result.tool_id.clone(),
+        status: result.status,
+        result_json: redacted_result_json(result),
+        uncertain,
+        side_effect_applied: result.execution_performed
+            || matches!(
+                result.status,
+                ExecutionStatus::TimedOut | ExecutionStatus::Cancelled
+            )
+            || handler_invoked,
+        reservation_state: reservation_state.to_string(),
+        handler_invoked,
+        side_effect_state: side_effect_state.to_string(),
+    })
 }
 
 fn idempotency_key(request: &InvokeRequest, arguments: &Value) -> String {
@@ -388,6 +456,8 @@ fn base_result(
         error: None,
         error_category: None,
         execution_performed: false,
+        handler_invoked: false,
+        side_effect_state: "none".into(),
         duration_ms: 0,
         idempotency_result: "none".into(),
         approval_required,
@@ -402,8 +472,10 @@ fn finish_without_success(
     audit: &mut dyn ExecutionAuditStore,
     reason: &str,
 ) -> ExecutionResult {
-    result.execution_performed = false;
-    result.gateway.execution_performed = false;
+    if !result.handler_invoked {
+        result.execution_performed = false;
+        result.gateway.execution_performed = false;
+    }
     if audit
         .write_record(&record_from_result(&result, reason))
         .is_err()

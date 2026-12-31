@@ -398,6 +398,8 @@ fn denied_execution(
         error: Some(prepared.reason.clone()),
         error_category: Some("denied".into()),
         execution_performed: false,
+        handler_invoked: false,
+        side_effect_state: "none".into(),
         duration_ms: 0,
         idempotency_result: "none".into(),
         approval_required,

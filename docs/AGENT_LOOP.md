@@ -80,7 +80,7 @@ Sıra:
 
 Model tool call → parser → Registry → JSON schema → Policy Engine → Gateway `invoke_call` → Executor
 
-Model risk veya izin belirleyemez. Gateway atlanamaz. `execution_performed` yalnızca başarılı handler sonrası true olabilir. Tool sonucu konuşmaya yazılır; başarı kanıtı sayılmaz. `run_task` görevi HashMap dışına almaz; `task_status` ve `cancel_task` görev kaydını görmeye devam eder.
+Model risk veya izin belirleyemez. Gateway atlanamaz. Executor handler öncesinde idempotency anahtarını rezerve eder. `execution_performed` yalnızca başarılı handler sonrası true olabilir. `handler_invoked` handler çağrısını ayrıca tutar. Tool sonucu konuşmaya yazılır; başarı kanıtı sayılmaz. `run_task` görevi HashMap dışına almaz; `task_status` ve `cancel_task` görev kaydını görmeye devam eder.
 
 `Completed`, modelin kullanıcıya verdiği nihai cevap anlamındadır. `verified_success` bağımsız kanıt olmadan true olamaz.
 
