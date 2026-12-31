@@ -14,7 +14,7 @@ struct ScriptedModel {
     responses: Mutex<VecDeque<Result<ChatResponse, ModelError>>>,
     delay_ms: u64,
     ready_error: Option<ModelError>,
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
     tool_calling: bool,
 }
 
@@ -24,9 +24,13 @@ impl ScriptedModel {
             responses: Mutex::new(responses.into()),
             delay_ms: 0,
             ready_error: None,
-            calls: AtomicUsize::new(0),
+            calls: Arc::new(AtomicUsize::new(0)),
             tool_calling: true,
         }
+    }
+
+    fn counter(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.calls)
     }
 
     fn with_delay(mut self, delay_ms: u64) -> Self {
@@ -730,4 +734,379 @@ fn set_agent_limits_applies_valid_configuration() {
     };
     core.set_agent_limits(next).unwrap();
     assert_eq!(core.agent_limits(), next);
+}
+
+struct CancelAfterReplyModel {
+    token: CancellationToken,
+    response: ChatResponse,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ModelClient for CancelAfterReplyModel {
+    async fn chat(
+        &self,
+        _request: &ChatRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<ChatResponse, ModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if cancellation.is_cancelled() || self.token.is_cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+        self.token.cancel();
+        Ok(self.response.clone())
+    }
+
+    async fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        cancellation: &CancellationToken,
+        _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        self.chat(request, cancellation).await
+    }
+
+    async fn health_check(&self, _cancellation: &CancellationToken) -> Result<(), ModelError> {
+        Ok(())
+    }
+
+    async fn verify_ready(&self, _cancellation: &CancellationToken) -> Result<(), ModelError> {
+        Ok(())
+    }
+
+    fn provider_status(&self) -> ProviderStatus {
+        ProviderStatus {
+            kind: "scripted".into(),
+            name: "scripted".into(),
+            base_url: String::new(),
+            model: "Qwen3.5-9B".into(),
+            streaming: false,
+            tool_calling: true,
+        }
+    }
+}
+
+struct StartedSleepHandler {
+    started: Arc<AtomicUsize>,
+    delay_ms: u64,
+}
+
+#[async_trait]
+impl maraton_tools::ToolHandler for StartedSleepHandler {
+    fn cancellation_support(&self) -> maraton_tools::CancellationSupport {
+        maraton_tools::CancellationSupport::Cooperative
+    }
+
+    async fn run(
+        &self,
+        ctx: maraton_tools::HandlerContext,
+    ) -> Result<serde_json::Value, maraton_tools::HandlerError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => Err(maraton_tools::HandlerError::Cancelled),
+            _ = tokio::time::sleep(Duration::from_millis(self.delay_ms)) => Ok(json!({"ok": true})),
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancellation_token_cancel_is_visible() {
+    let token = CancellationToken::new();
+    assert!(!token.is_cancelled());
+    token.cancel();
+    assert!(token.is_cancelled());
+    token.cancelled().await;
+}
+
+#[tokio::test]
+async fn cancel_before_model_call_does_not_invoke_model() {
+    let model = ScriptedModel::new(vec![Ok(text_response("geç"))]);
+    let calls = model.counter();
+    let mut core = open_scripted("cancel-before-model", model);
+    let task_id = core.create_task("iptal").unwrap();
+    let token = CancellationToken::new();
+    token.cancel();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &token)
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(task.model_calls, 0);
+}
+
+#[tokio::test]
+async fn cancel_during_model_call_does_not_start_next_turn() {
+    let model = ScriptedModel::new(vec![
+        Ok(text_response(
+            r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"a"}]}}"#,
+        )),
+        Ok(text_response("ikinci tur olmamalı")),
+    ])
+    .with_delay(400);
+    let calls = model.counter();
+    let mut core = open_scripted("cancel-during-model", model);
+    let task_id = core.create_task("iptal").unwrap();
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        token_clone.cancel();
+    });
+    let task = core
+        .run_task(&task_id, HashSet::new(), &token)
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(task.model_turns <= 1);
+}
+
+#[tokio::test]
+async fn cancel_after_model_response_does_not_start_tool() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(AtomicUsize::new(0));
+    let token = CancellationToken::new();
+    let mut core = MaratonCore::open_with_model(
+        &temp_root("cancel-after-model"),
+        Box::new(CancelAfterReplyModel {
+            token: token.clone(),
+            response: tool_response("observe.status", json!({"path": "readme"})),
+            calls: Arc::clone(&calls),
+        }),
+        16384,
+    )
+    .unwrap();
+    register_observe(&mut core);
+    core.register_tool_handler(
+        "observe.status",
+        Arc::new(StartedSleepHandler {
+            started: Arc::clone(&started),
+            delay_ms: 200,
+        }),
+    )
+    .unwrap();
+    let task_id = core.create_task("iptal").unwrap();
+    let task = core.run_task(&task_id, perms(), &token).await.unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+    assert!(task.execution_results.is_empty());
+}
+
+#[tokio::test]
+async fn cancel_before_tool_call_does_not_invoke_handler() {
+    let model = ScriptedModel::new(vec![Ok(tool_response(
+        "observe.status",
+        json!({"path": "readme"}),
+    ))]);
+    let calls = model.counter();
+    let started = Arc::new(AtomicUsize::new(0));
+    let mut core = open_scripted("cancel-before-tool", model);
+    register_observe(&mut core);
+    core.register_tool_handler(
+        "observe.status",
+        Arc::new(StartedSleepHandler {
+            started: Arc::clone(&started),
+            delay_ms: 200,
+        }),
+    )
+    .unwrap();
+    let task_id = core.create_task("iptal").unwrap();
+    core.cancel_task(&task_id).unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cancel_during_tool_execution_stops_cancellable_handler() {
+    let model = ScriptedModel::new(vec![
+        Ok(tool_response("observe.status", json!({"path": "readme"}))),
+        Ok(text_response("ikinci tur olmamalı")),
+    ]);
+    let calls = model.counter();
+    let started = Arc::new(AtomicUsize::new(0));
+    let mut core = open_scripted("cancel-during-tool", model);
+    register_observe(&mut core);
+    core.register_tool_handler(
+        "observe.status",
+        Arc::new(StartedSleepHandler {
+            started: Arc::clone(&started),
+            delay_ms: 500,
+        }),
+    )
+    .unwrap();
+    let task_id = core.create_task("iptal").unwrap();
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        token_clone.cancel();
+    });
+    let task = core.run_task(&task_id, perms(), &token).await.unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        task.execution_results[0].status,
+        maraton_tools::ExecutionStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn uncancellable_handler_is_not_reported_cancelled_by_loop() {
+    let model = ScriptedModel::new(vec![
+        Ok(tool_response("observe.status", json!({"path": "readme"}))),
+        Ok(text_response("ikinci tur olmamalı")),
+    ]);
+    let calls = model.counter();
+    let mut core = open_scripted("uncancel-loop", model);
+    register_observe(&mut core);
+    core.register_tool_handler(
+        "observe.status",
+        Arc::new(maraton_tools::test_handlers::UncancellableSleepHandler { delay_ms: 80 }),
+    )
+    .unwrap();
+    let task_id = core.create_task("iptal").unwrap();
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        token_clone.cancel();
+    });
+    let task = core.run_task(&task_id, perms(), &token).await.unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        task.execution_results[0].status,
+        maraton_tools::ExecutionStatus::Succeeded
+    );
+    assert_ne!(
+        task.execution_results[0].status,
+        maraton_tools::ExecutionStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn cancel_does_not_start_another_loop_turn() {
+    let model = ScriptedModel::new(vec![
+        Ok(text_response(
+            r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"a"}]}}"#,
+        )),
+        Ok(text_response("ikinci tur olmamalı")),
+    ]);
+    let calls = model.counter();
+    let token = CancellationToken::new();
+    let mut core = MaratonCore::open_with_model(
+        &temp_root("cancel-no-next-turn"),
+        Box::new(CancelAfterReplyModel {
+            token: token.clone(),
+            response: text_response(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"a"}]}}"#,
+            ),
+            calls: Arc::clone(&calls),
+        }),
+        16384,
+    )
+    .unwrap();
+    let _ = model;
+    let task_id = core.create_task("iptal").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &token)
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn timeout_is_failed_not_cancelled() {
+    let mut core = open_scripted(
+        "timeout-not-cancel",
+        ScriptedModel::new(vec![Ok(text_response("geç"))]).with_delay(250),
+    );
+    core.set_agent_limits(AgentLimits {
+        task_timeout_ms: 40,
+        model_timeout_ms: 5_000,
+        ..AgentLimits::default()
+    })
+    .unwrap();
+    let task_id = core.create_task("zaman aşımı").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_ne!(task.status, TaskStatus::Cancelled);
+    assert!(!task.cancelled);
+    assert!(task.error.as_deref().unwrap_or("").contains("görev zaman"));
+}
+
+#[tokio::test]
+async fn user_cancel_is_not_reported_as_timeout() {
+    let model = ScriptedModel::new(vec![Ok(text_response("geç"))]).with_delay(400);
+    let mut core = open_scripted("cancel-not-timeout", model);
+    core.set_agent_limits(AgentLimits {
+        task_timeout_ms: 5_000,
+        model_timeout_ms: 5_000,
+        ..AgentLimits::default()
+    })
+    .unwrap();
+    let task_id = core.create_task("iptal").unwrap();
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        token_clone.cancel();
+    });
+    let task = core
+        .run_task(&task_id, HashSet::new(), &token)
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert!(task.cancelled);
+    assert!(!task.error.as_deref().unwrap_or("").contains("zaman aşımı"));
+}
+
+#[tokio::test]
+async fn task_timeout_during_tool_stops_without_new_model_call() {
+    let model = ScriptedModel::new(vec![
+        Ok(tool_response("observe.status", json!({"path": "readme"}))),
+        Ok(text_response("ikinci tur olmamalı")),
+    ]);
+    let calls = model.counter();
+    let started = Arc::new(AtomicUsize::new(0));
+    let mut core = open_scripted("timeout-during-tool", model);
+    register_observe(&mut core);
+    core.register_tool_handler(
+        "observe.status",
+        Arc::new(StartedSleepHandler {
+            started: Arc::clone(&started),
+            delay_ms: 500,
+        }),
+    )
+    .unwrap();
+    core.set_agent_limits(AgentLimits {
+        task_timeout_ms: 80,
+        model_timeout_ms: 5_000,
+        ..AgentLimits::default()
+    })
+    .unwrap();
+    let task_id = core.create_task("zaman aşımı").unwrap();
+    let started_at = std::time::Instant::now();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(!task.cancelled);
+    assert!(task.error.as_deref().unwrap_or("").contains("görev zaman"));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(started_at.elapsed() < Duration::from_millis(400));
 }

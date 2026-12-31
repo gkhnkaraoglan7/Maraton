@@ -137,6 +137,9 @@ impl MaratonCore {
             {
                 Ok(response) => response,
                 Err(ModelError::Cancelled) => {
+                    if self.stop_if_cancelled_or_timed_out(task_id, cancellation)? {
+                        return Ok(());
+                    }
                     self.task_mut(task_id)?.cancel();
                     return Ok(());
                 }
@@ -149,11 +152,11 @@ impl MaratonCore {
                         let task = self.task_ref(task_id)?;
                         self.task_deadline_exceeded(task)
                     };
-                    let task = self.task_mut(task_id)?;
                     if deadline {
-                        task.fail("ModelError", "görev zaman aşımına uğradı");
+                        self.fail_task_timeout(task_id)?;
                     } else {
-                        task.fail("ModelError", "model isteği zaman aşımına uğradı");
+                        self.task_mut(task_id)?
+                            .fail("ModelError", "model isteği zaman aşımına uğradı");
                     }
                     return Ok(());
                 }
@@ -168,6 +171,10 @@ impl MaratonCore {
                     return Ok(());
                 }
             };
+
+            if self.stop_if_cancelled_or_timed_out(task_id, cancellation)? {
+                return Ok(());
+            }
 
             {
                 let task = self.task_mut(task_id)?;
@@ -357,15 +364,18 @@ impl MaratonCore {
             let task = self.task_ref(task_id)?;
             self.task_deadline_exceeded(task)
         };
-        let task = self.task_mut(task_id)?;
-        if task.cancelled || cancellation.is_cancelled() || task.cancel_token.is_cancelled() {
-            task.cancel();
-            return Ok(LoopStopOrContinue::Done);
+        {
+            let task = self.task_mut(task_id)?;
+            if task.cancelled || cancellation.is_cancelled() || task.cancel_token.is_cancelled() {
+                task.cancel();
+                return Ok(LoopStopOrContinue::Done);
+            }
         }
         if deadline {
-            task.fail("ModelError", "görev zaman aşımına uğradı");
+            self.fail_task_timeout(task_id)?;
             return Ok(LoopStopOrContinue::Done);
         }
+        let task = self.task_mut(task_id)?;
         if task.model_turns >= task.max_turns {
             task.fail("ContinuePlanning", "maksimum model turu aşıldı");
             return Ok(LoopStopOrContinue::Done);
@@ -573,11 +583,7 @@ impl MaratonCore {
         granted_permissions: HashSet<String>,
         cancellation: &CancellationToken,
     ) -> Result<ToolHandle, CoreError> {
-        if cancellation.is_cancelled()
-            || self.task_ref(task_id)?.cancelled
-            || self.task_ref(task_id)?.cancel_token.is_cancelled()
-        {
-            self.task_mut(task_id)?.cancel();
+        if self.stop_if_cancelled_or_timed_out(task_id, cancellation)? {
             return Ok(ToolHandle::Stop);
         }
         let visible = self.visible_tool_ids(granted_permissions.clone());
@@ -634,11 +640,7 @@ impl MaratonCore {
         let mut denied_fingerprint = None;
         let mut tool_fingerprint = None;
         for call in &validated {
-            if cancellation.is_cancelled()
-                || self.task_ref(task_id)?.cancelled
-                || self.task_ref(task_id)?.cancel_token.is_cancelled()
-            {
-                self.task_mut(task_id)?.cancel();
+            if self.stop_if_cancelled_or_timed_out(task_id, cancellation)? {
                 return Ok(ToolHandle::Stop);
             }
             if self
@@ -695,10 +697,33 @@ impl MaratonCore {
             tool_fingerprint = Some(format!("tool:{}:{}", call.tool_id, call.arguments));
             execution_results.push(result);
             if cancelled {
+                let user_cancelled = cancellation.is_cancelled()
+                    || self.task_ref(task_id)?.cancelled
+                    || self.task_ref(task_id)?.cancel_token.is_cancelled();
+                let deadline = {
+                    let task = self.task_ref(task_id)?;
+                    self.task_deadline_exceeded(task)
+                };
+                {
+                    let task = self.task_mut(task_id)?;
+                    task.gateway_results.extend(gateway_results);
+                    task.execution_results.extend(execution_results);
+                    if user_cancelled {
+                        task.cancel();
+                        return Ok(ToolHandle::Stop);
+                    }
+                }
+                if deadline {
+                    self.fail_task_timeout(task_id)?;
+                } else {
+                    self.task_mut(task_id)?.cancel();
+                }
+                return Ok(ToolHandle::Stop);
+            }
+            if self.stop_if_cancelled_or_timed_out(task_id, cancellation)? {
                 let task = self.task_mut(task_id)?;
                 task.gateway_results.extend(gateway_results);
                 task.execution_results.extend(execution_results);
-                task.cancel();
                 return Ok(ToolHandle::Stop);
             }
         }
@@ -745,6 +770,9 @@ impl MaratonCore {
             task.verified_success = false;
             task.transition(TaskStatus::Running)?;
         }
+        if self.stop_if_cancelled_or_timed_out(task_id, cancellation)? {
+            return Ok(ToolHandle::Stop);
+        }
         Ok(ToolHandle::Continue)
     }
 
@@ -787,13 +815,47 @@ impl MaratonCore {
         let watch = exec.clone();
         let request = cancellation.clone();
         let task_cancel = task.cancel_token.clone();
+        let remaining =
+            remaining_ms(task.started_instant, self.agent_limits.task_timeout_ms).max(1);
         let handle = tokio::spawn(async move {
             tokio::select! {
                 _ = request.cancelled() => watch.cancel(),
                 _ = task_cancel.cancelled() => watch.cancel(),
+                _ = tokio::time::sleep(Duration::from_millis(remaining)) => watch.cancel(),
             }
         });
         Ok((exec, handle))
+    }
+
+    fn fail_task_timeout(&mut self, task_id: &str) -> Result<(), CoreError> {
+        let task = self.task_mut(task_id)?;
+        task.cancel_token.cancel();
+        task.fail("ModelError", "görev zaman aşımına uğradı");
+        Ok(())
+    }
+
+    fn stop_if_cancelled_or_timed_out(
+        &mut self,
+        task_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, CoreError> {
+        let deadline = {
+            let task = self.task_ref(task_id)?;
+            self.task_deadline_exceeded(task)
+        };
+        let cancelled = {
+            let task = self.task_ref(task_id)?;
+            task.cancelled || cancellation.is_cancelled() || task.cancel_token.is_cancelled()
+        };
+        if cancelled {
+            self.task_mut(task_id)?.cancel();
+            return Ok(true);
+        }
+        if deadline {
+            self.fail_task_timeout(task_id)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn apply_verification(&mut self, task_id: &str) {

@@ -60,11 +60,11 @@ async fn run() -> Result<ExitCode, String> {
     }
     let mut core =
         MaratonCore::open_with_roots(&project, &memory).map_err(|err| err.to_string())?;
+    apply_cli_limits(&mut core)?;
+    let cancellation = CancellationToken::new();
+    spawn_signal_cancel(cancellation.clone());
     let task_id = core.create_task(goal).map_err(|err| err.to_string())?;
-    let task = match core
-        .run_task(&task_id, permissions, &CancellationToken::default())
-        .await
-    {
+    let task = match core.run_task(&task_id, permissions, &cancellation).await {
         Ok(task) => task,
         Err(err) => {
             let text = err.to_string();
@@ -138,10 +138,65 @@ async fn run() -> Result<ExitCode, String> {
     );
     if task.error.as_deref().is_some_and(is_model_unavailable) {
         Ok(ExitCode::from(2))
+    } else if task.status == TaskStatus::Cancelled {
+        Ok(ExitCode::from(130))
     } else if task.status == TaskStatus::Failed {
         Ok(ExitCode::from(1))
     } else {
         Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn apply_cli_limits(core: &mut MaratonCore) -> Result<(), String> {
+    let mut limits = core.agent_limits();
+    if let Some(value) = read_timeout_env("MARATON_TASK_TIMEOUT_MS")? {
+        limits.task_timeout_ms = value;
+    }
+    if let Some(value) = read_timeout_env("MARATON_MODEL_TIMEOUT_MS")? {
+        limits.model_timeout_ms = value;
+    }
+    core.set_agent_limits(limits)
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn read_timeout_env(name: &str) -> Result<Option<u64>, String> {
+    let Ok(raw) = env::var(name) else {
+        return Ok(None);
+    };
+    let value = raw
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("{name} pozitif tamsayı olmalıdır"))?;
+    if value == 0 {
+        return Err(format!("{name} pozitif olmalıdır"));
+    }
+    Ok(Some(value))
+}
+
+fn spawn_signal_cancel(cancellation: CancellationToken) {
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        cancellation.cancel();
+    });
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("SIGTERM dinleyicisi kurulamadı");
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                let _ = result;
+            }
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 

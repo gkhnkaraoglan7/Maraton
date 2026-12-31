@@ -74,7 +74,7 @@ Sınırlar `AgentLimits` içinde toplanır:
 - `model_timeout_ms`
 - `max_repeated_decisions`
 
-İptal `CancellationToken` ile yapılır. İptalden sonra yeni model çağrısı yapılmaz.
+İptal `CancellationToken` ile yapılır. CLI, SIGINT ve SIGTERM aldığında bu jetonu iptal eder. İptalden sonra yeni model veya araç çağrısı yapılmaz. Görev zaman aşımı iptalden ayrıdır; süre dolunca görev `Failed` olur ve yeni model veya araç çağrısı başlamaz.
 
 Görev bağlamı başka göreve kopyalanmaz. Bellek kayıtları konuşma geçmişine karıştırılmaz. Compactor yoksa bağlam taşması `Failed` olur.
 
