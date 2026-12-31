@@ -72,9 +72,43 @@ fn core_injects_configured_client_without_execution() {
     assert_eq!(catalog[0]["function"]["name"], "observe.status");
     let hidden = core.model_tool_catalog(std::collections::HashSet::new());
     assert!(hidden.is_empty());
-    core.set_model(Box::new(maraton_model::DisconnectedModelClient));
-    assert_eq!(core.model().provider_status().kind, "disconnected");
+    assert!(core
+        .set_model(Box::new(maraton_model::DisconnectedModelClient))
+        .is_err());
+    assert_eq!(core.model().provider_status().kind, "llama-cpp");
+    assert_eq!(core.model().provider_status().model, "Qwen3.5-9B");
     assert!(core.gateway.execute("observe.status", &serde_json::json!({})).is_err());
+}
+
+#[test]
+fn test_injection_cannot_replace_production_qwen_client() {
+    let root = std::env::temp_dir().join("maraton-core-prod-lock");
+    let mut production = MaratonCore::open_configured(&root).unwrap();
+    assert!(production
+        .set_model(Box::new(maraton_model::DisconnectedModelClient))
+        .is_err());
+    assert_eq!(production.model().provider_status().model, "Qwen3.5-9B");
+
+    let mut injected = MaratonCore::open_with_model(
+        &root,
+        Box::new(maraton_model::DisconnectedModelClient),
+        4096,
+    )
+    .unwrap();
+    assert_eq!(injected.model().provider_status().kind, "disconnected");
+    injected
+        .set_model(Box::new(maraton_model::DisconnectedModelClient))
+        .unwrap();
+    assert_eq!(production.model().provider_status().kind, "llama-cpp");
+    assert_eq!(production.model().provider_status().model, "Qwen3.5-9B");
+}
+
+#[test]
+fn core_and_gateway_share_one_policy_engine() {
+    let root = std::env::temp_dir().join("maraton-core-policy");
+    let core = MaratonCore::open_configured(&root).unwrap();
+    assert!(core.shares_policy_with_gateway());
+    assert_eq!(core.policy.version(), core.gateway.policy().version());
 }
 
 #[test]

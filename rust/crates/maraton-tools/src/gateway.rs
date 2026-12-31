@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 pub struct ToolGateway {
     registry: ToolRegistry,
-    policy: PolicyEngine,
+    policy: Rc<PolicyEngine>,
     approval_provider: Box<dyn ApprovalProviderMut>,
     audit: Rc<RefCell<InMemoryAuditSink>>,
 }
@@ -37,12 +37,24 @@ impl ApprovalProviderMut for maraton_policy::InMemoryApprovalProvider {
 
 impl ToolGateway {
     pub fn new(registry: ToolRegistry, policy: PolicyEngine) -> Self {
+        Self::from_shared_policy(registry, Rc::new(policy))
+    }
+
+    pub fn from_shared_policy(registry: ToolRegistry, policy: Rc<PolicyEngine>) -> Self {
         Self {
             registry,
             policy,
             approval_provider: Box::new(DenyAllApprovalProvider),
             audit: Rc::new(RefCell::new(InMemoryAuditSink::new())),
         }
+    }
+
+    pub fn policy(&self) -> &PolicyEngine {
+        self.policy.as_ref()
+    }
+
+    pub fn shared_policy(&self) -> Rc<PolicyEngine> {
+        Rc::clone(&self.policy)
     }
 
     pub fn with_approval_provider(mut self, provider: Box<dyn ApprovalProviderMut>) -> Self {
@@ -109,7 +121,7 @@ impl ToolGateway {
     ) -> Vec<ModelToolView> {
         discover_tools_for_model(
             &self.registry,
-            &self.policy,
+            self.policy.as_ref(),
             granted_permissions,
             policy_scope,
         )

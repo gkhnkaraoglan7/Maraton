@@ -634,3 +634,111 @@ fn fallback_cloud_and_wrong_model_are_rejected() {
     std::fs::write(&wrong, base.replace("Qwen3.5-9B", "qwen3.5:4b")).unwrap();
     assert!(load_model_config(Some(&wrong), Some(&app)).is_err());
 }
+
+fn qwen_config(base_url: &str) -> ModelConfig {
+    let mut config = test_config(base_url);
+    config.model = "Qwen3.5-9B".into();
+    config
+}
+
+#[tokio::test]
+async fn configured_qwen_model_request_succeeds() {
+    let server = MockServer::spawn(|_, body| {
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["model"], "Qwen3.5-9B");
+        MockReply::json(200, chat_ok())
+    })
+    .await;
+    let client = OpenAiCompatibleClient::new(qwen_config(&server.base_url)).unwrap();
+    let mut request = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    request.model = Some("Qwen3.5-9B".into());
+    client.chat(&request, &Default::default()).await.unwrap();
+}
+
+#[tokio::test]
+async fn different_request_model_is_rejected() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+    let server = MockServer::spawn(move |_, _| {
+        hits_clone.fetch_add(1, Ordering::SeqCst);
+        MockReply::json(200, chat_ok())
+    })
+    .await;
+    let client = OpenAiCompatibleClient::new(qwen_config(&server.base_url)).unwrap();
+    let mut request = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    request.model = Some("qwen3.5:4b".into());
+    let err = client.chat(&request, &Default::default()).await.unwrap_err();
+    assert!(matches!(err, ModelError::Invalid(_)));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn missing_request_model_uses_configured_qwen() {
+    let server = MockServer::spawn(|_, body| {
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["model"], "Qwen3.5-9B");
+        MockReply::json(200, chat_ok())
+    })
+    .await;
+    let client = OpenAiCompatibleClient::new(qwen_config(&server.base_url)).unwrap();
+    let mut request = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    request.model = None;
+    client.chat(&request, &Default::default()).await.unwrap();
+}
+
+#[tokio::test]
+async fn streaming_rejects_different_model() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+    let server = MockServer::spawn(move |_, _| {
+        hits_clone.fetch_add(1, Ordering::SeqCst);
+        MockReply::text(200, "text/event-stream", "data: [DONE]\n\n")
+    })
+    .await;
+    let client = OpenAiCompatibleClient::new(qwen_config(&server.base_url)).unwrap();
+    let mut request = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    request.model = Some("other-model".into());
+    request.stream = true;
+    let err = client
+        .chat_stream(&request, &Default::default(), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ModelError::Invalid(_)));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn request_body_model_cannot_differ_from_config() {
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let bodies_clone = bodies.clone();
+    let server = MockServer::spawn(move |_, body| {
+        bodies_clone.lock().unwrap().push(body);
+        MockReply::json(200, chat_ok())
+    })
+    .await;
+    let client = OpenAiCompatibleClient::new(qwen_config(&server.base_url)).unwrap();
+
+    let mut matching = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    matching.model = Some("Qwen3.5-9B".into());
+    client.chat(&matching, &Default::default()).await.unwrap();
+
+    let mut missing = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    missing.model = None;
+    client.chat(&missing, &Default::default()).await.unwrap();
+
+    let mut empty = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    empty.model = Some(String::new());
+    client.chat(&empty, &Default::default()).await.unwrap();
+
+    for body in bodies.lock().unwrap().iter() {
+        let payload: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["model"], "Qwen3.5-9B");
+        assert_ne!(payload["model"], "qwen3.5:4b");
+        assert_ne!(payload["model"], "mock-model");
+    }
+
+    let mut other = client.default_request(vec![maraton_model::ChatMessage::user("x")]);
+    other.model = Some("qwen3.5:4b".into());
+    assert!(client.chat(&other, &Default::default()).await.is_err());
+    assert_eq!(bodies.lock().unwrap().len(), 3);
+}

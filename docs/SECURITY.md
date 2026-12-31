@@ -96,7 +96,7 @@ Model `tool_calls` üretse bile bu yürütme değildir. Core çağrıları doğr
 
 Modelin gördüğü katalog `ToolGateway.list_tools_for_model` ile üretilir. Bu liste Registry'nin ham etkin araç listesi değildir.
 
-Keşif ve Gateway aynı Policy Engine kararını kullanır. Ayrı bir izin kuralı yoktur.
+Keşif ve Gateway aynı Policy Engine kararını kullanır. Ayrı bir izin kuralı yoktur. Rust Core politika yapılandırmasını bir kez yükler; Core ve Gateway aynı `PolicyEngine` örneğini paylaşır. Modelin gönderdiği risk, izin veya policy bilgisi yetkilendirme kaynağı değildir.
 
 Listeden gizlenenler:
 
@@ -127,6 +127,8 @@ Rust Core, model kataloğunu aynı Gateway keşfinden üretir. Modelin gönderdi
 - Varsayılan Core açılışı canlı model bağlantısı kurmaz.
 - Gerçek model sunucusuna bağlantı bu fazda test edilmedi. Mock HTTP başarısı canlı bağlantı kanıtı değildir.
 - Tek ana model `Qwen3.5-9B` `Q4_K_M`'dir. Fallback ve bulut yasaktır.
+- İstek gövdesi yapılandırmadan farklı bir model adı taşıyamaz.
+- Üretim Core çalışma sırasında başka bir `ModelClient` ile değiştirilemez.
 - Ollama 4B veya başka model yedek olarak kullanılmaz.
 - Sağlık kontrolü model kimliğinin yerine geçmez. Yanlış model hazır sayılmaz.
 - Qwen XML parser yalnızca çağrı adayı üretir. Araç çalıştırmaz.

@@ -13,6 +13,7 @@ use maraton_verification::{UnimplementedVerifier, Verifier};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
+use std::rc::Rc;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -26,12 +27,13 @@ pub enum CoreError {
 }
 
 pub struct MaratonCore {
-    pub policy: PolicyEngine,
+    pub policy: Rc<PolicyEngine>,
     pub gateway: ToolGateway,
     pub memory: MemoryEngine,
     model: Box<dyn ModelClient>,
     context: ConversationContext,
     verifier: UnimplementedVerifier,
+    production_locked: bool,
 }
 
 impl MaratonCore {
@@ -41,22 +43,43 @@ impl MaratonCore {
 
     pub fn open_configured(memory_root: &Path) -> Result<Self, CoreError> {
         let model_config = load_model_config(None, None).map_err(|err| CoreError::Model(err.to_string()))?;
+        if model_config.model != "Qwen3.5-9B" || model_config.provider_kind != "llama-cpp" {
+            return Err(CoreError::Model(
+                "üretim yolu yalnızca yapılandırılmış yerel Qwen3.5-9B kullanır".into(),
+            ));
+        }
         let client = OpenAiCompatibleClient::new(model_config.clone())
             .map_err(|err| CoreError::Model(err.to_string()))?;
-        Self::open_with_model(memory_root, Box::new(client), model_config.context_limit as usize)
+        Self::assemble(
+            memory_root,
+            Box::new(client),
+            model_config.context_limit as usize,
+            true,
+        )
     }
 
+    /// Test ve dependency injection içindir. Üretim yolu değildir.
     pub fn open_with_model(
         memory_root: &Path,
         model: Box<dyn ModelClient>,
         context_limit: usize,
     ) -> Result<Self, CoreError> {
+        Self::assemble(memory_root, model, context_limit, false)
+    }
+
+    pub fn open_disconnected(memory_root: &Path) -> Result<Self, CoreError> {
+        Self::open_with_model(memory_root, Box::new(DisconnectedModelClient), 4096)
+    }
+
+    fn assemble(
+        memory_root: &Path,
+        model: Box<dyn ModelClient>,
+        context_limit: usize,
+        production_locked: bool,
+    ) -> Result<Self, CoreError> {
         let config = load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?;
-        let policy = PolicyEngine::new(config);
-        let gateway = ToolGateway::new(
-            ToolRegistry::new(),
-            PolicyEngine::new(load_policy_config(None, None).map_err(|err| CoreError::Policy(err.0))?),
-        );
+        let policy = Rc::new(PolicyEngine::new(config));
+        let gateway = ToolGateway::from_shared_policy(ToolRegistry::new(), Rc::clone(&policy));
         let memory =
             MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?;
         Ok(Self {
@@ -66,19 +89,27 @@ impl MaratonCore {
             model,
             context: ConversationContext::new(context_limit),
             verifier: UnimplementedVerifier,
+            production_locked,
         })
-    }
-
-    pub fn open_disconnected(memory_root: &Path) -> Result<Self, CoreError> {
-        Self::open_with_model(memory_root, Box::new(DisconnectedModelClient), 4096)
     }
 
     pub fn model(&self) -> &dyn ModelClient {
         self.model.as_ref()
     }
 
-    pub fn set_model(&mut self, model: Box<dyn ModelClient>) {
+    pub fn shares_policy_with_gateway(&self) -> bool {
+        Rc::ptr_eq(&self.policy, &self.gateway.shared_policy())
+    }
+
+    pub fn set_model(&mut self, model: Box<dyn ModelClient>) -> Result<(), CoreError> {
+        if self.production_locked {
+            return Err(CoreError::Model(
+                "üretimde model değiştirilemez; yalnızca yapılandırılmış Qwen3.5-9B kullanılır"
+                    .into(),
+            ));
+        }
         self.model = model;
+        Ok(())
     }
 
     pub fn context(&self) -> &ConversationContext {

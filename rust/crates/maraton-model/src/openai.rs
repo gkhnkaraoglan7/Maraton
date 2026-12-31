@@ -86,15 +86,22 @@ impl OpenAiCompatibleClient {
         }
     }
 
-    fn body(&self, request: &ChatRequest, stream: bool) -> Result<Value, ModelError> {
-        let model = request
-            .model
-            .clone()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| self.config.model.clone());
-        if model.is_empty() {
+    fn locked_model(&self, request: &ChatRequest) -> Result<String, ModelError> {
+        if self.config.model.is_empty() {
             return Err(ModelError::ModelUnavailable("model adı yapılandırılmadı".into()));
         }
+        if let Some(requested) = request.model.as_deref().filter(|value| !value.is_empty()) {
+            if requested != self.config.model {
+                return Err(ModelError::Invalid(
+                    "istek modeli yapılandırılmış modelden farklı olamaz".into(),
+                ));
+            }
+        }
+        Ok(self.config.model.clone())
+    }
+
+    fn body(&self, request: &ChatRequest, stream: bool) -> Result<Value, ModelError> {
+        let model = self.locked_model(request)?;
         let mut payload = json!({
             "model": model,
             "messages": request.messages,

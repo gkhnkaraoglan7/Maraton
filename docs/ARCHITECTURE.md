@@ -67,13 +67,13 @@ Gerekçe:
 
 Yanıt alanları: `content`, `tool_calls`, `finish_reason`, `usage`, `model`, `request_id`.
 
-`MaratonCore::open` hâlâ bağlantısız istemci kullanır. `open_configured` yapılandırmadan yerel llama.cpp istemcisi oluşturur. `ask_model` önce `verify_ready` çağırır. Bu bir karar döngüsü değildir.
+`MaratonCore::open` hâlâ bağlantısız istemci kullanır. `open_configured` yapılandırmadan yerel llama.cpp istemcisi oluşturur ve üretim kilidi uygular. `open_with_model` yalnızca test enjeksiyonudur. Üretim Core içinde model değiştirilemez. `ask_model` önce `verify_ready` çağırır. Bu bir karar döngüsü değildir.
 
 ## Tek model
 
 Ana model `Qwen3.5-9B` `Q4_K_M`'dir. Çalıştırma yeri yerel llama.cpp `llama-server`'dır. Uç nokta `http://127.0.0.1:8080/v1`'dir.
 
-Bulut API'si, OpenAI bulutu, Ollama `qwen3.5:4b` ve başka sağlayıcı yedek değildir. Model yoksa `ModelUnavailable` döner. Başka modele geçilmez.
+Bulut API'si, OpenAI bulutu, Ollama `qwen3.5:4b` ve başka sağlayıcı yedek değildir. Model yoksa `ModelUnavailable` döner. Başka modele geçilmez. Her HTTP isteği yalnızca `self.config.model` gönderir. `request.model` doluysa ve yapılandırmadan farklıysa istek reddedilir; HTTP çıkmaz.
 
 `config/models.toml` içinde `allow_fallback = false` ve `allow_cloud = false` zorunludur. Uç nokta yalnızca loopback olabilir.
 
