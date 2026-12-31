@@ -41,7 +41,7 @@ Desteklenmeyen anahtar kayıtta hata verir. Boolean, integer sayılmaz. Durum: `
 
 ## Çağrı hattı
 
-Karar girişi `ToolGateway.prepare_call`dır. Yürütme girişi `ToolGateway.invoke_call`dır. Ham `execute` yolu kapalıdır.
+Karar girişi `ToolGateway.prepare_call`dır. Yürütme girişi `ToolGateway.invoke_call`dır. Ham `execute` yolu kapalıdır. Rust `prepare_call`, `tool_id`, argümanlar, izinler, onay ve risk alanlarını `PrepareCall` isteği olarak alır.
 
 1. `tool_id` Registry'de aranır.
 2. Araç etkinliği kontrol edilir.

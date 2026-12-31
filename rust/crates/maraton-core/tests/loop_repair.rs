@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use maraton_core::{MaratonCore, TaskStatus};
+use maraton_memory::CreateMemory;
 use maraton_model::{
     CancellationToken, ChatRequest, ChatResponse, ModelClient, ModelError, ProviderStatus,
     StreamEvent, ToolCallRequest,
@@ -255,18 +256,18 @@ async fn memory_hits_are_injected_as_data() {
     let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
     core.with_memory_mut(|engine| {
         engine
-            .create_memory(
-                "experience",
-                "kabul testi deneyimi",
-                "Qwen kabul testi için saklanan benzersiz deneyim kaydı zeta-memory-token",
-                &["kabul".into()],
-                "test",
-                0.9,
-                80,
-                None,
-                None,
-                "active",
-            )
+            .create_memory(CreateMemory {
+                category: "experience",
+                title: "kabul testi deneyimi",
+                content: "Qwen kabul testi için saklanan benzersiz deneyim kaydı zeta-memory-token",
+                tags: &["kabul".into()],
+                source: "test",
+                confidence: 0.9,
+                importance: 80,
+                metadata: None,
+                memory_id: None,
+                status: "active",
+            })
             .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))?;
         Ok(())
     })
@@ -299,18 +300,18 @@ async fn project_root_change_does_not_move_memory() {
         let core = MaratonCore::open_with_roots(&project_a, &memory).unwrap();
         core.with_memory_mut(|engine| {
             engine
-                .create_memory(
-                    "user",
-                    "kalici",
-                    "kullanici bellegi yerinde kalir",
-                    &[],
-                    "test",
-                    0.8,
-                    50,
-                    None,
-                    Some("mem-stable-1"),
-                    "active",
-                )
+                .create_memory(CreateMemory {
+                    category: "user",
+                    title: "kalici",
+                    content: "kullanici bellegi yerinde kalir",
+                    tags: &[],
+                    source: "test",
+                    confidence: 0.8,
+                    importance: 50,
+                    metadata: None,
+                    memory_id: Some("mem-stable-1"),
+                    status: "active",
+                })
                 .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))?;
             Ok(())
         })

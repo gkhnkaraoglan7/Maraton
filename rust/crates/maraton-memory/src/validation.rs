@@ -76,7 +76,7 @@ pub fn require_confidence(value: f64) -> Result<f64, MemoryError> {
 }
 
 pub fn require_importance(value: i64) -> Result<i64, MemoryError> {
-    if value < IMPORTANCE_MIN || value > IMPORTANCE_MAX {
+    if !(IMPORTANCE_MIN..=IMPORTANCE_MAX).contains(&value) {
         return Err(MemoryError::validation("geçersiz importance"));
     }
     Ok(value)

@@ -338,16 +338,16 @@ impl MaratonCore {
                     "agent_loop",
                 );
             } else if status == TaskStatus::Failed {
-                let _ = engine.record_experience_failure(
-                    &format!("görev {}", task_id_owned),
-                    error.as_deref().unwrap_or("failed"),
-                    &tools,
-                    "agent_loop",
-                    "model alternatif denedi",
-                    "failed",
-                    "hata modele geri verildi",
-                    "agent_loop",
-                );
+                let _ = engine.record_experience_failure(maraton_memory::ExperienceFailure {
+                    title: &format!("görev {}", task_id_owned),
+                    error: error.as_deref().unwrap_or("failed"),
+                    tools_used: &tools,
+                    cause: "agent_loop",
+                    attempted_solution: "model alternatif denedi",
+                    outcome: "failed",
+                    lesson: "hata modele geri verildi",
+                    source: "agent_loop",
+                });
             }
             Ok(())
         });

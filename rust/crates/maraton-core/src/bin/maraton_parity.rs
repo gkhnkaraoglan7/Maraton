@@ -1,4 +1,4 @@
-use maraton_memory::MemoryEngine;
+use maraton_memory::{CreateMemory, MemoryEngine, SearchMemory};
 use maraton_policy::{hash_arguments, load_policy_config, CallContext, PolicyEngine};
 use maraton_tools::{validate_instance, ToolGateway, ToolRegistry};
 use serde_json::json;
@@ -82,15 +82,15 @@ fn memory_roundtrip(db: Option<String>) {
     let engine = MemoryEngine::open(&root).expect("open");
     if let Ok(record) = engine.get_memory("mem-parity-1", false, false) {
         let hits = engine
-            .search_memory(
-                Some("paritytoken"),
-                None,
-                None,
-                Some("active"),
-                "updated_at",
-                10,
-                0,
-            )
+            .search_memory(SearchMemory {
+                query: Some("paritytoken"),
+                category: None,
+                tags: None,
+                status: Some("active"),
+                sort_by: "updated_at",
+                limit: 10,
+                offset: 0,
+            })
             .expect("search");
         println!(
             "{}",
@@ -104,18 +104,18 @@ fn memory_roundtrip(db: Option<String>) {
         return;
     }
     let created = engine
-        .create_memory(
-            "user",
-            "parity",
-            "paritytoken kayit",
-            &["parity".into()],
-            "parity",
-            0.5,
-            50,
-            None,
-            Some("mem-parity-1"),
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "parity",
+            content: "paritytoken kayit",
+            tags: &["parity".into()],
+            source: "parity",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: Some("mem-parity-1"),
+            status: "active",
+        })
         .expect("create");
     println!("{}", json!({"created": created.memory_id}));
 }
@@ -128,18 +128,18 @@ fn bench(root: Option<String>) {
     for index in 0..n {
         let start = Instant::now();
         engine
-            .create_memory(
-                "user",
-                &format!("bench {index}"),
-                "bench content paritytoken",
-                &["bench".into()],
-                "bench",
-                0.5,
-                50,
-                None,
-                Some(&format!("mem-bench-{index}")),
-                "active",
-            )
+            .create_memory(CreateMemory {
+                category: "user",
+                title: &format!("bench {index}"),
+                content: "bench content paritytoken",
+                tags: &["bench".into()],
+                source: "bench",
+                confidence: 0.5,
+                importance: 50,
+                metadata: None,
+                memory_id: Some(&format!("mem-bench-{index}")),
+                status: "active",
+            })
             .expect("insert");
         insert_samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }
@@ -155,15 +155,15 @@ fn bench(root: Option<String>) {
     for _ in 0..n {
         let start = Instant::now();
         engine
-            .search_memory(
-                Some("paritytoken"),
-                Some("user"),
-                None,
-                Some("active"),
-                "updated_at",
-                20,
-                0,
-            )
+            .search_memory(SearchMemory {
+                query: Some("paritytoken"),
+                category: Some("user"),
+                tags: None,
+                status: Some("active"),
+                sort_by: "updated_at",
+                limit: 20,
+                offset: 0,
+            })
             .expect("search");
         search_samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }

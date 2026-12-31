@@ -76,6 +76,8 @@ Git bellek sürümlemesi: `not_implemented`. SQLite sürüm geçmişi: `verified
 
 Arama: kategori, etiket, durum, metin, önem/güven/erişim/güncelleme sıralaması, limit ve offset. Sonuçlar özet döndürür.
 
+Rust Memory Engine `create_memory`, `update_memory`, `search_memory` ve `record_experience_failure` çağrılarını sırasıyla `CreateMemory`, `UpdateMemory`, `SearchMemory` ve `ExperienceFailure` istek yapılarıyla alır. Python API aynı alanları anahtar kelime argümanı olarak korur.
+
 ## Deneyim ve skill
 
 Başarısız görev deneyimi hata, araçlar, neden, denenen çözüm, sonuç ve çıkarım kaydeder. Başarılı görev yöntem, kanıt ve koşulları kaydeder.

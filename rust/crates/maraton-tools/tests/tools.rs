@@ -1,5 +1,7 @@
 use maraton_policy::{load_policy_config, PolicyConfig, PolicyEngine, RiskLevel, RiskPolicy};
-use maraton_tools::{validate_instance, validate_schema_definition, ToolGateway, ToolRegistry};
+use maraton_tools::{
+    validate_instance, validate_schema_definition, PrepareCall, ToolGateway, ToolRegistry,
+};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -136,15 +138,15 @@ fn gateway_observation_allow_without_execution() {
         true,
     );
     let mut gateway = gateway_with(registry);
-    let result = gateway.prepare_call(
-        "observe.status",
-        &json!({"path": "readme"}),
-        perms(&["observe"]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let result = gateway.prepare_call(PrepareCall {
+        tool_id: "observe.status",
+        arguments: &json!({"path": "readme"}),
+        granted_permissions: perms(&["observe"]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert!(!result.execution_performed);
     assert_eq!(result.decision, "allow");
     assert_eq!(result.status, "prepared");
@@ -156,15 +158,15 @@ fn gateway_observation_allow_without_execution() {
 #[test]
 fn gateway_unknown_disabled_permission_host_and_schema() {
     let mut empty = gateway_with(ToolRegistry::new());
-    let unknown = empty.prepare_call(
-        "no.such",
-        &json!({"path": "x"}),
-        perms(&[]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let unknown = empty.prepare_call(PrepareCall {
+        tool_id: "no.such",
+        arguments: &json!({"path": "x"}),
+        granted_permissions: perms(&[]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(unknown.reason, "unknown_tool");
     assert!(!unknown.execution_performed);
 
@@ -177,15 +179,15 @@ fn gateway_unknown_disabled_permission_host_and_schema() {
         false,
     );
     let mut gateway = gateway_with(registry);
-    let disabled = gateway.prepare_call(
-        "observe.status",
-        &json!({"path": "readme"}),
-        perms(&["observe"]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let disabled = gateway.prepare_call(PrepareCall {
+        tool_id: "observe.status",
+        arguments: &json!({"path": "readme"}),
+        granted_permissions: perms(&["observe"]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(disabled.reason, "disabled_tool");
 
     let mut registry = ToolRegistry::new();
@@ -197,35 +199,35 @@ fn gateway_unknown_disabled_permission_host_and_schema() {
         true,
     );
     let mut gateway = gateway_with(registry);
-    let missing = gateway.prepare_call(
-        "observe.status",
-        &json!({"path": "readme"}),
-        perms(&[]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let missing = gateway.prepare_call(PrepareCall {
+        tool_id: "observe.status",
+        arguments: &json!({"path": "readme"}),
+        granted_permissions: perms(&[]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(missing.reason, "missing_permission");
-    let bad_args = gateway.prepare_call(
-        "observe.status",
-        &json!("{'path': 'x'}"),
-        perms(&["observe"]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let bad_args = gateway.prepare_call(PrepareCall {
+        tool_id: "observe.status",
+        arguments: &json!("{'path': 'x'}"),
+        granted_permissions: perms(&["observe"]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(bad_args.reason, "invalid_arguments");
-    let extra = gateway.prepare_call(
-        "observe.status",
-        &json!({"path": "readme", "token": "secret-value"}),
-        perms(&["observe"]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let extra = gateway.prepare_call(PrepareCall {
+        tool_id: "observe.status",
+        arguments: &json!({"path": "readme", "token": "secret-value"}),
+        granted_permissions: perms(&["observe"]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(extra.reason, "schema_validation_failed");
 
     let mut registry = ToolRegistry::new();
@@ -237,15 +239,15 @@ fn gateway_unknown_disabled_permission_host_and_schema() {
         true,
     );
     let mut gateway = gateway_with(registry);
-    let host = gateway.prepare_call(
-        "host.mouse",
-        &json!({"path": "screen"}),
-        perms(&["host"]),
-        Some("appr-1".into()),
-        None,
-        None,
-        None,
-    );
+    let host = gateway.prepare_call(PrepareCall {
+        tool_id: "host.mouse",
+        arguments: &json!({"path": "screen"}),
+        granted_permissions: perms(&["host"]),
+        approval_id: Some("appr-1".into()),
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(host.reason, "host_control_disabled");
     assert!(!host.execution_performed);
 }
@@ -271,15 +273,15 @@ fn discovery_hides_denied_tools_and_is_not_permission() {
     let views = gateway.list_tools_for_model(perms(&["observe", "host"]), None);
     let ids: HashSet<_> = views.iter().map(|view| view.tool_id.clone()).collect();
     assert_eq!(ids, HashSet::from(["observe.status".to_string()]));
-    let denied = gateway.prepare_call(
-        "observe.status",
-        &json!({"path": "notes"}),
-        perms(&[]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let denied = gateway.prepare_call(PrepareCall {
+        tool_id: "observe.status",
+        arguments: &json!({"path": "notes"}),
+        granted_permissions: perms(&[]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(denied.reason, "missing_permission");
 }
 
@@ -294,15 +296,15 @@ fn model_risk_override_has_no_effect() {
         true,
     );
     let mut gateway = gateway_with(registry);
-    let result = gateway.prepare_call(
-        "sys.change",
-        &json!({"path": "x"}),
-        perms(&["system"]),
-        None,
-        Some("observation".into()),
-        None,
-        None,
-    );
+    let result = gateway.prepare_call(PrepareCall {
+        tool_id: "sys.change",
+        arguments: &json!({"path": "x"}),
+        granted_permissions: perms(&["system"]),
+        approval_id: None,
+        requested_risk_level: Some("observation".into()),
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(result.reason, "system_change_disabled");
 }
 
@@ -338,36 +340,36 @@ fn approval_gate_with_in_memory_policy_copy() {
     });
     let mut gateway =
         ToolGateway::new(registry, PolicyEngine::new(config)).with_in_memory_approvals(provider);
-    let required = gateway.prepare_call(
-        "project.write",
-        &json!({"path": "notes"}),
-        perms(&["project"]),
-        None,
-        None,
-        None,
-        None,
-    );
+    let required = gateway.prepare_call(PrepareCall {
+        tool_id: "project.write",
+        arguments: &json!({"path": "notes"}),
+        granted_permissions: perms(&["project"]),
+        approval_id: None,
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(required.decision, "requires_approval");
-    let allowed = gateway.prepare_call(
-        "project.write",
-        &json!({"path": "notes"}),
-        perms(&["project"]),
-        Some("appr-1".into()),
-        None,
-        None,
-        None,
-    );
+    let allowed = gateway.prepare_call(PrepareCall {
+        tool_id: "project.write",
+        arguments: &json!({"path": "notes"}),
+        granted_permissions: perms(&["project"]),
+        approval_id: Some("appr-1".into()),
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(allowed.decision, "allow");
     assert!(!allowed.execution_performed);
-    let reused = gateway.prepare_call(
-        "project.write",
-        &json!({"path": "notes"}),
-        perms(&["project"]),
-        Some("appr-1".into()),
-        None,
-        None,
-        None,
-    );
+    let reused = gateway.prepare_call(PrepareCall {
+        tool_id: "project.write",
+        arguments: &json!({"path": "notes"}),
+        granted_permissions: perms(&["project"]),
+        approval_id: Some("appr-1".into()),
+        requested_risk_level: None,
+        raw_model_text: None,
+        policy_scope: None,
+    });
     assert_eq!(reused.reason, "approval_invalid");
 }
 

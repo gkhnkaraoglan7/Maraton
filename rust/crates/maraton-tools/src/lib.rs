@@ -28,7 +28,7 @@ pub use browser_policy::{validate_navigation_url, UrlPolicy};
 pub use cancel::ExecutionCancel;
 pub use discovery::{discover_tools_for_model, ModelToolView};
 pub use execution::{ExecutionResult, ExecutionStatus, InvokeRequest};
-pub use gateway::{ApprovalProviderMut, ToolGateway};
+pub use gateway::{ApprovalProviderMut, PrepareCall, ToolGateway};
 pub use handler::{CancellationSupport, HandlerContext, HandlerError, ToolHandler};
 pub use models::{GatewayResult, ToolDefinition, ToolDefinitionError};
 pub use os_catalog::{enable_tool, install_os_catalog};

@@ -3,7 +3,7 @@ use maraton_verification::{
     VerificationRule, VerificationStatus,
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -17,7 +17,7 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
-fn write_workspace_file(root: &PathBuf, name: &str, content: &str) -> String {
+fn write_workspace_file(root: &Path, name: &str, content: &str) -> String {
     let path = root.join("workspace").join(name);
     fs::write(&path, content).unwrap();
     sha256_hex(content.as_bytes())

@@ -59,29 +59,30 @@ fn counter_output_schema() -> serde_json::Value {
     })
 }
 
-fn register(
-    registry: &mut ToolRegistry,
-    tool_id: &str,
-    risk: &str,
+struct RegisterTool<'a> {
+    tool_id: &'a str,
+    risk: &'a str,
     perms: Vec<String>,
     enabled: bool,
     timeout: f64,
-    idempotency: &str,
+    idempotency: &'a str,
     output: serde_json::Value,
-) {
+}
+
+fn register(registry: &mut ToolRegistry, tool: RegisterTool<'_>) {
     registry
         .register(
-            tool_id,
-            tool_id,
+            tool.tool_id,
+            tool.tool_id,
             "test tool",
             input_schema(),
-            output,
-            perms,
-            risk,
-            timeout,
+            tool.output,
+            tool.perms,
+            tool.risk,
+            tool.timeout,
             "none",
-            idempotency,
-            enabled,
+            tool.idempotency,
+            tool.enabled,
         )
         .unwrap();
 }
@@ -118,13 +119,15 @@ async fn registered_enabled_safe_tool_executes() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -161,13 +164,15 @@ async fn disabled_tool_is_not_executed() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        false,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: false,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -188,13 +193,15 @@ async fn invalid_input_schema_is_denied() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -220,13 +227,15 @@ async fn invalid_output_schema_fails_execution() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(BadOutputHandler));
@@ -247,13 +256,15 @@ async fn policy_deny_never_reaches_executor_handler() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "host.mouse",
-        "host_control",
-        vec!["host".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "host.mouse",
+            risk: "host_control",
+            perms: vec!["host".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     let counter = Arc::new(AtomicUsize::new(0));
@@ -278,13 +289,15 @@ async fn missing_permission_blocks_execution() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -328,13 +341,15 @@ fn approval_gateway_with(
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "project.write",
-        "project_change",
-        vec!["project".into()],
-        true,
-        2.0,
-        "non_idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "project.write",
+            risk: "project_change",
+            perms: vec!["project".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "non_idempotent",
+            output: output_schema(),
+        },
     );
     let mut provider = InMemoryApprovalProvider::new();
     provider.issue(approval);
@@ -414,13 +429,15 @@ async fn timeout_produces_timed_out_status() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        0.05,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 0.05,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(SleepHandler { delay_ms: 400 }));
@@ -441,13 +458,15 @@ async fn cancellation_produces_cancelled_status() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(SleepHandler { delay_ms: 400 }));
@@ -473,13 +492,15 @@ async fn uncancellable_handler_is_not_reported_as_cancelled() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler(
@@ -508,13 +529,15 @@ async fn handler_error_is_structured_failure() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(FailHandler));
@@ -535,13 +558,15 @@ async fn idempotent_replay_does_not_repeat_side_effect() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.counter",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        counter_output_schema(),
+        RegisterTool {
+            tool_id: "test.counter",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: counter_output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     let counter = Arc::new(AtomicUsize::new(0));
@@ -585,13 +610,15 @@ async fn non_idempotent_uncertain_result_is_not_retried() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.effect",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "non_idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.effect",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "non_idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     let counter = Arc::new(AtomicUsize::new(0));
@@ -626,13 +653,15 @@ async fn successful_output_is_schema_validated() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -654,13 +683,15 @@ async fn audit_records_survive_restart() {
         let mut registry = ToolRegistry::new();
         register(
             &mut registry,
-            "test.echo",
-            "observation",
-            vec!["observe".into()],
-            true,
-            2.0,
-            "idempotent",
-            output_schema(),
+            RegisterTool {
+                tool_id: "test.echo",
+                risk: "observation",
+                perms: vec!["observe".into()],
+                enabled: true,
+                timeout: 2.0,
+                idempotency: "idempotent",
+                output: output_schema(),
+            },
         );
         let mut gateway = gateway_for(&root, registry);
         gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -688,13 +719,15 @@ async fn audit_write_failure_cannot_report_success() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = ToolGateway::new(
         registry,
@@ -718,13 +751,15 @@ async fn raw_model_arguments_cannot_bypass_policy() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -746,13 +781,15 @@ async fn cancelled_token_cannot_start_execution() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     let counter = Arc::new(AtomicUsize::new(0));
@@ -781,23 +818,27 @@ async fn parallel_execution_results_do_not_mix() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     register(
         &mut registry,
-        "test.other",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.other",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
@@ -827,24 +868,28 @@ async fn parallel_execution_results_do_not_mix() {
     let mut registry_a = ToolRegistry::new();
     register(
         &mut registry_a,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut registry_b = ToolRegistry::new();
     register(
         &mut registry_b,
-        "test.other",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.other",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let mut gateway_a = gateway_for(&root_a, registry_a);
     let mut gateway_b = gateway_for(&root_b, registry_b);
@@ -931,13 +976,15 @@ async fn idempotent_retry_with_new_call_id_does_not_repeat_side_effect() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.counter",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        counter_output_schema(),
+        RegisterTool {
+            tool_id: "test.counter",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: counter_output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     let counter = Arc::new(AtomicUsize::new(0));
@@ -980,13 +1027,15 @@ async fn conditional_safe_retry_does_not_repeat_side_effect() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.counter",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "conditional",
-        counter_output_schema(),
+        RegisterTool {
+            tool_id: "test.counter",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "conditional",
+            output: counter_output_schema(),
+        },
     );
     let mut gateway = gateway_for(&root, registry);
     let counter = Arc::new(AtomicUsize::new(0));
@@ -1029,13 +1078,15 @@ async fn raw_execute_path_stays_closed() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.echo",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
     );
     let gateway = gateway_for(&root, registry);
     let err = gateway
@@ -1063,13 +1114,15 @@ fn counter_registry(idempotency: &str) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.counter",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        idempotency,
-        counter_output_schema(),
+        RegisterTool {
+            tool_id: "test.counter",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency,
+            output: counter_output_schema(),
+        },
     );
     registry
 }
@@ -1213,13 +1266,15 @@ async fn non_idempotent_crash_uncertainty_blocks_retry() {
     let mut registry = ToolRegistry::new();
     register(
         &mut registry,
-        "test.effect",
-        "observation",
-        vec!["observe".into()],
-        true,
-        2.0,
-        "non_idempotent",
-        output_schema(),
+        RegisterTool {
+            tool_id: "test.effect",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "non_idempotent",
+            output: output_schema(),
+        },
     );
     let counter = Arc::new(AtomicUsize::new(0));
     let mut gateway = gateway_on_db(&db, registry);

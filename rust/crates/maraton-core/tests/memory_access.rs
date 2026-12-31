@@ -1,4 +1,5 @@
 use maraton_core::MaratonCore;
+use maraton_memory::{CreateMemory, SearchMemory};
 use maraton_tools::{ExecutionCancel, ExecutionStatus, InvokeRequest};
 use serde_json::json;
 use std::collections::HashSet;
@@ -24,18 +25,19 @@ async fn core_memory_paths_use_concurrent_architecture() {
     let mut core = MaratonCore::open_disconnected(&root).unwrap();
     core.with_memory_mut(|engine| {
         engine
-            .create_memory(
-                "experience",
-                "core arama",
-                "core with_memory ve memory.search ayni mimariyi kullanir core-search-token",
-                &[],
-                "test",
-                0.9,
-                80,
-                None,
-                Some("mem-core-1"),
-                "active",
-            )
+            .create_memory(CreateMemory {
+                category: "experience",
+                title: "core arama",
+                content:
+                    "core with_memory ve memory.search ayni mimariyi kullanir core-search-token",
+                tags: &[],
+                source: "test",
+                confidence: 0.9,
+                importance: 80,
+                metadata: None,
+                memory_id: Some("mem-core-1"),
+                status: "active",
+            })
             .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))?;
         Ok(())
     })
@@ -52,15 +54,15 @@ async fn core_memory_paths_use_concurrent_architecture() {
     let hits = core
         .with_memory(|reader| {
             reader
-                .search_memory(
-                    Some("core-search-token"),
-                    None,
-                    None,
-                    Some("active"),
-                    "confidence",
-                    8,
-                    0,
-                )
+                .search_memory(SearchMemory {
+                    query: Some("core-search-token"),
+                    category: None,
+                    tags: None,
+                    status: Some("active"),
+                    sort_by: "confidence",
+                    limit: 8,
+                    offset: 0,
+                })
                 .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))
         })
         .unwrap();
@@ -98,18 +100,18 @@ fn core_shared_memory_supports_concurrent_reads() {
     let core = MaratonCore::open_disconnected(&root).unwrap();
     core.with_memory_mut(|engine| {
         engine
-            .create_memory(
-                "user",
-                "paylasilan",
-                "core paylasilan bellek eszamanli okunur shared-core-token",
-                &[],
-                "test",
-                0.9,
-                80,
-                None,
-                Some("mem-core-shared"),
-                "active",
-            )
+            .create_memory(CreateMemory {
+                category: "user",
+                title: "paylasilan",
+                content: "core paylasilan bellek eszamanli okunur shared-core-token",
+                tags: &[],
+                source: "test",
+                confidence: 0.9,
+                importance: 80,
+                metadata: None,
+                memory_id: Some("mem-core-shared"),
+                status: "active",
+            })
             .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))?;
         Ok(())
     })
@@ -123,33 +125,33 @@ fn core_shared_memory_supports_concurrent_reads() {
         handles.push(thread::spawn(move || {
             barrier.wait();
             let hits = hub
-                .search_memory(
-                    Some("shared-core-token"),
-                    None,
-                    None,
-                    Some("active"),
-                    "confidence",
-                    8,
-                    0,
-                )
+                .search_memory(SearchMemory {
+                    query: Some("shared-core-token"),
+                    category: None,
+                    tags: None,
+                    status: Some("active"),
+                    sort_by: "confidence",
+                    limit: 8,
+                    offset: 0,
+                })
                 .unwrap();
             assert_eq!(hits.len(), 1);
         }));
     }
     core.with_memory_mut(|engine| {
         engine
-            .create_memory(
-                "user",
-                "yazma",
-                "okuyucular calisirken core writer yazar writer-core-token",
-                &[],
-                "test",
-                0.9,
-                80,
-                None,
-                Some("mem-core-writer"),
-                "active",
-            )
+            .create_memory(CreateMemory {
+                category: "user",
+                title: "yazma",
+                content: "okuyucular calisirken core writer yazar writer-core-token",
+                tags: &[],
+                source: "test",
+                confidence: 0.9,
+                importance: 80,
+                metadata: None,
+                memory_id: Some("mem-core-writer"),
+                status: "active",
+            })
             .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))?;
         Ok(())
     })

@@ -20,6 +20,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub struct PrepareCall<'a> {
+    pub tool_id: &'a str,
+    pub arguments: &'a Value,
+    pub granted_permissions: HashSet<String>,
+    pub approval_id: Option<String>,
+    pub requested_risk_level: Option<String>,
+    pub raw_model_text: Option<String>,
+    pub policy_scope: Option<HashSet<RiskLevel>>,
+}
+
 pub struct ToolGateway {
     registry: ToolRegistry,
     policy: Rc<PolicyEngine>,
@@ -202,16 +212,16 @@ impl ToolGateway {
         &mut self.registry
     }
 
-    pub fn prepare_call(
-        &mut self,
-        tool_id: &str,
-        arguments: &Value,
-        granted_permissions: HashSet<String>,
-        approval_id: Option<String>,
-        requested_risk_level: Option<String>,
-        raw_model_text: Option<String>,
-        policy_scope: Option<HashSet<RiskLevel>>,
-    ) -> GatewayResult {
+    pub fn prepare_call(&mut self, request: PrepareCall<'_>) -> GatewayResult {
+        let PrepareCall {
+            tool_id,
+            arguments,
+            granted_permissions,
+            approval_id,
+            requested_risk_level,
+            raw_model_text,
+            policy_scope,
+        } = request;
         let context = CallContext {
             granted_permissions,
             approval_id: approval_id.clone(),
@@ -260,15 +270,15 @@ impl ToolGateway {
         request: InvokeRequest,
         cancel: &ExecutionCancel,
     ) -> ExecutionResult {
-        let prepared = self.prepare_call(
-            &request.tool_id,
-            &request.arguments,
-            request.granted_permissions.clone(),
-            request.approval_id.clone(),
-            request.requested_risk_level.clone(),
-            request.raw_model_text.clone(),
-            None,
-        );
+        let prepared = self.prepare_call(PrepareCall {
+            tool_id: &request.tool_id,
+            arguments: &request.arguments,
+            granted_permissions: request.granted_permissions.clone(),
+            approval_id: request.approval_id.clone(),
+            requested_risk_level: request.requested_risk_level.clone(),
+            raw_model_text: request.raw_model_text.clone(),
+            policy_scope: None,
+        });
         let tool = self.registry.find(&request.tool_id);
         let risk_level = tool
             .as_ref()

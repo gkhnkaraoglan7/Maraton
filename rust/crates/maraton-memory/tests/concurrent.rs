@@ -1,4 +1,6 @@
-use maraton_memory::{MemoryEngine, MemoryHub, MemoryReader};
+use maraton_memory::{
+    CreateMemory, MemoryEngine, MemoryHub, MemoryReader, SearchMemory, UpdateMemory,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,18 +27,18 @@ fn create(
     memory_id: Option<&str>,
 ) -> maraton_memory::MemoryRecord {
     hub.with_writer(|engine| {
-        engine.create_memory(
-            "experience",
+        engine.create_memory(CreateMemory {
+            category: "experience",
             title,
             content,
-            &[],
-            "test",
-            0.9,
-            80,
-            None,
+            tags: &[],
+            source: "test",
+            confidence: 0.9,
+            importance: 80,
+            metadata: None,
             memory_id,
-            "active",
-        )
+            status: "active",
+        })
     })
     .unwrap()
 }
@@ -61,15 +63,15 @@ fn eight_independent_readers_search_concurrently() {
         handles.push(thread::spawn(move || {
             barrier.wait();
             for _ in 0..12 {
-                match hub.search_memory(
-                    Some("concurrent-token-alpha"),
-                    Some("experience"),
-                    None,
-                    Some("active"),
-                    "confidence",
-                    8,
-                    0,
-                ) {
+                match hub.search_memory(SearchMemory {
+                    query: Some("concurrent-token-alpha"),
+                    category: Some("experience"),
+                    tags: None,
+                    status: Some("active"),
+                    sort_by: "confidence",
+                    limit: 8,
+                    offset: 0,
+                }) {
                     Ok(hits) if hits.iter().any(|hit| hit.memory_id == "mem-conc-1") => {}
                     _ => {
                         errors.fetch_add(1, Ordering::SeqCst);
@@ -106,29 +108,29 @@ fn concurrent_fts5_searches_do_not_serialize_on_writer() {
         handles.push(thread::spawn(move || {
             barrier.wait();
             let query = format!("token-{}", index % 6);
-            match hub.search_memory(
-                Some(&query),
-                Some("experience"),
-                None,
-                Some("active"),
-                "updated_at",
-                10,
-                0,
-            ) {
+            match hub.search_memory(SearchMemory {
+                query: Some(&query),
+                category: Some("experience"),
+                tags: None,
+                status: Some("active"),
+                sort_by: "updated_at",
+                limit: 10,
+                offset: 0,
+            }) {
                 Ok(hits) if !hits.is_empty() => {}
                 _ => {
                     errors.fetch_add(1, Ordering::SeqCst);
                 }
             }
-            match hub.search_memory(
-                Some("ortak-fts-govde"),
-                None,
-                None,
-                Some("active"),
-                "confidence",
-                20,
-                0,
-            ) {
+            match hub.search_memory(SearchMemory {
+                query: Some("ortak-fts-govde"),
+                category: None,
+                tags: None,
+                status: Some("active"),
+                sort_by: "confidence",
+                limit: 20,
+                offset: 0,
+            }) {
                 Ok(hits) if hits.len() == 6 => {}
                 _ => {
                     errors.fetch_add(1, Ordering::SeqCst);
@@ -166,15 +168,15 @@ fn writer_creates_while_readers_run_without_lock_errors() {
         handles.push(thread::spawn(move || {
             start.wait();
             while !stop.load(Ordering::SeqCst) {
-                match hub.search_memory(
-                    Some("reader-live"),
-                    None,
-                    None,
-                    Some("active"),
-                    "confidence",
-                    20,
-                    0,
-                ) {
+                match hub.search_memory(SearchMemory {
+                    query: Some("reader-live"),
+                    category: None,
+                    tags: None,
+                    status: Some("active"),
+                    sort_by: "confidence",
+                    limit: 20,
+                    offset: 0,
+                }) {
                     Ok(_) => {}
                     Err(err) => {
                         let text = err.to_string().to_lowercase();
@@ -228,18 +230,18 @@ fn writers_are_serialized() {
                 let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                 max_active.fetch_max(current, Ordering::SeqCst);
                 thread::sleep(Duration::from_millis(25));
-                engine.create_memory(
-                    "task",
-                    &format!("writer {index}"),
-                    &format!("serialize token {index}"),
-                    &[],
-                    "test",
-                    0.8,
-                    40,
-                    None,
-                    Some(&format!("mem-writer-{index}")),
-                    "active",
-                )?;
+                engine.create_memory(CreateMemory {
+                    category: "task",
+                    title: &format!("writer {index}"),
+                    content: &format!("serialize token {index}"),
+                    tags: &[],
+                    source: "test",
+                    confidence: 0.8,
+                    importance: 40,
+                    metadata: None,
+                    memory_id: Some(&format!("mem-writer-{index}")),
+                    status: "active",
+                })?;
                 active.fetch_sub(1, Ordering::SeqCst);
                 Ok(())
             })
@@ -267,18 +269,18 @@ fn new_readers_see_committed_writes() {
         Some("mem-before"),
     );
     hub.with_writer(|engine| {
-        engine.create_memory(
-            "user",
-            "yeni kayit",
-            "yazma bittikten sonra gorulmeli after-write-token",
-            &[],
-            "test",
-            0.9,
-            70,
-            None,
-            Some("mem-after"),
-            "active",
-        )
+        engine.create_memory(CreateMemory {
+            category: "user",
+            title: "yeni kayit",
+            content: "yazma bittikten sonra gorulmeli after-write-token",
+            tags: &[],
+            source: "test",
+            confidence: 0.9,
+            importance: 70,
+            metadata: None,
+            memory_id: Some("mem-after"),
+            status: "active",
+        })
     })
     .unwrap();
     let barrier = Arc::new(Barrier::new(8));
@@ -291,15 +293,15 @@ fn new_readers_see_committed_writes() {
         handles.push(thread::spawn(move || {
             barrier.wait();
             let hits = hub
-                .search_memory(
-                    Some("after-write-token"),
-                    Some("user"),
-                    None,
-                    Some("active"),
-                    "confidence",
-                    8,
-                    0,
-                )
+                .search_memory(SearchMemory {
+                    query: Some("after-write-token"),
+                    category: Some("user"),
+                    tags: None,
+                    status: Some("active"),
+                    sort_by: "confidence",
+                    limit: 8,
+                    offset: 0,
+                })
                 .unwrap();
             if !hits.iter().any(|hit| hit.memory_id == "mem-after") {
                 misses.fetch_add(1, Ordering::SeqCst);
@@ -342,15 +344,15 @@ fn reader_pool_never_exceeds_limit() {
                 max_in_use.fetch_max(current, Ordering::SeqCst);
                 max_open.fetch_max(hub.open_reader_count(), Ordering::SeqCst);
                 thread::sleep(Duration::from_millis(40));
-                reader.search_memory(
-                    Some("pool-token"),
-                    None,
-                    None,
-                    Some("active"),
-                    "confidence",
-                    8,
-                    0,
-                )?;
+                reader.search_memory(SearchMemory {
+                    query: Some("pool-token"),
+                    category: None,
+                    tags: None,
+                    status: Some("active"),
+                    sort_by: "confidence",
+                    limit: 8,
+                    offset: 0,
+                })?;
                 in_use.fetch_sub(1, Ordering::SeqCst);
                 Ok(())
             })
@@ -376,15 +378,15 @@ fn closed_or_broken_connection_is_not_silent_success() {
         Some("mem-close"),
     );
     hub.close().unwrap();
-    let search = hub.search_memory(
-        Some("close-token"),
-        None,
-        None,
-        Some("active"),
-        "confidence",
-        8,
-        0,
-    );
+    let search = hub.search_memory(SearchMemory {
+        query: Some("close-token"),
+        category: None,
+        tags: None,
+        status: Some("active"),
+        sort_by: "confidence",
+        limit: 8,
+        offset: 0,
+    });
     assert!(search.is_err(), "kapanmış bellek araması hata vermelidir");
     let get = hub.get_memory("mem-close", false, false);
     assert!(get.is_err(), "kapanmış bellek okuması hata vermelidir");
@@ -463,17 +465,17 @@ fn wal_schema_and_history_survive_reader_pool() {
     );
     hub.with_writer(|engine| {
         engine
-            .update_memory(
-                &record.memory_id,
-                Some("gecmis guncel"),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
+            .update_memory(UpdateMemory {
+                memory_id: &record.memory_id,
+                title: Some("gecmis guncel"),
+                content: None,
+                tags: None,
+                source: None,
+                confidence: None,
+                importance: None,
+                metadata: None,
+                status: None,
+            })
             .map(|_| ())
     })
     .unwrap();
@@ -482,15 +484,15 @@ fn wal_schema_and_history_survive_reader_pool() {
     let history = hub.get_memory_history("mem-hist").unwrap();
     assert!(history.len() >= 2);
     let hits = hub
-        .search_memory(
-            Some("history-token"),
-            None,
-            None,
-            Some("active"),
-            "updated_at",
-            8,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("history-token"),
+            category: None,
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 8,
+            offset: 0,
+        })
         .unwrap();
     assert_eq!(hits.len(), 1);
 }

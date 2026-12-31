@@ -16,7 +16,8 @@ pub use errors::{
 };
 pub use hub::{MemoryHub, MemoryReader, DEFAULT_READER_LIMIT};
 pub use models::{
-    ImportReport, MemoryCategory, MemoryRecord, MemoryStatus, SearchHit, SkillLifecycle,
+    CreateMemory, ExperienceFailure, ImportReport, MemoryCategory, MemoryRecord, MemoryStatus,
+    SearchHit, SearchMemory, SkillLifecycle, UpdateMemory,
 };
 pub use schema::SCHEMA_VERSION;
 pub use transfer::{export_memories, import_memories};

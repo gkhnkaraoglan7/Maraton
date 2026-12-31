@@ -1,5 +1,8 @@
 use crate::errors::MemoryError;
-use crate::models::{MemoryCategory, MemoryRecord, MemoryStatus, SearchHit, SkillLifecycle};
+use crate::models::{
+    CreateMemory, ExperienceFailure, MemoryCategory, MemoryRecord, MemoryStatus, SearchHit,
+    SearchMemory, SkillLifecycle, UpdateMemory,
+};
 use crate::query::{
     foreign_keys_enabled_on, get_memory_history_on, get_memory_readonly, integrity_ok_on,
     journal_mode_on, list_memories_on, load_record, memory_exists_on, search_memory_on,
@@ -53,19 +56,19 @@ impl MemoryEngine {
         })
     }
 
-    pub fn create_memory(
-        &self,
-        category: &str,
-        title: &str,
-        content: &str,
-        tags: &[String],
-        source: &str,
-        confidence: f64,
-        importance: i64,
-        metadata: Option<&Value>,
-        memory_id: Option<&str>,
-        status: &str,
-    ) -> Result<MemoryRecord, MemoryError> {
+    pub fn create_memory(&self, request: CreateMemory<'_>) -> Result<MemoryRecord, MemoryError> {
+        let CreateMemory {
+            category,
+            title,
+            content,
+            tags,
+            source,
+            confidence,
+            importance,
+            metadata,
+            memory_id,
+            status,
+        } = request;
         let parsed_category = require_category(category)?;
         let parsed_status = require_status(status)?;
         let record_id =
@@ -158,18 +161,18 @@ impl MemoryEngine {
         Ok(record)
     }
 
-    pub fn update_memory(
-        &self,
-        memory_id: &str,
-        title: Option<&str>,
-        content: Option<&str>,
-        tags: Option<&[String]>,
-        source: Option<&str>,
-        confidence: Option<f64>,
-        importance: Option<i64>,
-        metadata: Option<&Value>,
-        status: Option<&str>,
-    ) -> Result<MemoryRecord, MemoryError> {
+    pub fn update_memory(&self, request: UpdateMemory<'_>) -> Result<MemoryRecord, MemoryError> {
+        let UpdateMemory {
+            memory_id,
+            title,
+            content,
+            tags,
+            source,
+            confidence,
+            importance,
+            metadata,
+            status,
+        } = request;
         let current = self.get_memory(memory_id, true, false)?;
         if current.status == MemoryStatus::Deleted {
             return Err(MemoryError::validation("silinmiş kayıt güncellenemez"));
@@ -254,17 +257,17 @@ impl MemoryEngine {
     }
 
     pub fn archive_memory(&self, memory_id: &str) -> Result<MemoryRecord, MemoryError> {
-        self.update_memory(
+        self.update_memory(UpdateMemory {
             memory_id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("archived"),
-        )
+            title: None,
+            content: None,
+            tags: None,
+            source: None,
+            confidence: None,
+            importance: None,
+            metadata: None,
+            status: Some("archived"),
+        })
     }
 
     pub fn restore_memory(&self, memory_id: &str) -> Result<MemoryRecord, MemoryError> {
@@ -317,26 +320,8 @@ impl MemoryEngine {
         Ok(deleted)
     }
 
-    pub fn search_memory(
-        &self,
-        query: Option<&str>,
-        category: Option<&str>,
-        tags: Option<&[String]>,
-        status: Option<&str>,
-        sort_by: &str,
-        limit: i64,
-        offset: i64,
-    ) -> Result<Vec<SearchHit>, MemoryError> {
-        search_memory_on(
-            &self.connection,
-            query,
-            category,
-            tags,
-            status,
-            sort_by,
-            limit,
-            offset,
-        )
+    pub fn search_memory(&self, request: SearchMemory<'_>) -> Result<Vec<SearchHit>, MemoryError> {
+        search_memory_on(&self.connection, request)
     }
 
     pub fn list_memories(
@@ -476,15 +461,18 @@ impl MemoryEngine {
 
     pub fn record_experience_failure(
         &self,
-        title: &str,
-        error: &str,
-        tools_used: &[String],
-        cause: &str,
-        attempted_solution: &str,
-        outcome: &str,
-        lesson: &str,
-        source: &str,
+        request: ExperienceFailure<'_>,
     ) -> Result<MemoryRecord, MemoryError> {
+        let ExperienceFailure {
+            title,
+            error,
+            tools_used,
+            cause,
+            attempted_solution,
+            outcome,
+            lesson,
+            source,
+        } = request;
         let content = format!(
             "Hata: {error}\nNeden: {cause}\nDenenen çözüm: {attempted_solution}\nSonuç: {outcome}\nÇıkarım: {lesson}"
         );
@@ -496,18 +484,18 @@ impl MemoryEngine {
             "lesson": lesson,
             "verified_skill": false,
         });
-        self.create_memory(
-            "experience",
+        self.create_memory(CreateMemory {
+            category: "experience",
             title,
-            &content,
-            &["failure".into()],
+            content: &content,
+            tags: &["failure".into()],
             source,
-            0.6,
-            70,
-            Some(&metadata),
-            None,
-            "active",
-        )
+            confidence: 0.6,
+            importance: 70,
+            metadata: Some(&metadata),
+            memory_id: None,
+            status: "active",
+        })
     }
 
     pub fn record_experience_success(
@@ -526,18 +514,18 @@ impl MemoryEngine {
             "conditions": conditions,
             "verified_skill": false,
         });
-        self.create_memory(
-            "experience",
+        self.create_memory(CreateMemory {
+            category: "experience",
             title,
-            &content,
-            &["success".into()],
+            content: &content,
+            tags: &["success".into()],
             source,
-            0.7,
-            60,
-            Some(&metadata),
-            None,
-            "active",
-        )
+            confidence: 0.7,
+            importance: 60,
+            metadata: Some(&metadata),
+            memory_id: None,
+            status: "active",
+        })
     }
 
     pub fn export_memories(

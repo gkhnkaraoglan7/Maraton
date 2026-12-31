@@ -1,4 +1,4 @@
-use maraton_memory::{MemoryEngine, MemoryHub, MemoryReader, SearchHit};
+use maraton_memory::{MemoryEngine, MemoryHub, MemoryReader, SearchHit, SearchMemory};
 use maraton_model::ChatMessage;
 use maraton_tools::{CancellationSupport, HandlerContext, HandlerError, ToolGateway, ToolHandler};
 use serde_json::{json, Value};
@@ -47,48 +47,27 @@ pub fn install_memory_search(
 }
 
 pub trait MemorySearchView {
-    #[allow(clippy::too_many_arguments)]
     fn search_hits(
         &self,
-        query: Option<&str>,
-        category: Option<&str>,
-        tags: Option<&[String]>,
-        status: Option<&str>,
-        sort_by: &str,
-        limit: i64,
-        offset: i64,
+        request: SearchMemory<'_>,
     ) -> Result<Vec<SearchHit>, maraton_memory::MemoryError>;
 }
 
 impl MemorySearchView for MemoryEngine {
-    #[allow(clippy::too_many_arguments)]
     fn search_hits(
         &self,
-        query: Option<&str>,
-        category: Option<&str>,
-        tags: Option<&[String]>,
-        status: Option<&str>,
-        sort_by: &str,
-        limit: i64,
-        offset: i64,
+        request: SearchMemory<'_>,
     ) -> Result<Vec<SearchHit>, maraton_memory::MemoryError> {
-        self.search_memory(query, category, tags, status, sort_by, limit, offset)
+        self.search_memory(request)
     }
 }
 
 impl MemorySearchView for MemoryReader<'_> {
-    #[allow(clippy::too_many_arguments)]
     fn search_hits(
         &self,
-        query: Option<&str>,
-        category: Option<&str>,
-        tags: Option<&[String]>,
-        status: Option<&str>,
-        sort_by: &str,
-        limit: i64,
-        offset: i64,
+        request: SearchMemory<'_>,
     ) -> Result<Vec<SearchHit>, maraton_memory::MemoryError> {
-        self.search_memory(query, category, tags, status, sort_by, limit, offset)
+        self.search_memory(request)
     }
 }
 
@@ -106,7 +85,15 @@ pub fn relevant_memory_hits(engine: &impl MemorySearchView, goal: &str) -> Vec<S
     let mut seen = std::collections::HashSet::new();
     for token in tokens {
         let found = engine
-            .search_hits(Some(&token), None, None, Some("active"), "confidence", 8, 0)
+            .search_hits(SearchMemory {
+                query: Some(&token),
+                category: None,
+                tags: None,
+                status: Some("active"),
+                sort_by: "confidence",
+                limit: 8,
+                offset: 0,
+            })
             .unwrap_or_default();
         for hit in found {
             if hit.confidence >= 0.45
@@ -173,15 +160,15 @@ impl ToolHandler for MemorySearchHandler {
         let category = context.arguments.get("category").and_then(Value::as_str);
         let hits = self
             .memory
-            .search_memory(
-                Some(query),
+            .search_memory(SearchMemory {
+                query: Some(query),
                 category,
-                None,
-                Some("active"),
-                "confidence",
-                8,
-                0,
-            )
+                tags: None,
+                status: Some("active"),
+                sort_by: "confidence",
+                limit: 8,
+                offset: 0,
+            })
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
         let hits = hits
             .into_iter()

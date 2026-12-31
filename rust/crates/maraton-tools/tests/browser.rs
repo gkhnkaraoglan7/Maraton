@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -29,9 +29,9 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
-fn browser_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+async fn browser_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOCK.lock().await
 }
 
 fn observe() -> HashSet<String> {
@@ -190,7 +190,7 @@ async fn invoke(
 
 #[tokio::test]
 async fn browser_runtime_unavailable_returns_structured_error() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("missing");
     let mut gateway = browser_gateway(&root);
     gateway
@@ -211,7 +211,7 @@ async fn browser_runtime_unavailable_returns_structured_error() {
 
 #[tokio::test]
 async fn firefox_launch_and_close() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("launch");
     let mut gateway = browser_gateway(&root);
     let launch = invoke(&mut gateway, "browser.launch", "c1", json!({}), observe()).await;
@@ -226,7 +226,7 @@ async fn firefox_launch_and_close() {
 
 #[tokio::test]
 async fn tabs_navigation_dom_a11y_wait_and_form() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("flow");
     let server = start_server("a");
     let mut gateway = browser_gateway(&root);
@@ -542,7 +542,7 @@ async fn tabs_navigation_dom_a11y_wait_and_form() {
 
 #[tokio::test]
 async fn wait_timeout_and_cancellation() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("timeout");
     let server = start_server("a");
     let mut gateway = browser_gateway(&root);
@@ -587,7 +587,7 @@ async fn wait_timeout_and_cancellation() {
 
 #[tokio::test]
 async fn unexpected_firefox_exit_is_reported() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("crash");
     let mut gateway = browser_gateway(&root);
     invoke(&mut gateway, "browser.launch", "l", json!({}), observe()).await;
@@ -619,7 +619,7 @@ async fn unexpected_firefox_exit_is_reported() {
 
 #[tokio::test]
 async fn file_localhost_ssrf_and_cross_origin_are_enforced() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("ssrf");
     let origin_a = start_server("a");
     let origin_b = start_server("b");
@@ -729,7 +729,7 @@ async fn file_localhost_ssrf_and_cross_origin_are_enforced() {
 
 #[tokio::test]
 async fn localhost_blocked_without_test_override() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("local-block");
     let mut gateway = ToolGateway::new(
         ToolRegistry::new(),
@@ -757,7 +757,7 @@ async fn localhost_blocked_without_test_override() {
 
 #[tokio::test]
 async fn upload_download_default_deny_and_enabled_flow() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("files");
     fs::write(root.join("upload.txt"), "yuklenecek").unwrap();
     let server = start_server("a");
@@ -810,7 +810,7 @@ async fn upload_download_default_deny_and_enabled_flow() {
 
 #[tokio::test]
 async fn cookie_profile_isolation_and_prompt_injection() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("iso");
     let server = start_server("a");
     let mut gateway = browser_gateway(&root);
@@ -869,7 +869,7 @@ async fn cookie_profile_isolation_and_prompt_injection() {
 
 #[tokio::test]
 async fn audit_records_and_verification_stay_separate() {
-    let _guard = browser_lock();
+    let _guard = browser_lock().await;
     let root = temp_root("audit");
     let mut gateway = browser_gateway(&root);
     let launch = invoke(&mut gateway, "browser.launch", "l", json!({}), observe()).await;

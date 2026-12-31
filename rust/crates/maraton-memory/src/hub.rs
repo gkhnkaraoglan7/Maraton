@@ -1,6 +1,6 @@
 use crate::engine::MemoryEngine;
 use crate::errors::MemoryError;
-use crate::models::{MemoryRecord, SearchHit};
+use crate::models::{MemoryRecord, SearchHit, SearchMemory};
 use crate::query::{
     foreign_keys_enabled_on, get_memory_history_on, get_memory_readonly, integrity_ok_on,
     journal_mode_on, list_memories_on, memory_exists_on, search_memory_on,
@@ -20,27 +20,8 @@ pub struct MemoryReader<'a> {
 }
 
 impl MemoryReader<'_> {
-    #[allow(clippy::too_many_arguments)]
-    pub fn search_memory(
-        &self,
-        query: Option<&str>,
-        category: Option<&str>,
-        tags: Option<&[String]>,
-        status: Option<&str>,
-        sort_by: &str,
-        limit: i64,
-        offset: i64,
-    ) -> Result<Vec<SearchHit>, MemoryError> {
-        search_memory_on(
-            self.connection,
-            query,
-            category,
-            tags,
-            status,
-            sort_by,
-            limit,
-            offset,
-        )
+    pub fn search_memory(&self, request: SearchMemory<'_>) -> Result<Vec<SearchHit>, MemoryError> {
+        search_memory_on(self.connection, request)
     }
 
     pub fn get_memory(
@@ -450,20 +431,8 @@ impl MemoryHub {
         f(engine)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn search_memory(
-        &self,
-        query: Option<&str>,
-        category: Option<&str>,
-        tags: Option<&[String]>,
-        status: Option<&str>,
-        sort_by: &str,
-        limit: i64,
-        offset: i64,
-    ) -> Result<Vec<SearchHit>, MemoryError> {
-        self.with_reader(|reader| {
-            reader.search_memory(query, category, tags, status, sort_by, limit, offset)
-        })
+    pub fn search_memory(&self, request: SearchMemory<'_>) -> Result<Vec<SearchHit>, MemoryError> {
+        self.with_reader(|reader| reader.search_memory(request))
     }
 
     pub fn get_memory(
@@ -533,6 +502,7 @@ fn open_reader_connection(db_path: &Path) -> Result<Connection, MemoryError> {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    use crate::models::CreateMemory;
     use std::fs;
     use std::sync::{Arc, Barrier};
     use std::thread;
@@ -551,18 +521,18 @@ mod lifecycle_tests {
 
     fn seed(hub: &MemoryHub) {
         hub.with_writer(|engine| {
-            engine.create_memory(
-                "user",
-                "havuz",
-                "kapanis yarisi icin kayit pool-lifecycle-token",
-                &[],
-                "test",
-                0.9,
-                70,
-                None,
-                Some("mem-pool-life"),
-                "active",
-            )
+            engine.create_memory(CreateMemory {
+                category: "user",
+                title: "havuz",
+                content: "kapanis yarisi icin kayit pool-lifecycle-token",
+                tags: &[],
+                source: "test",
+                confidence: 0.9,
+                importance: 70,
+                metadata: None,
+                memory_id: Some("mem-pool-life"),
+                status: "active",
+            })
         })
         .unwrap();
     }
@@ -592,15 +562,15 @@ mod lifecycle_tests {
         assert_eq!(hub.open_reader_count(), 0);
         assert_eq!(hub.pool.idle_count().unwrap(), 0);
         assert!(hub
-            .search_memory(
-                Some("pool-lifecycle-token"),
-                None,
-                None,
-                Some("active"),
-                "confidence",
-                8,
-                0,
-            )
+            .search_memory(SearchMemory {
+                query: Some("pool-lifecycle-token"),
+                category: None,
+                tags: None,
+                status: Some("active"),
+                sort_by: "confidence",
+                limit: 8,
+                offset: 0
+            })
             .is_err());
         assert!(hub.get_memory("mem-pool-life", false, false).is_err());
         assert!(hub
@@ -670,15 +640,15 @@ mod lifecycle_tests {
         assert_eq!(snapshot.created, 0);
         assert_eq!(snapshot.idle, 0);
         assert!(hub
-            .search_memory(
-                Some("pool-lifecycle-token"),
-                None,
-                None,
-                Some("active"),
-                "confidence",
-                8,
-                0,
-            )
+            .search_memory(SearchMemory {
+                query: Some("pool-lifecycle-token"),
+                category: None,
+                tags: None,
+                status: Some("active"),
+                sort_by: "confidence",
+                limit: 8,
+                offset: 0
+            })
             .is_err());
         assert!(hub.get_memory("mem-pool-life", false, false).is_err());
         assert!(hub

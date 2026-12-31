@@ -1,4 +1,7 @@
-use maraton_memory::{MemoryCategory, MemoryEngine, MemoryStatus};
+use maraton_memory::{
+    CreateMemory, ExperienceFailure, MemoryCategory, MemoryEngine, MemoryStatus, SearchMemory,
+    UpdateMemory,
+};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -27,18 +30,18 @@ fn create(
     memory_id: Option<&str>,
 ) -> maraton_memory::MemoryRecord {
     engine
-        .create_memory(
+        .create_memory(CreateMemory {
             category,
             title,
             content,
-            &[],
-            "test",
-            0.5,
-            50,
-            None,
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
             memory_id,
-            "active",
-        )
+            status: "active",
+        })
         .unwrap()
 }
 
@@ -49,18 +52,18 @@ fn create_all_seven_categories_and_isolation() {
     let mut ids = Vec::new();
     for category in MemoryCategory::all() {
         let record = engine
-            .create_memory(
-                category.as_str(),
-                &format!("{} title", category.as_str()),
-                &format!("{} content unique", category.as_str()),
-                &[category.as_str().to_string()],
-                "test",
-                0.5,
-                50,
-                None,
-                None,
-                "active",
-            )
+            .create_memory(CreateMemory {
+                category: category.as_str(),
+                title: &format!("{} title", category.as_str()),
+                content: &format!("{} content unique", category.as_str()),
+                tags: &[category.as_str().to_string()],
+                source: "test",
+                confidence: 0.5,
+                importance: 50,
+                metadata: None,
+                memory_id: None,
+                status: "active",
+            })
             .unwrap();
         ids.push(record.memory_id);
         assert_eq!(record.version, 1);
@@ -71,54 +74,54 @@ fn create_all_seven_categories_and_isolation() {
     assert_eq!(ids.len(), 7);
 
     let user = engine
-        .create_memory(
-            "user",
-            "dil",
-            "kullanici turkce ister",
-            &["pref".into()],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "dil",
+            content: "kullanici turkce ister",
+            tags: &["pref".into()],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     engine
-        .create_memory(
-            "machine",
-            "gpu",
-            "rtx 4050 laptop",
-            &["hw".into()],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "machine",
+            title: "gpu",
+            content: "rtx 4050 laptop",
+            tags: &["hw".into()],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     let user_hits = engine
-        .search_memory(
-            Some("turkce"),
-            Some("user"),
-            None,
-            Some("active"),
-            "updated_at",
-            20,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("turkce"),
+            category: Some("user"),
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 20,
+            offset: 0,
+        })
         .unwrap();
     let machine_hits = engine
-        .search_memory(
-            Some("turkce"),
-            Some("machine"),
-            None,
-            Some("active"),
-            "updated_at",
-            20,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("turkce"),
+            category: Some("machine"),
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 20,
+            offset: 0,
+        })
         .unwrap();
     assert_eq!(user_hits[0].memory_id, user.memory_id);
     assert!(machine_hits.is_empty());
@@ -129,17 +132,17 @@ fn update_history_rollback_archive_delete_restore() {
     let engine = MemoryEngine::open(temp_root()).unwrap();
     let created = create(&engine, "project", "mimari", "tek karar merkezi", None);
     let updated = engine
-        .update_memory(
-            &created.memory_id,
-            None,
-            Some("tek karar merkezi ve gateway"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+        .update_memory(UpdateMemory {
+            memory_id: &created.memory_id,
+            title: None,
+            content: Some("tek karar merkezi ve gateway"),
+            tags: None,
+            source: None,
+            confidence: None,
+            importance: None,
+            metadata: None,
+            status: None,
+        })
         .unwrap();
     assert_eq!(updated.version, 2);
     let history = engine.get_memory_history(&created.memory_id).unwrap();
@@ -187,67 +190,89 @@ fn persistence_reopen_and_sqlite_pragmas() {
 fn invalid_fields_and_duplicate_id() {
     let engine = MemoryEngine::open(temp_root()).unwrap();
     assert!(engine
-        .create_memory("user", "a", "b", &[], "test", 1.5, 50, None, None, "active")
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "a",
+            content: "b",
+            tags: &[],
+            source: "test",
+            confidence: 1.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active"
+        })
         .is_err());
     assert!(engine
-        .create_memory(
-            "user",
-            "a",
-            "b",
-            &[],
-            "test",
-            0.5,
-            101,
-            None,
-            None,
-            "active"
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "a",
+            content: "b",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 101,
+            metadata: None,
+            memory_id: None,
+            status: "active"
+        })
         .is_err());
     assert!(engine
-        .create_memory(
-            "user",
-            "a",
-            "b",
-            &[],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "retired"
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "a",
+            content: "b",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "retired"
+        })
         .is_err());
     assert!(engine
-        .create_memory(
-            "other",
-            "a",
-            "b",
-            &[],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "active"
-        )
+        .create_memory(CreateMemory {
+            category: "other",
+            title: "a",
+            content: "b",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active"
+        })
         .is_err());
     assert!(engine
-        .create_memory("user", " ", "b", &[], "test", 0.5, 50, None, None, "active")
+        .create_memory(CreateMemory {
+            category: "user",
+            title: " ",
+            content: "b",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active"
+        })
         .is_err());
     create(&engine, "user", "bir", "kayit", Some("mem-fixed-1"));
     assert!(engine
-        .create_memory(
-            "machine",
-            "iki",
-            "kayit",
-            &[],
-            "test",
-            0.5,
-            50,
-            None,
-            Some("mem-fixed-1"),
-            "active"
-        )
+        .create_memory(CreateMemory {
+            category: "machine",
+            title: "iki",
+            content: "kayit",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: Some("mem-fixed-1"),
+            status: "active"
+        })
         .is_err());
 }
 
@@ -256,96 +281,96 @@ fn fts5_filters_pagination_and_export_import() {
     let root = temp_root();
     let engine = MemoryEngine::open(&root).unwrap();
     engine
-        .create_memory(
-            "experience",
-            "fts bir",
-            "sqlite fts5 arama ornegi",
-            &["fts".into(), "search".into()],
-            "test",
-            0.5,
-            80,
-            None,
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "experience",
+            title: "fts bir",
+            content: "sqlite fts5 arama ornegi",
+            tags: &["fts".into(), "search".into()],
+            source: "test",
+            confidence: 0.5,
+            importance: 80,
+            metadata: None,
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     engine
-        .create_memory(
-            "experience",
-            "fts iki",
-            "sqlite fts5 ikinci kayit",
-            &["fts".into()],
-            "test",
-            0.5,
-            40,
-            None,
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "experience",
+            title: "fts iki",
+            content: "sqlite fts5 ikinci kayit",
+            tags: &["fts".into()],
+            source: "test",
+            confidence: 0.5,
+            importance: 40,
+            metadata: None,
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     engine
-        .create_memory(
-            "user",
-            "baska",
-            "sqlite fts5 kullanici",
-            &["fts".into()],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "baska",
+            content: "sqlite fts5 kullanici",
+            tags: &["fts".into()],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     let hits = engine
-        .search_memory(
-            Some("fts5"),
-            Some("experience"),
-            Some(&["search".into()]),
-            Some("active"),
-            "updated_at",
-            20,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("fts5"),
+            category: Some("experience"),
+            tags: Some(&["search".into()]),
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 20,
+            offset: 0,
+        })
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "fts bir");
     assert!(hits[0].summary.chars().count() <= 240);
     let page = engine
-        .search_memory(
-            Some("fts5"),
-            Some("experience"),
-            None,
-            Some("active"),
-            "updated_at",
-            1,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("fts5"),
+            category: Some("experience"),
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 1,
+            offset: 0,
+        })
         .unwrap();
     let page2 = engine
-        .search_memory(
-            Some("fts5"),
-            Some("experience"),
-            None,
-            Some("active"),
-            "updated_at",
-            1,
-            1,
-        )
+        .search_memory(SearchMemory {
+            query: Some("fts5"),
+            category: Some("experience"),
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 1,
+            offset: 1,
+        })
         .unwrap();
     assert_eq!(page.len(), 1);
     assert_eq!(page2.len(), 1);
     assert_ne!(page[0].memory_id, page2[0].memory_id);
     let ranked = engine
-        .search_memory(
-            Some("fts5"),
-            Some("experience"),
-            None,
-            Some("active"),
-            "importance",
-            20,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("fts5"),
+            category: Some("experience"),
+            tags: None,
+            status: Some("active"),
+            sort_by: "importance",
+            limit: 20,
+            offset: 0,
+        })
         .unwrap();
     assert!(ranked[0].importance >= ranked[1].importance);
 
@@ -450,15 +475,15 @@ fn security_path_sql_and_secrets() {
         Some("mem-safe-1"),
     );
     let hits = engine
-        .search_memory(
-            Some("'; DROP TABLE memories; --"),
-            None,
-            None,
-            Some("active"),
-            "updated_at",
-            20,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("'; DROP TABLE memories; --"),
+            category: None,
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 20,
+            offset: 0,
+        })
         .unwrap();
     assert!(hits.is_empty() || hits.iter().all(|hit| hit.memory_id != "missing"));
     assert_eq!(
@@ -469,32 +494,32 @@ fn security_path_sql_and_secrets() {
         "guvenli"
     );
     assert!(engine
-        .create_memory(
-            "user",
-            "hesap",
-            "password=super-secret-value",
-            &[],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "active"
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "hesap",
+            content: "password=super-secret-value",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active"
+        })
         .is_err());
     let uncertain = engine
-        .create_memory(
-            "user",
-            "not",
-            "kullanici password alanini sonra dolduracak",
-            &[],
-            "test",
-            0.5,
-            50,
-            None,
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "user",
+            title: "not",
+            content: "kullanici password alanini sonra dolduracak",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: None,
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     assert_eq!(uncertain.metadata["sensitivity"], "uncertain");
 }
@@ -503,18 +528,18 @@ fn security_path_sql_and_secrets() {
 fn skill_lifecycle_and_experience_not_skill() {
     let engine = MemoryEngine::open(temp_root()).unwrap();
     let skill = engine
-        .create_memory(
-            "skill",
-            "hash dogrulama",
-            "dosya hash kontrolu",
-            &[],
-            "test",
-            0.5,
-            50,
-            Some(&json!({"skill_lifecycle": "candidate"})),
-            None,
-            "active",
-        )
+        .create_memory(CreateMemory {
+            category: "skill",
+            title: "hash dogrulama",
+            content: "dosya hash kontrolu",
+            tags: &[],
+            source: "test",
+            confidence: 0.5,
+            importance: 50,
+            metadata: Some(&json!({"skill_lifecycle": "candidate"})),
+            memory_id: None,
+            status: "active",
+        })
         .unwrap();
     assert!(engine
         .transition_skill(&skill.memory_id, "active", None)
@@ -534,16 +559,16 @@ fn skill_lifecycle_and_experience_not_skill() {
     assert_eq!(active.metadata["skill_lifecycle"], "active");
 
     let failure = engine
-        .record_experience_failure(
-            "gateway denemesi",
-            "timeout",
-            &["observe.status".into()],
-            "yanlis varsayim",
-            "yeniden dene",
-            "basarisiz",
-            "once durumu dogrula",
-            "task",
-        )
+        .record_experience_failure(ExperienceFailure {
+            title: "gateway denemesi",
+            error: "timeout",
+            tools_used: &["observe.status".into()],
+            cause: "yanlis varsayim",
+            attempted_solution: "yeniden dene",
+            outcome: "basarisiz",
+            lesson: "once durumu dogrula",
+            source: "task",
+        })
         .unwrap();
     let success = engine
         .record_experience_success(
@@ -585,15 +610,15 @@ fn python_database_roundtrip_read() {
     let loaded = engine.get_memory("mem-py-1", false, false).unwrap();
     assert_eq!(loaded.content, "rustokuma");
     let hits = engine
-        .search_memory(
-            Some("rustokuma"),
-            Some("user"),
-            None,
-            Some("active"),
-            "updated_at",
-            10,
-            0,
-        )
+        .search_memory(SearchMemory {
+            query: Some("rustokuma"),
+            category: Some("user"),
+            tags: None,
+            status: Some("active"),
+            sort_by: "updated_at",
+            limit: 10,
+            offset: 0,
+        })
         .unwrap();
     assert_eq!(hits.len(), 1);
 }

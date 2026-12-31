@@ -454,15 +454,15 @@ impl MaratonCore {
         calls
             .iter()
             .map(|call| {
-                self.gateway.prepare_call(
-                    &call.tool_id,
-                    &call.arguments,
-                    granted_permissions.clone(),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
+                self.gateway.prepare_call(maraton_tools::PrepareCall {
+                    tool_id: &call.tool_id,
+                    arguments: &call.arguments,
+                    granted_permissions: granted_permissions.clone(),
+                    approval_id: None,
+                    requested_risk_level: None,
+                    raw_model_text: None,
+                    policy_scope: None,
+                })
             })
             .collect()
     }

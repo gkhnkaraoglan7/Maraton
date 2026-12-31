@@ -1,5 +1,5 @@
 use crate::errors::MemoryError;
-use crate::models::{MemoryCategory, MemoryRecord, MemoryStatus, SearchHit};
+use crate::models::{MemoryCategory, MemoryRecord, MemoryStatus, SearchHit, SearchMemory};
 use crate::schema::check_integrity;
 use crate::validation::{
     fts_query, require_category, require_memory_id, require_status, require_tags,
@@ -15,17 +15,19 @@ const SORT_COLUMNS: [(&str, &str); 4] = [
     ("updated_at", "updated_at DESC"),
 ];
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn search_memory_on(
     connection: &Connection,
-    query: Option<&str>,
-    category: Option<&str>,
-    tags: Option<&[String]>,
-    status: Option<&str>,
-    sort_by: &str,
-    limit: i64,
-    offset: i64,
+    request: SearchMemory<'_>,
 ) -> Result<Vec<SearchHit>, MemoryError> {
+    let SearchMemory {
+        query,
+        category,
+        tags,
+        status,
+        sort_by,
+        limit,
+        offset,
+    } = request;
     let Some((_, order)) = SORT_COLUMNS.iter().find(|(name, _)| *name == sort_by) else {
         return Err(MemoryError::validation("geçersiz sıralama"));
     };
@@ -120,13 +122,15 @@ pub(crate) fn list_memories_on(
 ) -> Result<Vec<MemoryRecord>, MemoryError> {
     let hits = search_memory_on(
         connection,
-        None,
-        category,
-        None,
-        status,
-        "updated_at",
-        limit.min(100),
-        offset,
+        SearchMemory {
+            query: None,
+            category,
+            tags: None,
+            status,
+            sort_by: "updated_at",
+            limit: limit.min(100),
+            offset,
+        },
     )?;
     let mut records = Vec::new();
     for hit in hits {

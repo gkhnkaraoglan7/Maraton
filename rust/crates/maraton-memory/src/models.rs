@@ -191,3 +191,53 @@ pub struct ImportReport {
     pub rejected: Vec<String>,
     pub message: String,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct CreateMemory<'a> {
+    pub category: &'a str,
+    pub title: &'a str,
+    pub content: &'a str,
+    pub tags: &'a [String],
+    pub source: &'a str,
+    pub confidence: f64,
+    pub importance: i64,
+    pub metadata: Option<&'a Value>,
+    pub memory_id: Option<&'a str>,
+    pub status: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UpdateMemory<'a> {
+    pub memory_id: &'a str,
+    pub title: Option<&'a str>,
+    pub content: Option<&'a str>,
+    pub tags: Option<&'a [String]>,
+    pub source: Option<&'a str>,
+    pub confidence: Option<f64>,
+    pub importance: Option<i64>,
+    pub metadata: Option<&'a Value>,
+    pub status: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SearchMemory<'a> {
+    pub query: Option<&'a str>,
+    pub category: Option<&'a str>,
+    pub tags: Option<&'a [String]>,
+    pub status: Option<&'a str>,
+    pub sort_by: &'a str,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExperienceFailure<'a> {
+    pub title: &'a str,
+    pub error: &'a str,
+    pub tools_used: &'a [String],
+    pub cause: &'a str,
+    pub attempted_solution: &'a str,
+    pub outcome: &'a str,
+    pub lesson: &'a str,
+    pub source: &'a str,
+}
