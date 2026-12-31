@@ -581,6 +581,38 @@ mod tests {
     }
 
     #[test]
+    fn exact_limit_file_collects_full_hash() {
+        let _guard = HookGuard;
+        let root = temp_root("exact-limit");
+        let payload = vec![3u8; 64];
+        fs::write(root.join("exact.bin"), &payload).unwrap();
+        let collector = FileEvidenceCollector::new(root);
+        let evidence = collector.collect("task-1", "exact.bin").unwrap();
+        assert_eq!(evidence.content_hash, sha256_hex(&payload));
+        assert_eq!(
+            evidence
+                .metadata
+                .get("size_bytes")
+                .and_then(|value| value.as_u64()),
+            Some(payload.len() as u64)
+        );
+    }
+
+    #[test]
+    fn collector_hash_matches_all_file_bytes() {
+        let _guard = HookGuard;
+        let root = temp_root("full-hash");
+        let payload: Vec<u8> = (0..12_000).map(|i| (i % 199) as u8).collect();
+        fs::write(root.join("full.bin"), &payload).unwrap();
+        let collector = FileEvidenceCollector::new(root.clone());
+        let evidence = collector.collect("task-1", "full.bin").unwrap();
+        let disk = fs::read(root.join("full.bin")).unwrap();
+        assert_eq!(disk, payload);
+        assert_eq!(evidence.content_hash, sha256_hex(&disk));
+        assert_eq!(evidence.content_hash, sha256_hex(&payload));
+    }
+
+    #[test]
     fn oversized_file_is_rejected() {
         let _guard = HookGuard;
         let root = temp_root("oversize");

@@ -262,9 +262,24 @@ pub fn reject_hardlink_on_file(file: &File) -> Result<NodeStat, String> {
 }
 
 pub fn read_file_bytes(file: &mut File, limit: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = vec![0u8; limit + 1];
-    let read = file.read(&mut bytes).map_err(|err| err.to_string())?;
-    bytes.truncate(read);
+    read_bytes_limited(file, limit)
+}
+
+pub fn read_bytes_limited<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, String> {
+    let cap = limit
+        .checked_add(1)
+        .ok_or_else(|| "okuma sınırı geçersiz".to_string())?;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 8192];
+    while bytes.len() < cap {
+        let want = (cap - bytes.len()).min(buf.len());
+        match reader.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
     Ok(bytes)
 }
 
@@ -1024,5 +1039,121 @@ mod tests {
             let root = temp_root("linux-ok");
             assert!(ProjectScope::new(&root).is_ok());
         }
+    }
+
+    struct ChunkedReader {
+        data: Vec<u8>,
+        pos: usize,
+        chunk: usize,
+        interrupts_left: usize,
+        fail_after: Option<usize>,
+        reads: usize,
+    }
+
+    impl ChunkedReader {
+        fn new(data: &[u8], chunk: usize) -> Self {
+            Self {
+                data: data.to_vec(),
+                pos: 0,
+                chunk,
+                interrupts_left: 0,
+                fail_after: None,
+                reads: 0,
+            }
+        }
+    }
+
+    impl Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.interrupts_left > 0 {
+                self.interrupts_left -= 1;
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            if self.fail_after.is_some_and(|limit| self.pos >= limit) {
+                return Err(std::io::Error::other("kontrollü okuma hatası"));
+            }
+            if self.pos >= self.data.len() || buf.is_empty() {
+                return Ok(0);
+            }
+            let mut take = self.chunk.min(buf.len()).min(self.data.len() - self.pos);
+            if let Some(limit) = self.fail_after {
+                take = take.min(limit.saturating_sub(self.pos));
+                if take == 0 {
+                    return Err(std::io::Error::other("kontrollü okuma hatası"));
+                }
+            }
+            buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+            self.pos += take;
+            self.reads += 1;
+            Ok(take)
+        }
+    }
+
+    #[test]
+    fn short_reads_continue_until_eof() {
+        let payload = b"kisa-okuma-kaniti-0123456789";
+        let mut reader = ChunkedReader::new(payload, 3);
+        let bytes = read_bytes_limited(&mut reader, 64).expect("kısa okumalar birleşmeli");
+        assert_eq!(bytes, payload);
+        assert!(
+            reader.reads > 1,
+            "kontrollü okuyucu birden fazla kısa okuma üretmeli"
+        );
+        assert_eq!(reader.pos, payload.len());
+    }
+
+    #[test]
+    fn interrupted_reads_are_retried() {
+        let payload = b"interrupt-sonrasi";
+        let mut reader = ChunkedReader::new(payload, 4);
+        reader.interrupts_left = 2;
+        let bytes = read_bytes_limited(&mut reader, 64).expect("Interrupted yeniden denenmeli");
+        assert_eq!(bytes, payload);
+    }
+
+    #[test]
+    fn read_error_does_not_return_partial_success() {
+        let mut reader = ChunkedReader::new(b"abcdef", 2);
+        reader.fail_after = Some(2);
+        let err = read_bytes_limited(&mut reader, 64).unwrap_err();
+        assert!(
+            err.contains("kontrollü okuma hatası") || err.contains("okuma"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn disk_file_is_read_fully_until_eof() {
+        let root = temp_root("full-read");
+        let payload: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
+        fs::write(root.join("full.bin"), &payload).unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        let (mut file, _, _) = scope.open_regular_file("full.bin").unwrap();
+        let bytes = read_file_bytes(&mut file, payload.len()).unwrap();
+        assert_eq!(bytes, payload);
+    }
+
+    #[test]
+    fn exact_limit_file_is_accepted() {
+        let root = temp_root("exact-limit");
+        let payload = vec![7u8; 32];
+        fs::write(root.join("exact.bin"), &payload).unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        let (mut file, _, _) = scope.open_regular_file("exact.bin").unwrap();
+        let bytes = read_file_bytes(&mut file, 32).unwrap();
+        assert_eq!(bytes.len(), 32);
+        assert_eq!(bytes, payload);
+    }
+
+    #[test]
+    fn limit_plus_one_file_exceeds_limit() {
+        let root = temp_root("over-limit");
+        let payload = vec![9u8; 33];
+        fs::write(root.join("over.bin"), &payload).unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        let (mut file, _, _) = scope.open_regular_file("over.bin").unwrap();
+        let bytes = read_file_bytes(&mut file, 32).unwrap();
+        assert_eq!(bytes.len(), 33);
+        assert!(bytes.len() > 32);
     }
 }
