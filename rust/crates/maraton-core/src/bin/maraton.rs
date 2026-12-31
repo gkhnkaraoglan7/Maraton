@@ -53,9 +53,49 @@ async fn run() -> Result<ExitCode, String> {
                 let digest = args.next().ok_or("--verify-sha256 değeri gerekli")?;
                 verify_rules.push(parse_file_verify_rule(&relative_path, &digest)?);
             }
+            "--verify-command-exit" => {
+                let raw = args.next().ok_or("--verify-command-exit değeri gerekli")?;
+                let expected_exit_code = raw
+                    .parse::<i32>()
+                    .map_err(|_| "--verify-command-exit tamsayı olmalıdır".to_string())?;
+                verify_rules.push(VerificationRule::CommandOutput {
+                    expected_exit_code,
+                    stdout_contains: None,
+                });
+            }
+            "--verify-command-stdout" => {
+                let stdout_contains = args
+                    .next()
+                    .ok_or("--verify-command-stdout değeri gerekli")?;
+                if stdout_contains.trim().is_empty() {
+                    return Err("--verify-command-stdout boş olamaz".into());
+                }
+                let expected_exit_code =
+                    match verify_rules.last() {
+                        Some(VerificationRule::CommandOutput {
+                            expected_exit_code, ..
+                        }) => *expected_exit_code,
+                        _ => return Err(
+                            "--verify-command-stdout için önce --verify-command-exit verilmelidir"
+                                .into(),
+                        ),
+                    };
+                verify_rules.pop();
+                verify_rules.push(VerificationRule::CommandOutput {
+                    expected_exit_code,
+                    stdout_contains: Some(stdout_contains),
+                });
+            }
+            "--verify-url" => {
+                let expected_url = args.next().ok_or("--verify-url değeri gerekli")?;
+                if expected_url.trim().is_empty() {
+                    return Err("--verify-url boş olamaz".into());
+                }
+                verify_rules.push(VerificationRule::BrowserSnapshot { expected_url });
+            }
             "--help" | "-h" => {
                 println!(
-                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--verify-file <göreli-yol> --verify-sha256 <sha256>]..."
+                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>]..."
                 );
                 return Ok(ExitCode::SUCCESS);
             }

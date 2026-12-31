@@ -665,10 +665,46 @@ async fn write_preview_produces_diff_without_changing_file() {
 }
 
 #[tokio::test]
+async fn write_without_preview_is_denied() {
+    let root = temp_root("write-no-preview");
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-1",
+                json!({"path": "out.txt", "content": "yazildi"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Denied);
+    assert_eq!(result.reason, "preview_required");
+    assert!(!result.handler_invoked);
+    assert!(!root.join("out.txt").exists());
+}
+
+#[tokio::test]
 async fn write_file_is_audited() {
     let root = temp_root("write-audit");
     let mut gateway = os_gateway(&root);
     enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let preview = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-preview",
+                json!({"path": "out.txt", "content": "yazildi", "preview": true}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(preview.status, ExecutionStatus::Succeeded);
     let result = gateway
         .invoke_call(
             request(
@@ -820,6 +856,19 @@ async fn project_write_inside_root_succeeds() {
     let root = temp_root("write-ok");
     let mut gateway = os_gateway(&root);
     enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let preview = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-preview",
+                json!({"path": "nested/out.txt", "content": "icerik", "preview": true}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(preview.status, ExecutionStatus::Succeeded);
     let result = gateway
         .invoke_call(
             request(

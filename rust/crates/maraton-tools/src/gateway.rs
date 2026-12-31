@@ -12,9 +12,9 @@ use crate::models::GatewayResult;
 use crate::registry::ToolRegistry;
 use crate::schema::validate_instance;
 use maraton_policy::{
-    build_audit_record, verify_approval, ApprovalProvider, AuditRecord, AuditSink, CallContext,
-    Decision, DenyAllApprovalProvider, InMemoryApprovalProvider, InMemoryAuditSink, PolicyEngine,
-    RiskLevel,
+    build_audit_record, hash_arguments, verify_approval, ApprovalProvider, AuditRecord, AuditSink,
+    CallContext, Decision, DenyAllApprovalProvider, InMemoryApprovalProvider, InMemoryAuditSink,
+    PolicyEngine, RiskLevel,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -44,6 +44,7 @@ pub struct ToolGateway {
     os_runtime: Option<std::sync::Arc<std::sync::Mutex<crate::terminal::TerminalRuntime>>>,
     browser_runtime:
         Option<std::sync::Arc<tokio::sync::Mutex<crate::browser_runtime::BrowserRuntime>>>,
+    preview_receipts: RefCell<HashSet<String>>,
 }
 
 pub trait ApprovalProviderMut: ApprovalProvider {
@@ -77,6 +78,7 @@ impl ToolGateway {
             execution_audit: None,
             os_runtime: None,
             browser_runtime: None,
+            preview_receipts: RefCell::new(HashSet::new()),
         }
     }
 
@@ -405,6 +407,11 @@ impl ToolGateway {
             return self.persist_or_fail(result);
         };
 
+        if let Some(denied) = self.deny_if_preview_required(&request, &prepared, &tool, &risk_level)
+        {
+            return self.persist_or_fail(denied);
+        }
+
         let Some(audit) = self.execution_audit.as_mut() else {
             let mut result = denied_execution(
                 &request,
@@ -419,7 +426,9 @@ impl ToolGateway {
             return result;
         };
 
-        self.executor
+        let preview_call = is_preview_call(&request.arguments);
+        let result = self
+            .executor
             .execute_prepared(
                 &request,
                 prepared,
@@ -429,7 +438,78 @@ impl ToolGateway {
                 approval_required,
                 approval_result,
             )
-            .await
+            .await;
+        if preview_call
+            && result.status == ExecutionStatus::Succeeded
+            && self.tool_requires_preview(&tool)
+        {
+            if let Ok(key) =
+                preview_receipt_key(&request.task_id, &request.tool_id, &request.arguments)
+            {
+                self.preview_receipts.borrow_mut().insert(key);
+            }
+        }
+        result
+    }
+
+    fn tool_requires_preview(&self, tool: &crate::models::ToolDefinition) -> bool {
+        let preview_required = self
+            .policy
+            .config()
+            .risks
+            .get(&tool.risk_level)
+            .is_some_and(|risk| risk.preview_required);
+        preview_required && tool.input_schema.pointer("/properties/preview").is_some()
+    }
+
+    fn deny_if_preview_required(
+        &self,
+        request: &InvokeRequest,
+        prepared: &GatewayResult,
+        tool: &crate::models::ToolDefinition,
+        risk_level: &str,
+    ) -> Option<ExecutionResult> {
+        if !self.tool_requires_preview(tool) || is_preview_call(&request.arguments) {
+            return None;
+        }
+        let Ok(key) = preview_receipt_key(&request.task_id, &request.tool_id, &request.arguments)
+        else {
+            let denied = GatewayResult {
+                status: "denied".into(),
+                tool_id: request.tool_id.clone(),
+                decision: Decision::Deny.as_str().into(),
+                reason: "preview_required".into(),
+                validated_arguments: prepared.validated_arguments.clone(),
+                approval_id: prepared.approval_id.clone(),
+                execution_performed: false,
+            };
+            return Some(denied_execution(
+                request,
+                denied,
+                risk_level.to_string(),
+                false,
+                "not_required",
+            ));
+        };
+        if self.preview_receipts.borrow().contains(&key) {
+            return None;
+        }
+        let denied = GatewayResult {
+            status: "denied".into(),
+            tool_id: request.tool_id.clone(),
+            decision: Decision::Deny.as_str().into(),
+            reason: "preview_required".into(),
+            validated_arguments: prepared.validated_arguments.clone(),
+            approval_id: prepared.approval_id.clone(),
+            execution_performed: false,
+        };
+        Some(denied_execution(
+            request,
+            denied,
+            risk_level.to_string(),
+            false,
+            "not_required",
+        ))
     }
 
     fn persist_or_fail(&mut self, mut result: ExecutionResult) -> ExecutionResult {
@@ -560,6 +640,22 @@ impl ToolGateway {
             .map(|tool| tool.risk_level.as_str().to_string())
             .unwrap_or_default()
     }
+}
+
+fn is_preview_call(arguments: &Value) -> bool {
+    arguments
+        .get("preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn preview_receipt_key(task_id: &str, tool_id: &str, arguments: &Value) -> Result<String, String> {
+    let mut stripped = arguments.clone();
+    if let Some(object) = stripped.as_object_mut() {
+        object.remove("preview");
+    }
+    let digest = hash_arguments(&stripped).map_err(|err| err.0)?;
+    Ok(format!("{task_id}:{tool_id}:{digest}"))
 }
 
 fn denied_execution(

@@ -325,18 +325,30 @@ impl MaratonCore {
             .map(|item| item.tool_id.clone())
             .collect();
         let status = task.status;
+        let verified_success = task.verified_success;
         let task_id_owned = task.id.clone();
         let final_answer = task.final_answer.clone();
         let error = task.error.clone();
         let _ = self.memory.with_writer(|engine| {
-            if status == TaskStatus::Completed {
+            if status == TaskStatus::Completed && verified_success {
                 let _ = engine.record_experience_success(
                     &format!("görev {}", task_id_owned),
                     "agent_loop",
-                    final_answer.as_deref().unwrap_or("completion_claim"),
+                    final_answer.as_deref().unwrap_or("verified_success"),
                     &format!("tools={}", tools.join(",")),
                     "agent_loop",
                 );
+            } else if status == TaskStatus::Completed {
+                let _ = engine.record_experience_failure(maraton_memory::ExperienceFailure {
+                    title: &format!("görev {}", task_id_owned),
+                    error: "completion_claim doğrulanmadı",
+                    tools_used: &tools,
+                    cause: "unverified_completion",
+                    attempted_solution: final_answer.as_deref().unwrap_or("completion_claim"),
+                    outcome: "unverified",
+                    lesson: "completion_claim verified_success değildir",
+                    source: "agent_loop",
+                });
             } else if status == TaskStatus::Failed {
                 let _ = engine.record_experience_failure(maraton_memory::ExperienceFailure {
                     title: &format!("görev {}", task_id_owned),

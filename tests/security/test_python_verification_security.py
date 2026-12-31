@@ -149,6 +149,25 @@ def test_missing_engine_and_external_json_are_fail_closed(tmp_path: Path) -> Non
     assert forged.status != VerificationStatus.VERIFIED
 
 
+def test_untrusted_library_path_is_rejected(tmp_path: Path, rust_verify_lib: Path) -> None:
+    copied = tmp_path / LIB_NAME
+    copied.write_bytes(rust_verify_lib.read_bytes())
+    root = tmp_path / "untrusted-lib"
+    root.mkdir()
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
+    engine = VerificationEngine.open(root, library=copied)
+    result = engine.verify(
+        VerificationRequest(
+            task_id="task-lib",
+            expected_result="x",
+            actual_result="y",
+            rules=[],
+        )
+    )
+    assert result.verified_success is False
+    assert result.status != VerificationStatus.VERIFIED
+
+
 def test_python_verify_package_cannot_bypass_with_os_or_subprocess() -> None:
     verify_root = ROOT / "src" / "maraton" / "verify"
     text = "\n".join(path.read_text(encoding="utf-8") for path in verify_root.glob("*.py"))

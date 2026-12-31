@@ -40,7 +40,10 @@ class VerificationEngine:
         self._allow_browser_loopback_for_tests = allow_browser_loopback_for_tests
         self._client = None
         if self._library is not None and self._library.is_file():
-            self._client = _RustClient(self._library)
+            try:
+                self._client = _RustClient(self._library)
+            except (FileNotFoundError, OSError, ValueError):
+                self._client = None
 
     @classmethod
     def open(
@@ -146,8 +149,14 @@ class _RustClient:
         path = Path(library) if library is not None else None
         if path is None or not path.is_file() or path.name != LIB_NAME:
             raise FileNotFoundError("Rust verify FFI kütüphanesi yok")
-        self._lib = ctypes.CDLL(str(path))
-        if not hasattr(self._lib, "maraton_verify_abi_version"):
+        resolved = path.resolve()
+        allowed_root = Path(__file__).resolve().parents[3] / "rust" / "target"
+        if allowed_root not in resolved.parents:
+            raise FileNotFoundError("Rust verify FFI kütüphanesi güvenilir derleme yolunda değil")
+        self._lib = ctypes.CDLL(str(resolved))
+        if not hasattr(self._lib, "maraton_verify_abi_version") or not hasattr(
+            self._lib, "maraton_verify_free"
+        ):
             raise FileNotFoundError("Rust verify FFI ABI sürümü yok")
         self._lib.maraton_verify_abi_version.argtypes = []
         self._lib.maraton_verify_abi_version.restype = ctypes.c_uint32
