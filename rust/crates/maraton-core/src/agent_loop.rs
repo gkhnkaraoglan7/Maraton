@@ -40,10 +40,13 @@ impl MaratonCore {
         Ok(())
     }
 
-    pub fn set_agent_limits(&mut self, limits: crate::limits::AgentLimits) {
-        if let Ok(limits) = limits.validate() {
-            self.agent_limits = limits;
-        }
+    pub fn set_agent_limits(
+        &mut self,
+        limits: crate::limits::AgentLimits,
+    ) -> Result<(), CoreError> {
+        let limits = limits.validate().map_err(CoreError::Task)?;
+        self.agent_limits = limits;
+        Ok(())
     }
 
     pub fn agent_limits(&self) -> crate::limits::AgentLimits {

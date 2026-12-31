@@ -372,7 +372,8 @@ async fn max_turns_stops_loop() {
     core.set_agent_limits(AgentLimits {
         max_turns: 2,
         ..AgentLimits::default()
-    });
+    })
+    .unwrap();
     let task_id = core.create_task("uzun plan").unwrap();
     let task = core
         .run_task(&task_id, HashSet::new(), &CancellationToken::default())
@@ -393,7 +394,8 @@ async fn task_timeout_stops_loop() {
         task_timeout_ms: 40,
         model_timeout_ms: 5_000,
         ..AgentLimits::default()
-    });
+    })
+    .unwrap();
     let task_id = core.create_task("zaman aşımı").unwrap();
     let task = core
         .run_task(&task_id, HashSet::new(), &CancellationToken::default())
@@ -413,7 +415,8 @@ async fn model_request_timeout_fails_task() {
         task_timeout_ms: 5_000,
         model_timeout_ms: 40,
         ..AgentLimits::default()
-    });
+    })
+    .unwrap();
     let task_id = core.create_task("model zaman aşımı").unwrap();
     let task = core
         .run_task(&task_id, HashSet::new(), &CancellationToken::default())
@@ -462,7 +465,8 @@ async fn repeated_same_decision_is_stopped() {
     core.set_agent_limits(AgentLimits {
         max_repeated_decisions: 2,
         ..AgentLimits::default()
-    });
+    })
+    .unwrap();
     let task_id = core.create_task("tekrar").unwrap();
     let task = core
         .run_task(&task_id, HashSet::new(), &CancellationToken::default())
@@ -609,4 +613,107 @@ fn agent_system_prompt_is_central_and_complete() {
     assert!(prompt.contains("araç"));
     assert!(prompt.contains("tamamlandı"));
     assert_eq!(prompt, maraton_core::agent_system_prompt());
+}
+
+fn assert_invalid_limits_are_rejected(name: &str, invalid: AgentLimits, expected_field: &str) {
+    let mut core = open_scripted(name, ScriptedModel::new(Vec::new()));
+    let previous = AgentLimits {
+        max_turns: 5,
+        task_timeout_ms: 9_000,
+        model_timeout_ms: 8_000,
+        max_repeated_decisions: 3,
+    };
+    core.set_agent_limits(previous).unwrap();
+    assert_eq!(core.agent_limits(), previous);
+
+    let err = core.set_agent_limits(invalid).unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains(expected_field),
+        "hata mesajı alanı belirtmeli: {message}"
+    );
+    assert_eq!(core.agent_limits(), previous);
+}
+
+#[test]
+fn set_agent_limits_rejects_zero_max_turns() {
+    assert_invalid_limits_are_rejected(
+        "limits-max-turns",
+        AgentLimits {
+            max_turns: 0,
+            ..AgentLimits::default()
+        },
+        "max_turns",
+    );
+}
+
+#[test]
+fn set_agent_limits_rejects_zero_task_timeout() {
+    assert_invalid_limits_are_rejected(
+        "limits-task-timeout",
+        AgentLimits {
+            task_timeout_ms: 0,
+            ..AgentLimits::default()
+        },
+        "task_timeout_ms",
+    );
+}
+
+#[test]
+fn set_agent_limits_rejects_zero_model_timeout() {
+    assert_invalid_limits_are_rejected(
+        "limits-model-timeout",
+        AgentLimits {
+            model_timeout_ms: 0,
+            ..AgentLimits::default()
+        },
+        "model_timeout_ms",
+    );
+}
+
+#[test]
+fn set_agent_limits_rejects_zero_repeated_decisions() {
+    assert_invalid_limits_are_rejected(
+        "limits-repeated",
+        AgentLimits {
+            max_repeated_decisions: 0,
+            ..AgentLimits::default()
+        },
+        "max_repeated_decisions",
+    );
+}
+
+#[test]
+fn set_agent_limits_keeps_previous_valid_configuration() {
+    let mut core = open_scripted("limits-keep", ScriptedModel::new(Vec::new()));
+    let previous = AgentLimits {
+        max_turns: 4,
+        task_timeout_ms: 7_000,
+        model_timeout_ms: 6_000,
+        max_repeated_decisions: 4,
+    };
+    core.set_agent_limits(previous).unwrap();
+    let err = core
+        .set_agent_limits(AgentLimits {
+            max_turns: 0,
+            task_timeout_ms: 0,
+            model_timeout_ms: 0,
+            max_repeated_decisions: 0,
+        })
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
+    assert_eq!(core.agent_limits(), previous);
+}
+
+#[test]
+fn set_agent_limits_applies_valid_configuration() {
+    let mut core = open_scripted("limits-apply", ScriptedModel::new(Vec::new()));
+    let next = AgentLimits {
+        max_turns: 3,
+        task_timeout_ms: 4_000,
+        model_timeout_ms: 3_000,
+        max_repeated_decisions: 5,
+    };
+    core.set_agent_limits(next).unwrap();
+    assert_eq!(core.agent_limits(), next);
 }
