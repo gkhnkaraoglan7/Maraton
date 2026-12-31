@@ -213,7 +213,7 @@ Canlı Qwen3.5-9B ile Agent Loop A–H senaryoları çalıştırılmıştır. Mo
 
 Verification Engine: Faz 8 geliştirme aşamasında.
 
-Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Collector kimliği string'i tek başına güven vermez. Komut kanıtı Gateway makbuzu ve execution audit eşleşmesi olmadan güven kazanmaz.
+Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Collector kimliği string'i tek başına güven vermez. Komut kanıtı Gateway makbuzu, execution audit eşleşmesi ve payload SHA-256 receipt bağı olmadan güven kazanmaz. Migration eski command kayıtlarını otomatik güvenilir yapmaz.
 
 Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
 - Shell çalıştırma; komut kanıtı executable + argv yürütmesinden gelir

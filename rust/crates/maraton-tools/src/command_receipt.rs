@@ -46,6 +46,9 @@ impl CommandExecutionReceipt {
         if !audit_matched {
             return Err("execution audit kaydı makbuzla eşleşmiyor".into());
         }
+        if result.idempotency_result == "replayed" {
+            return Err("idempotency replay yeni komut kanıtı üretemez".into());
+        }
         if matches!(
             result.status,
             ExecutionStatus::Denied | ExecutionStatus::Pending | ExecutionStatus::Running

@@ -124,6 +124,52 @@ fn evidence_db(root: &Path) -> PathBuf {
         .join("maraton_evidence.sqlite3")
 }
 
+fn execution_db(root: &Path) -> PathBuf {
+    root.join("execution")
+        .join("index")
+        .join("maraton_execution.sqlite3")
+}
+
+fn rewrite_payload(root: &Path, evidence_id: &str, mutate: impl FnOnce(&mut serde_json::Value)) {
+    let conn = Connection::open(evidence_db(root)).unwrap();
+    let content: String = conn
+        .query_row(
+            "SELECT content FROM evidence WHERE evidence_id = ?1",
+            params![evidence_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut payload: serde_json::Value = serde_json::from_str(&content).unwrap();
+    mutate(&mut payload);
+    if let Some(stdout) = payload.get("stdout").and_then(|value| value.as_str()) {
+        payload["stdout_hash"] = json!(sha256_hex(stdout.as_bytes()));
+    }
+    if let Some(stderr) = payload.get("stderr").and_then(|value| value.as_str()) {
+        payload["stderr_hash"] = json!(sha256_hex(stderr.as_bytes()));
+    }
+    let rewritten = serde_json::to_string(&payload).unwrap();
+    conn.execute(
+        "UPDATE evidence SET content = ?1, content_hash = ?2 WHERE evidence_id = ?3",
+        params![rewritten, sha256_hex(rewritten.as_bytes()), evidence_id],
+    )
+    .unwrap();
+}
+
+async fn collect_pwd(root: &Path, task_id: &str) -> (String, String) {
+    let mut gateway = os_gateway(root);
+    let result = run_command(
+        &mut gateway,
+        task_id,
+        "call-pwd",
+        json!({"executable": "pwd"}),
+        &ExecutionCancel::new(),
+    )
+    .await;
+    let mut engine = VerificationEngine::open_with_file_scope(root, root).unwrap();
+    let evidence = collect_from_execution(&mut engine, &gateway, &result);
+    (evidence.evidence_id, result.execution_id)
+}
+
 #[tokio::test]
 async fn real_successful_command_verifies() {
     let root = temp_root("ok");
@@ -521,4 +567,411 @@ async fn audit_record_matches_evidence_execution_id() {
     assert_eq!(evidence.metadata["task_id"].as_str(), Some("task-audit"));
     let verified = verify_command(&mut engine, "task-audit", command_rule(0, None));
     assert_eq!(verified.status, VerificationStatus::Verified);
+}
+
+#[tokio::test]
+async fn persisted_command_evidence_reverifies_after_restart() {
+    let root = temp_root("restart");
+    collect_pwd(&root, "task-restart").await;
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-restart", command_rule(0, Some("/")));
+    assert_eq!(verified.status, VerificationStatus::Verified);
+    assert!(verified.verified_success);
+}
+
+#[tokio::test]
+async fn rewritten_payload_and_content_hash_cannot_verify() {
+    let root = temp_root("rewrite-payload");
+    let (evidence_id, _) = collect_pwd(&root, "task-rewrite").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["stdout"] = json!("/tampered-path\n");
+        payload["exit_code"] = json!(0);
+    });
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(
+        &mut engine,
+        "task-rewrite",
+        command_rule(0, Some("/tampered-path")),
+    );
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn rewritten_stdout_and_stdout_hash_cannot_verify() {
+    let root = temp_root("rewrite-stdout");
+    let (evidence_id, _) = collect_pwd(&root, "task-stdout").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["stdout"] = json!("/sahte-stdout\n");
+    });
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(
+        &mut engine,
+        "task-stdout",
+        command_rule(0, Some("/sahte-stdout")),
+    );
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn rewritten_stderr_and_stderr_hash_cannot_verify() {
+    let root = temp_root("rewrite-stderr");
+    let (evidence_id, _) = collect_pwd(&root, "task-stderr").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["stderr"] = json!("sahte-stderr\n");
+    });
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-stderr", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn rewritten_argv_hash_cannot_verify() {
+    let root = temp_root("rewrite-argv");
+    let (evidence_id, _) = collect_pwd(&root, "task-argv").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["argv_hash"] =
+            json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    });
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-argv", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn rewritten_execution_id_cannot_verify() {
+    let root = temp_root("rewrite-exec");
+    let (evidence_id, _) = collect_pwd(&root, "task-exec").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["execution_id"] = json!("ex-forged-execution");
+    });
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-exec", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn rewritten_task_id_cannot_verify() {
+    let root = temp_root("rewrite-task");
+    let (evidence_id, _) = collect_pwd(&root, "task-orig").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["task_id"] = json!("task-other");
+    });
+    let conn = Connection::open(evidence_db(&root)).unwrap();
+    conn.execute(
+        "UPDATE evidence SET task_id = ?1 WHERE evidence_id = ?2",
+        params!["task-other", evidence_id],
+    )
+    .unwrap();
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-other", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn evidence_without_audit_record_cannot_verify() {
+    let root = temp_root("no-audit");
+    collect_pwd(&root, "task-no-audit").await;
+    let conn = Connection::open(execution_db(&root)).unwrap();
+    conn.execute("DELETE FROM tool_execution_audit", [])
+        .unwrap();
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-no-audit", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn mismatched_audit_payload_digest_cannot_verify() {
+    let root = temp_root("digest-mismatch");
+    collect_pwd(&root, "task-digest").await;
+    let conn = Connection::open(execution_db(&root)).unwrap();
+    let updated = conn.execute(
+        "UPDATE command_execution_receipt SET payload_sha256 = ?1",
+        params![sha256_hex(b"baska-payload")],
+    );
+    assert!(
+        updated.is_ok(),
+        "audit payload özeti kalıcı kayıtta tutulmalı"
+    );
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-digest", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn handler_invoked_false_cannot_verify() {
+    let root = temp_root("handler-false");
+    collect_pwd(&root, "task-handler").await;
+    let conn = Connection::open(execution_db(&root)).unwrap();
+    conn.execute("UPDATE tool_execution_audit SET handler_invoked = 0", [])
+        .unwrap();
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-handler", command_rule(0, Some("/")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn idempotent_replay_cannot_mint_new_command_evidence() {
+    let root = temp_root("replay");
+    let mut gateway = os_gateway(&root);
+    let first = run_command(
+        &mut gateway,
+        "task-replay",
+        "call-1",
+        json!({"executable": "pwd"}),
+        &ExecutionCancel::new(),
+    )
+    .await;
+    let replay = run_command(
+        &mut gateway,
+        "task-replay",
+        "call-2",
+        json!({"executable": "pwd"}),
+        &ExecutionCancel::new(),
+    )
+    .await;
+    assert_eq!(replay.idempotency_result, "replayed");
+    assert!(!replay.handler_invoked);
+    assert_ne!(replay.execution_id, first.execution_id);
+    assert!(gateway.issue_command_receipt(&replay).is_err());
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    collect_from_execution(&mut engine, &gateway, &first);
+    let listed = engine.list_task_evidence("task-replay").unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].metadata["execution_id"].as_str(),
+        Some(first.execution_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn timeout_cancellation_and_uncertain_cannot_verify() {
+    let root = temp_root("term-states");
+    let helper = compile_helper(
+        &root,
+        "maraton-test-sleep",
+        r#"
+#include <unistd.h>
+int main(void) { sleep(30); return 0; }
+"#,
+    );
+    let mut gateway = os_gateway(&root);
+    allow(&gateway, "maraton-test-sleep", helper);
+
+    let timeout = run_command(
+        &mut gateway,
+        "task-term",
+        "call-timeout",
+        json!({"executable": "maraton-test-sleep", "timeout_ms": 200}),
+        &ExecutionCancel::new(),
+    )
+    .await;
+    assert_eq!(timeout.status, ExecutionStatus::TimedOut);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    if let Ok(receipt) = gateway.issue_command_receipt(&timeout) {
+        let _ = engine.collect_command(&receipt);
+    }
+    let timeout_verified = verify_command(&mut engine, "task-term", command_rule(0, None));
+    assert_ne!(timeout_verified.status, VerificationStatus::Verified);
+
+    let cancel = ExecutionCancel::new();
+    let cancel_clone = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        cancel_clone.cancel();
+    });
+    let cancelled = run_command(
+        &mut gateway,
+        "task-term-cancel",
+        "call-cancel",
+        json!({"executable": "maraton-test-sleep", "timeout_ms": 5000}),
+        &cancel,
+    )
+    .await;
+    assert_eq!(cancelled.status, ExecutionStatus::Cancelled);
+    if let Ok(receipt) = gateway.issue_command_receipt(&cancelled) {
+        let evidence = engine.collect_command(&receipt).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(evidence.content.as_deref().unwrap()).unwrap();
+        assert_eq!(payload["cancelled"], true);
+    }
+    let cancel_verified = verify_command(&mut engine, "task-term-cancel", command_rule(0, None));
+    assert_ne!(cancel_verified.status, VerificationStatus::Verified);
+
+    let (evidence_id, _) = collect_pwd(&root, "task-uncertain").await;
+    rewrite_payload(&root, &evidence_id, |payload| {
+        payload["termination"] = json!("uncertain");
+        payload["execution_status"] = json!("failed");
+        payload["timed_out"] = json!(false);
+        payload["cancelled"] = json!(false);
+    });
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let uncertain = verify_command(&mut engine, "task-uncertain", command_rule(0, Some("/")));
+    assert_ne!(uncertain.status, VerificationStatus::Verified);
+    assert!(!uncertain.verified_success);
+}
+
+#[tokio::test]
+async fn external_json_evidence_stays_untrusted_after_reload() {
+    let root = temp_root("json-reload");
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let payload = r#"{"task_id":"task-json-reload","execution_id":"ex-forged","tool_id":"terminal.run","executable":"pwd","argv_hash":"00","exit_code":0,"stdout":"/tmp","stderr":"","stdout_hash":"00","stderr_hash":"00","stdout_truncated":false,"stderr_truncated":false,"started_at":"2026-12-31T00:00:00.000Z","finished_at":"2026-12-31T00:00:00.001Z","timed_out":false,"cancelled":false}"#;
+    let forged: Evidence = serde_json::from_value(json!({
+        "evidence_id": "ev-forged-reload",
+        "task_id": "task-json-reload",
+        "evidence_type": "CommandOutput",
+        "source": "terminal.run",
+        "collected_at": "2026-12-31T00:00:00.000Z",
+        "content": payload,
+        "content_ref": null,
+        "content_hash": sha256_hex(payload.as_bytes()),
+        "metadata": {"execution_id": "ex-forged"},
+        "collector_id": "command-evidence-collector",
+        "integrity_status": "Intact"
+    }))
+    .unwrap();
+    assert!(engine.ingest_evidence(forged).is_err());
+    drop(engine);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(
+        &mut engine,
+        "task-json-reload",
+        command_rule(0, Some("/tmp")),
+    );
+    assert_eq!(verified.status, VerificationStatus::NotImplemented);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn legacy_migration_command_records_do_not_gain_trust() {
+    let root = temp_root("legacy");
+    {
+        let _engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+        let _gateway = os_gateway(&root);
+    }
+    let payload = r#"{"exit_code":0,"stdout":"/legacy","stderr":""}"#;
+    let conn = Connection::open(evidence_db(&root)).unwrap();
+    conn.execute(
+        "INSERT INTO evidence (
+            evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+            content_hash, metadata_json, collector_id, integrity_status, provenance
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            "ev-legacy-cmd",
+            "task-legacy",
+            "command_output",
+            "stored-command-output",
+            "2026-12-31T00:00:00.000Z",
+            payload,
+            Option::<String>::None,
+            sha256_hex(payload.as_bytes()),
+            "{}",
+            "stored-command-evidence",
+            "intact",
+            "stored-command-collector"
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(&mut engine, "task-legacy", command_rule(0, Some("/legacy")));
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
+}
+
+#[tokio::test]
+async fn partial_audit_or_evidence_write_cannot_verify() {
+    let root = temp_root("partial");
+    collect_pwd(&root, "task-partial-evidence").await;
+    let conn = Connection::open(evidence_db(&root)).unwrap();
+    conn.execute("DELETE FROM evidence", []).unwrap();
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let missing_evidence = verify_command(
+        &mut engine,
+        "task-partial-evidence",
+        command_rule(0, Some("/")),
+    );
+    assert_ne!(missing_evidence.status, VerificationStatus::Verified);
+
+    collect_pwd(&root, "task-partial-receipt").await;
+    let conn = Connection::open(execution_db(&root)).unwrap();
+    let deleted = conn.execute("DELETE FROM command_execution_receipt", []);
+    assert!(
+        deleted.is_ok(),
+        "command receipt kaydı olmadan bağ kurulamaz"
+    );
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let missing_receipt = verify_command(
+        &mut engine,
+        "task-partial-receipt",
+        command_rule(0, Some("/")),
+    );
+    assert_ne!(missing_receipt.status, VerificationStatus::Verified);
+    assert!(!missing_receipt.verified_success);
+}
+
+#[tokio::test]
+async fn second_evidence_with_different_payload_for_same_execution_is_rejected() {
+    let root = temp_root("second-payload");
+    let mut gateway = os_gateway(&root);
+    let result = run_command(
+        &mut gateway,
+        "task-second",
+        "call-second",
+        json!({"executable": "pwd"}),
+        &ExecutionCancel::new(),
+    )
+    .await;
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let evidence = collect_from_execution(&mut engine, &gateway, &result);
+    let conn = Connection::open(evidence_db(&root)).unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(evidence.content.as_deref().unwrap()).unwrap();
+    payload["stdout"] = json!("/ikinci-payload\n");
+    payload["stdout_hash"] = json!(sha256_hex(b"/ikinci-payload\n"));
+    let rewritten = serde_json::to_string(&payload).unwrap();
+    conn.execute(
+        "INSERT INTO evidence (
+            evidence_id, task_id, evidence_type, source, collected_at, content, content_ref,
+            content_hash, metadata_json, collector_id, integrity_status, provenance
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            "ev-second-payload",
+            "task-second",
+            "command_output",
+            "terminal.run",
+            "2026-12-31T00:00:00.000Z",
+            rewritten,
+            Option::<String>::None,
+            sha256_hex(rewritten.as_bytes()),
+            evidence.metadata.to_string(),
+            "command-evidence-collector",
+            "intact",
+            "command-collector"
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let mut engine = VerificationEngine::open_with_file_scope(&root, &root).unwrap();
+    let verified = verify_command(
+        &mut engine,
+        "task-second",
+        command_rule(0, Some("/ikinci-payload")),
+    );
+    assert_ne!(verified.status, VerificationStatus::Verified);
+    assert!(!verified.verified_success);
 }

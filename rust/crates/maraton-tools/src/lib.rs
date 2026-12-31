@@ -21,8 +21,9 @@ mod terminal;
 pub mod test_handlers;
 
 pub use audit_store::{
-    ExecutionAuditError, ExecutionAuditRecord, ExecutionAuditStore, FailingExecutionAuditStore,
-    ReservationAttempt, SqliteExecutionAuditStore, StoredIdempotency, EXECUTION_SCHEMA_VERSION,
+    CommandReceiptBinding, ExecutionAuditError, ExecutionAuditRecord, ExecutionAuditStore,
+    FailingExecutionAuditStore, ReservationAttempt, SqliteExecutionAuditStore, StoredIdempotency,
+    EXECUTION_SCHEMA_VERSION,
 };
 pub use browser_catalog::install_browser_catalog;
 pub use browser_policy::{validate_navigation_url, UrlPolicy};

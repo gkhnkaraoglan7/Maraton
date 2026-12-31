@@ -193,6 +193,8 @@ impl ToolGateway {
                 && record.task_id == result.task_id
                 && record.tool_id == result.tool_id
                 && record.handler_invoked
+                && record.execution_status == result.status.as_str()
+                && record.idempotency_result != "replayed"
         });
         let recorded = self
             .recorded_command_outcome(&result.execution_id)

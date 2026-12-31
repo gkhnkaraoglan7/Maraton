@@ -11,7 +11,7 @@ use crate::types::{
     trusted_collector, untrusted_source, Evidence, EvidenceType, IntegrityStatus,
     VerificationRequest, VerificationResult, VerificationRule, VerificationStatus,
 };
-use maraton_tools::{ExecutionAuditStore, SqliteExecutionAuditStore};
+use maraton_tools::{CommandReceiptBinding, ExecutionAuditStore, SqliteExecutionAuditStore};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -63,6 +63,7 @@ impl VerificationEngine {
     ) -> Result<Evidence, VerificationError> {
         match self.command_collector.collect_from_receipt(receipt) {
             Ok(evidence) => {
+                self.bind_command_receipt(receipt, &evidence)?;
                 self.revalidate_command_evidence(&evidence)?;
                 self.ingest_evidence(evidence.clone())?;
                 self.audit(receipt.task_id(), "evidence_collected", "command")?;
@@ -530,13 +531,29 @@ impl VerificationEngine {
                 .get("cancelled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if timed_out || cancelled {
+            let termination = payload
+                .get("termination")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let execution_status = payload
+                .get("execution_status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if timed_out
+                || cancelled
+                || termination == "uncertain"
+                || execution_status != "succeeded"
+            {
                 last_failure = Some(VerificationResult::new(
                     VerificationStatus::Failed,
                     if timed_out {
                         "zaman aşımına uğrayan komut doğrulanmış başarı üretmez"
-                    } else {
+                    } else if cancelled {
                         "iptal edilen komut doğrulanmış başarı üretmez"
+                    } else if termination == "uncertain" {
+                        "belirsiz sonlanan komut doğrulanmış başarı üretmez"
+                    } else {
+                        "başarısız yürütme doğrulanmış başarı üretmez"
                     },
                     vec![item.evidence_id.clone()],
                 ));
@@ -732,8 +749,43 @@ impl VerificationEngine {
                 "komut çıktı hash değeri uyuşmuyor".into(),
             ));
         }
+        let payload_status = payload
+            .get("execution_status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let payload_tool = payload.get("tool_id").and_then(Value::as_str).unwrap_or("");
+        if payload_tool != "terminal.run" {
+            return Err(VerificationError::Rejected(
+                "komut kanıtı tool_id uyuşmuyor".into(),
+            ));
+        }
+        let content = evidence.content.as_deref().unwrap_or("");
+        let payload_digest = sha256_hex(content.as_bytes());
+        if payload_digest != evidence.content_hash {
+            return Err(VerificationError::Rejected(
+                "kanıt hash bütünlüğü bozulmuş".into(),
+            ));
+        }
         let store = SqliteExecutionAuditStore::open(&self.execution_root)
             .map_err(|err| VerificationError::Storage(err.0))?;
+        let binding = store
+            .command_receipt(execution_id)
+            .map_err(|err| VerificationError::Storage(err.0))?
+            .ok_or_else(|| {
+                VerificationError::Rejected(
+                    "execution audit kaydında komut payload bağı yok".into(),
+                )
+            })?;
+        if binding.payload_sha256 != payload_digest
+            || binding.task_id != evidence.task_id
+            || binding.tool_id != "terminal.run"
+            || !binding.handler_invoked
+            || binding.execution_status != payload_status
+        {
+            return Err(VerificationError::Rejected(
+                "komut payload özeti execution audit bağıyla uyuşmuyor".into(),
+            ));
+        }
         let records = store
             .records()
             .map_err(|err| VerificationError::Storage(err.0))?;
@@ -742,12 +794,54 @@ impl VerificationEngine {
                 && record.task_id == evidence.task_id
                 && record.tool_id == "terminal.run"
                 && record.handler_invoked
+                && record.execution_status == payload_status
+                && record.idempotency_result != "replayed"
         });
         if !matched {
             return Err(VerificationError::Rejected(
                 "execution audit kaydı komut kanıtıyla eşleşmiyor".into(),
             ));
         }
+        Ok(())
+    }
+
+    fn bind_command_receipt(
+        &self,
+        receipt: &maraton_tools::CommandExecutionReceipt,
+        evidence: &Evidence,
+    ) -> Result<(), VerificationError> {
+        let content = evidence
+            .content
+            .as_deref()
+            .ok_or_else(|| VerificationError::Rejected("komut kanıtı içeriği yok".into()))?;
+        let mut store = SqliteExecutionAuditStore::open(&self.execution_root)
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let records = store
+            .records()
+            .map_err(|err| VerificationError::Storage(err.0))?;
+        let matched = records.iter().any(|record| {
+            record.execution_id == receipt.execution_id()
+                && record.task_id == receipt.task_id()
+                && record.tool_id == "terminal.run"
+                && record.handler_invoked
+                && record.execution_status == receipt.execution_status()
+                && record.idempotency_result != "replayed"
+        });
+        if !matched {
+            return Err(VerificationError::Rejected(
+                "execution audit kaydı olmadan komut payload bağı kurulamaz".into(),
+            ));
+        }
+        store
+            .bind_command_receipt(&CommandReceiptBinding {
+                execution_id: receipt.execution_id().to_string(),
+                task_id: receipt.task_id().to_string(),
+                tool_id: receipt.tool_id().to_string(),
+                payload_sha256: sha256_hex(content.as_bytes()),
+                execution_status: receipt.execution_status().to_string(),
+                handler_invoked: receipt.handler_invoked(),
+            })
+            .map_err(|err| VerificationError::Rejected(err.0))?;
         Ok(())
     }
 
