@@ -32,7 +32,7 @@ pub use gateway::{ApprovalProviderMut, ToolGateway};
 pub use handler::{CancellationSupport, HandlerContext, HandlerError, ToolHandler};
 pub use models::{GatewayResult, ToolDefinition, ToolDefinitionError};
 pub use os_catalog::{enable_tool, install_os_catalog};
-pub use os_scope::ProjectScope;
+pub use os_scope::{read_file_bytes, ProjectScope};
 pub use registry::{ToolNotFoundError, ToolRegistry};
 pub use schema::{validate_instance, validate_schema_definition, SchemaError};
 pub use terminal::{classify_termination, CommandOutcome, TerminalRuntime};

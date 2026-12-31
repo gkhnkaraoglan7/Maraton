@@ -58,7 +58,7 @@ Kalıcı kayıtta `provenance` saklanır, ancak SQLite metni tek başına güven
 
 | Collector | Mevcut kod | Durum |
 | --- | --- | --- |
-| File Evidence Collector | Scope içi dosya okur; varlık, boyut, SHA-256 ve path traversal kontrolü yapar | `in_progress`; birim testleri var; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
+| File Evidence Collector | ProjectScope directory FD üzerinden `openat2` ile scope içi dosya açar; `fstat`, boyut sınırı, SHA-256, symlink, magic link ve nested mount kontrolü yapar | `in_progress`; birim testleri var; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Command Evidence | Arayüz vardır; `ingest_stored` doğrulanmamış çıktıyı güvenilir kanıt yapmaz; shell yok; canlı collector yoktur | arayüz `implemented`; canlı collector `not_implemented` |
 | Browser Evidence | URL, sayfa metni, DOM, erişilebilirlik ve screenshot referansı modeli vardır. Faz 11 Firefox runtime verification collector değildir | arayüz `implemented`; canlı collector `not_implemented` |
 | GUI Evidence | Screenshot, window state ve UI element modeli vardır; girdi kontrolü yok | arayüz `implemented`; canlı collector `not_implemented` |

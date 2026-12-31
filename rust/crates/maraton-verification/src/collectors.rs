@@ -2,9 +2,11 @@ use crate::error::VerificationError;
 use crate::hash::sha256_hex;
 use crate::provenance::EvidenceProvenance;
 use crate::types::{Evidence, EvidenceType};
+use maraton_tools::{read_file_bytes, ProjectScope};
 use serde_json::json;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+pub const FILE_EVIDENCE_BYTE_LIMIT: usize = 8 * 1024 * 1024;
 
 pub trait EvidenceCollector {
     fn collector_id(&self) -> &'static str;
@@ -12,16 +14,21 @@ pub trait EvidenceCollector {
 }
 
 pub struct FileEvidenceCollector {
-    scope_root: PathBuf,
+    scope: ProjectScope,
 }
 
 impl FileEvidenceCollector {
     pub fn new(scope_root: PathBuf) -> Self {
-        Self { scope_root }
+        Self::open(scope_root).expect("file evidence scope açılamadı")
+    }
+
+    pub fn open(scope_root: impl AsRef<Path>) -> Result<Self, VerificationError> {
+        let scope = ProjectScope::new(scope_root.as_ref()).map_err(map_scope_error)?;
+        Ok(Self { scope })
     }
 
     pub fn scope_root(&self) -> &Path {
-        &self.scope_root
+        self.scope.root()
     }
 
     pub fn collect(
@@ -29,22 +36,16 @@ impl FileEvidenceCollector {
         task_id: &str,
         relative_path: &str,
     ) -> Result<Evidence, VerificationError> {
-        let resolved = resolve_in_scope(&self.scope_root, relative_path)?;
-        if !resolved.exists() {
-            return Err(VerificationError::Invalid("dosya bulunamadı".into()));
-        }
-        if resolved.is_dir() {
-            return Err(VerificationError::Io("dosya yerine dizin okunamaz".into()));
-        }
-        let bytes = fs::read(&resolved).map_err(|err| VerificationError::Io(err.to_string()))?;
+        let bytes = self.read_opened_bytes(relative_path)?;
+        let normalized = normalize_relative_path(relative_path);
         let (content, content_ref) = match String::from_utf8(bytes.clone()) {
             Ok(text) => (Some(text), None),
-            Err(_) => (None, Some(relative_path.replace('\\', "/"))),
+            Err(_) => (None, Some(normalized.clone())),
         };
         let mut evidence = Evidence::issue(
             task_id,
             EvidenceType::File,
-            format!("workspace/{}", relative_path.replace('\\', "/")),
+            normalized.clone(),
             self.collector_id(),
             content.clone().unwrap_or_default(),
             EvidenceProvenance::FileCollector,
@@ -54,10 +55,40 @@ impl FileEvidenceCollector {
         evidence.content_hash = sha256_hex(&bytes);
         evidence.metadata = json!({
             "size_bytes": bytes.len(),
-            "relative_path": relative_path.replace('\\', "/"),
+            "relative_path": normalized,
+            "scope_root": self.scope.root().to_string_lossy(),
             "readable": true,
         });
         Ok(evidence)
+    }
+
+    pub fn read_relative_bytes(&self, relative_path: &str) -> Result<Vec<u8>, VerificationError> {
+        self.read_opened_bytes(relative_path)
+    }
+
+    fn read_opened_bytes(&self, relative_path: &str) -> Result<Vec<u8>, VerificationError> {
+        let _ = resolve_in_scope(self.scope.root(), relative_path)?;
+        #[cfg(test)]
+        run_collect_hook(CollectHook::BeforeOpen);
+        let (mut file, _opened, stat) = self
+            .scope
+            .open_regular_file(relative_path)
+            .map_err(map_scope_error)?;
+        if stat.size as usize > FILE_EVIDENCE_BYTE_LIMIT {
+            return Err(VerificationError::Invalid(
+                "dosya boyutu sınırı aşıldı".into(),
+            ));
+        }
+        #[cfg(test)]
+        run_collect_hook(CollectHook::AfterOpen);
+        let bytes =
+            read_file_bytes(&mut file, FILE_EVIDENCE_BYTE_LIMIT).map_err(VerificationError::Io)?;
+        if bytes.len() > FILE_EVIDENCE_BYTE_LIMIT {
+            return Err(VerificationError::Invalid(
+                "dosya boyutu sınırı aşıldı".into(),
+            ));
+        }
+        Ok(bytes)
     }
 }
 
@@ -208,4 +239,367 @@ pub fn resolve_in_scope(
         ));
     }
     Ok(joined)
+}
+
+pub(crate) fn normalize_relative_path(relative_path: &str) -> String {
+    relative_path.replace('\\', "/")
+}
+
+pub(crate) fn evidence_relative_path(evidence: &Evidence) -> Option<String> {
+    evidence
+        .metadata
+        .get("relative_path")
+        .and_then(|value| value.as_str())
+        .map(normalize_relative_path)
+        .or_else(|| {
+            evidence
+                .source
+                .strip_prefix("workspace/")
+                .map(normalize_relative_path)
+        })
+        .or_else(|| {
+            if evidence.source.contains('/') || !evidence.source.is_empty() {
+                Some(normalize_relative_path(&evidence.source))
+            } else {
+                None
+            }
+        })
+}
+
+fn map_scope_error(reason: String) -> VerificationError {
+    match reason.as_str() {
+        "path_not_found" => VerificationError::Invalid("dosya bulunamadı".into()),
+        "not_a_file" | "not_a_directory" => {
+            VerificationError::Io("dosya yerine dizin veya özel dosya okunamaz".into())
+        }
+        "symlink_escape" => VerificationError::Security("symlink reddedildi".into()),
+        "mount_crossing" => VerificationError::Security("nested mount geçişi reddedildi".into()),
+        "hardlink_rejected" => VerificationError::Security("hardlink reddedildi".into()),
+        "path_traversal" => VerificationError::Security("path traversal reddedildi".into()),
+        "path_outside_project" | "invalid_path" => {
+            VerificationError::Security("yetkisiz dizin erişimi reddedildi".into())
+        }
+        "openat2_unavailable" | "linux_dirfd_required" | "directory_handle_invalid" => {
+            VerificationError::Security(reason)
+        }
+        other => VerificationError::Security(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum CollectHook {
+    BeforeOpen,
+    AfterOpen,
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        std::cell::RefCell::new(None);
+    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn run_collect_hook(kind: CollectHook) {
+    match kind {
+        CollectHook::BeforeOpen => BEFORE_OPEN_HOOK.with(|hook| {
+            if let Some(callback) = hook.borrow_mut().as_mut() {
+                callback();
+            }
+        }),
+        CollectHook::AfterOpen => AFTER_OPEN_HOOK.with(|hook| {
+            if let Some(callback) = hook.borrow_mut().as_mut() {
+                callback();
+            }
+        }),
+    }
+}
+
+#[cfg(test)]
+fn set_before_open_hook(hook: impl FnMut() + 'static) {
+    BEFORE_OPEN_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn set_after_open_hook(hook: impl FnMut() + 'static) {
+    AFTER_OPEN_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn clear_collect_hooks() {
+    BEFORE_OPEN_HOOK.with(|slot| *slot.borrow_mut() = None);
+    AFTER_OPEN_HOOK.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "maraton-collector-{name}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    struct HookGuard;
+
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            clear_collect_hooks();
+        }
+    }
+
+    #[test]
+    fn regular_file_collect_succeeds() {
+        let _guard = HookGuard;
+        let root = temp_root("regular");
+        fs::write(root.join("note.txt"), "içerik").unwrap();
+        let collector = FileEvidenceCollector::new(root);
+        let evidence = collector.collect("task-1", "note.txt").unwrap();
+        assert_eq!(evidence.content.as_deref(), Some("içerik"));
+        assert_eq!(evidence.content_hash, sha256_hex("içerik".as_bytes()));
+    }
+
+    #[test]
+    fn direct_symlink_is_rejected() {
+        let _guard = HookGuard;
+        let root = temp_root("symlink");
+        let outside = temp_root("symlink-out");
+        fs::write(outside.join("secret.txt"), "dışarı").unwrap();
+        symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
+        let collector = FileEvidenceCollector::new(root);
+        let err = collector.collect("task-1", "link.txt").unwrap_err();
+        assert!(
+            err.to_string().contains("symlink") || err.to_string().contains("reddedildi"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn nested_directory_symlink_is_rejected() {
+        let _guard = HookGuard;
+        let root = temp_root("nested");
+        let outside = temp_root("nested-out");
+        fs::write(outside.join("secret.txt"), "dışarı").unwrap();
+        fs::create_dir(root.join("inner")).unwrap();
+        symlink(&outside, root.join("inner").join("link")).unwrap();
+        let collector = FileEvidenceCollector::new(root);
+        assert!(collector
+            .collect("task-1", "inner/link/secret.txt")
+            .is_err());
+    }
+
+    #[test]
+    fn file_replaced_with_symlink_before_open_does_not_read_outside() {
+        let _guard = HookGuard;
+        let root = temp_root("race-file");
+        let outside = temp_root("race-file-out");
+        fs::write(root.join("note.txt"), "içeride").unwrap();
+        fs::write(outside.join("secret.txt"), "dışarı-sır").unwrap();
+        let target = root.join("note.txt");
+        let secret = outside.join("secret.txt");
+        set_before_open_hook(move || {
+            let _ = fs::remove_file(&target);
+            symlink(&secret, &target).unwrap();
+        });
+        let collector = FileEvidenceCollector::new(root);
+        let result = collector.collect("task-1", "note.txt");
+        assert!(
+            result.is_err(),
+            "açılış öncesi symlink değişimi reddedilmeli"
+        );
+        if let Ok(evidence) = result {
+            assert_ne!(evidence.content.as_deref(), Some("dışarı-sır"));
+        }
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "dışarı-sır"
+        );
+    }
+
+    #[test]
+    fn parent_replaced_with_symlink_before_open_does_not_read_outside() {
+        let _guard = HookGuard;
+        let root = temp_root("race-dir");
+        let outside = temp_root("race-dir-out");
+        fs::create_dir(root.join("inner")).unwrap();
+        fs::write(root.join("inner").join("note.txt"), "içeride").unwrap();
+        fs::write(outside.join("note.txt"), "dışarı-sır").unwrap();
+        let inner = root.join("inner");
+        let outside_clone = outside.clone();
+        set_before_open_hook(move || {
+            fs::remove_dir_all(&inner).unwrap();
+            symlink(&outside_clone, &inner).unwrap();
+        });
+        let collector = FileEvidenceCollector::new(root);
+        let result = collector.collect("task-1", "inner/note.txt");
+        assert!(
+            result.is_err(),
+            "üst dizin symlink değişimi reddedilmeli: {result:?}"
+        );
+        if let Ok(evidence) = result {
+            assert_ne!(evidence.content.as_deref(), Some("dışarı-sır"));
+        }
+    }
+
+    #[test]
+    fn magic_link_is_rejected() {
+        let _guard = HookGuard;
+        let root = temp_root("magic");
+        fs::write(root.join("real.txt"), "içerik").unwrap();
+        let file = fs::File::open(root.join("real.txt")).unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        symlink(format!("/proc/self/fd/{fd}"), root.join("magic")).unwrap();
+        let collector = FileEvidenceCollector::new(root);
+        assert!(collector.collect("task-1", "magic").is_err());
+        match FileEvidenceCollector::open("/proc/self") {
+            Err(_) => {}
+            Ok(proc_scope) => {
+                let magic = proc_scope.collect("task-1", "cwd");
+                assert!(magic.is_err(), "magic link çözümü reddedilmeli: {magic:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn nested_mount_crossing_is_rejected() {
+        let _guard = HookGuard;
+        use std::os::unix::fs::MetadataExt;
+        let proc_dev = fs::metadata("/proc").unwrap().dev();
+        let root_dev = fs::metadata("/").unwrap().dev();
+        assert_ne!(
+            proc_dev, root_dev,
+            "nested mount testi için /proc ayrı filesystem olmalı"
+        );
+        let collector = FileEvidenceCollector::new(PathBuf::from("/"));
+        let result = collector.collect("task-1", "proc/version");
+        assert!(
+            result.is_err(),
+            "nested mount geçişi reddedilmeli: {result:?}"
+        );
+    }
+
+    #[test]
+    fn opened_descriptor_hash_survives_path_replacement() {
+        let _guard = HookGuard;
+        let root = temp_root("fd-hash");
+        fs::write(root.join("note.txt"), "açılan-içerik").unwrap();
+        let path = root.join("note.txt");
+        set_after_open_hook(move || {
+            let backup = path.with_extension("bak");
+            fs::rename(&path, &backup).unwrap();
+            fs::write(&path, "değiştirilmiş").unwrap();
+        });
+        let collector = FileEvidenceCollector::new(root);
+        let evidence = collector.collect("task-1", "note.txt").unwrap();
+        assert_eq!(evidence.content.as_deref(), Some("açılan-içerik"));
+        assert_eq!(
+            evidence.content_hash,
+            sha256_hex("açılan-içerik".as_bytes())
+        );
+        assert_ne!(
+            evidence.content_hash,
+            sha256_hex("değiştirilmiş".as_bytes())
+        );
+    }
+
+    #[test]
+    fn directory_and_special_files_are_rejected() {
+        let _guard = HookGuard;
+        let root = temp_root("special");
+        fs::create_dir(root.join("dir")).unwrap();
+        let fifo = root.join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "fifo oluşturulamadı");
+        let collector = FileEvidenceCollector::new(root);
+        assert!(collector.collect("task-1", "dir").is_err());
+        let collector = std::sync::Arc::new(collector);
+        let worker = std::sync::Arc::clone(&collector);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(worker.collect("task-1", "pipe"));
+        });
+        let fifo_result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("özel dosya açılışı zaman aşımına uğramamalı");
+        assert!(fifo_result.is_err());
+    }
+
+    #[test]
+    fn hash_comes_from_opened_file_bytes() {
+        let _guard = HookGuard;
+        let root = temp_root("hash-bytes");
+        let mut file = fs::File::create(root.join("blob.bin")).unwrap();
+        file.write_all(&[0xff, 0x00, 0xfe]).unwrap();
+        drop(file);
+        let collector = FileEvidenceCollector::new(root.clone());
+        let evidence = collector.collect("task-1", "blob.bin").unwrap();
+        let disk = fs::read(root.join("blob.bin")).unwrap();
+        assert_eq!(evidence.content_hash, sha256_hex(&disk));
+        assert_eq!(evidence.content_ref.as_deref(), Some("blob.bin"));
+    }
+
+    #[test]
+    fn source_and_relative_path_match_project_scope() {
+        let _guard = HookGuard;
+        let root = temp_root("source");
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested").join("note.txt"), "içerik").unwrap();
+        let collector = FileEvidenceCollector::new(root.clone());
+        let evidence = collector.collect("task-1", "nested/note.txt").unwrap();
+        assert_eq!(
+            evidence
+                .metadata
+                .get("relative_path")
+                .and_then(|v| v.as_str()),
+            Some("nested/note.txt")
+        );
+        assert_eq!(evidence.source, "nested/note.txt");
+        assert!(!evidence.source.starts_with("workspace/"));
+        let scope_root = evidence
+            .metadata
+            .get("scope_root")
+            .and_then(|v| v.as_str())
+            .unwrap();
+        assert_eq!(PathBuf::from(scope_root), root.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn oversized_file_is_rejected() {
+        let _guard = HookGuard;
+        let root = temp_root("oversize");
+        let path = root.join("big.bin");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len((FILE_EVIDENCE_BYTE_LIMIT as u64) + 1).unwrap();
+        drop(file);
+        let collector = FileEvidenceCollector::new(root);
+        let err = collector.collect("task-1", "big.bin").unwrap_err();
+        assert!(err.to_string().contains("boyut"), "{err}");
+    }
+
+    #[test]
+    fn production_collector_has_no_unsafe_read_fallback() {
+        let source = include_str!("collectors.rs");
+        let production = source.split("mod tests").next().unwrap();
+        assert!(!production.contains("fs::read("));
+        assert!(!production.contains("fs::read_to_string("));
+        assert!(production.contains("open_regular_file"));
+        assert!(production.contains("openat2") || production.contains("ProjectScope"));
+    }
 }

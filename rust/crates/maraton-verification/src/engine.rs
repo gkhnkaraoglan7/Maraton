@@ -13,7 +13,6 @@ use crate::types::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub struct VerificationEngine {
@@ -34,7 +33,7 @@ impl VerificationEngine {
             .map_err(|err| VerificationError::Storage(err.to_string()))?;
         Ok(Self {
             store: EvidenceStore::open(root)?,
-            file_collector: FileEvidenceCollector::new(file_scope.to_path_buf()),
+            file_collector: FileEvidenceCollector::open(file_scope)?,
             command_collector: CommandEvidenceCollector,
             browser_collector: BrowserEvidenceCollector,
             gui_collector: GuiEvidenceCollector,
@@ -330,10 +329,13 @@ impl VerificationEngine {
         evidence: &[Evidence],
     ) -> Result<Vec<String>, VerificationResult> {
         let normalized = relative_path.replace('\\', "/");
-        let source = format!("workspace/{normalized}");
         let related: Vec<&Evidence> = evidence
             .iter()
-            .filter(|item| item.evidence_type == EvidenceType::File && item.source == source)
+            .filter(|item| {
+                item.evidence_type == EvidenceType::File
+                    && crate::collectors::evidence_relative_path(item).as_deref()
+                        == Some(normalized.as_str())
+            })
             .collect();
         let unique_hashes: HashSet<&str> = related
             .iter()
@@ -544,17 +546,7 @@ impl VerificationEngine {
                 "dosya kökeni dosya kanıtı gerektirir".into(),
             ));
         }
-        let relative = evidence
-            .metadata
-            .get("relative_path")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                evidence
-                    .source
-                    .strip_prefix("workspace/")
-                    .map(ToOwned::to_owned)
-            })
+        let relative = crate::collectors::evidence_relative_path(evidence)
             .ok_or_else(|| VerificationError::Rejected("dosya kanıtında scope yolu yok".into()))?;
         let observed = self.file_collector.collect(&evidence.task_id, &relative)?;
         if observed.content_hash != evidence.content_hash {
@@ -575,8 +567,7 @@ impl VerificationEngine {
                     "yalnızca dosya kanıtı içerik referansı kullanabilir".into(),
                 ));
             }
-            let resolved = resolve_in_scope(self.file_collector.scope_root(), reference)?;
-            return fs::read(&resolved).map_err(|err| VerificationError::Io(err.to_string()));
+            return self.file_collector.read_relative_bytes(reference);
         }
         Err(VerificationError::Invalid(
             "kanıt içeriği veya güvenli referans eksik".into(),

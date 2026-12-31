@@ -10,6 +10,7 @@ const ROOT_RESOLVE_FLAGS: u64 =
 const DESCENDANT_RESOLVE_FLAGS: u64 = ROOT_RESOLVE_FLAGS | libc::RESOLVE_NO_XDEV;
 const DIR_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
 const FILE_READ_FLAGS: i32 = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+const FILE_READ_NONBLOCK_FLAGS: i32 = FILE_READ_FLAGS | libc::O_NONBLOCK;
 const FILE_WRITE_FLAGS: i32 =
     libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW;
 
@@ -118,13 +119,25 @@ impl ProjectScope {
     }
 
     pub fn open_file(&self, raw: &str) -> Result<(File, PathBuf, NodeStat), String> {
+        self.open_file_with_flags(raw, FILE_READ_FLAGS)
+    }
+
+    pub fn open_regular_file(&self, raw: &str) -> Result<(File, PathBuf, NodeStat), String> {
+        self.open_file_with_flags(raw, FILE_READ_NONBLOCK_FLAGS)
+    }
+
+    fn open_file_with_flags(
+        &self,
+        raw: &str,
+        flags: i32,
+    ) -> Result<(File, PathBuf, NodeStat), String> {
         let parts = self.relative_components(raw)?;
         if parts.is_empty() {
             return Err("not_a_file".into());
         }
         let parent = self.walk_dirs(&parts[..parts.len() - 1], false)?;
         let name = parts.last().unwrap();
-        let fd = openat2_path(parent.raw(), name, FILE_READ_FLAGS as u64, 0)?;
+        let fd = openat2_path(parent.raw(), name, flags as u64, 0)?;
         let stat = fstat_node(fd.as_raw_fd())?;
         if !stat.is_file {
             return Err("not_a_file".into());
