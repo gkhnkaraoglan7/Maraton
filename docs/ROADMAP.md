@@ -115,11 +115,11 @@ Kabul kriteri: Model bir araç çağrısı yaptığında Gateway bunu güvenli b
 BÖLÜM 3 – Bilgisayar ve internet kullanımı
 Faz 10 – Terminal & Operating System Intelligence
 Durum: kod ve test uygulandı. Canlı Qwen/terminal doğrulaması yapılmadı. `live_verified` değildir. Faz 8 hâlâ geliştirme aşamasındadır. Faz 11 ve Faz 12 başlatılmadı.
-Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçları, süreç gözlemi, uygulama keşfi ve paket/yapılandırma önizlemesi Core → Gateway → Policy → Executor zincirine eklendi. Model serbest metni shell'e verilmez; `sh -c` / `bash -c` yoktur. Test: 26 kabul testi geçti. Canlı doğrulama: yapılmadı.
+Kod: yapılandırılmış `terminal.run` motoru, proje kapsamlı dosya araçları, süreç gözlemi, uygulama keşfi ve paket/yapılandırma önizlemesi Core → Gateway → Policy → Executor zincirine eklendi. Model serbest metni shell'e verilmez; `sh -c` / `bash -c` yoktur. Dosya scope dirfd/`openat2` üzerindedir; hard link okuması ve nested mount geçişi reddedilir. Test: kabul, TOCTOU, hard link ve mount testleri geçti. Canlı doğrulama: yapılmadı.
 Bu fazda kapalı kalanlar: paket kurulum/kaldırma, sistem yapılandırması, sudo/root, servis değiştirme, süreç sonlandırma, GUI uygulama açma, browser kontrolü.
 
 - Terminal komutları. Kod/test: yapılandırılmış executable + argv. Canlı: yapılmadı.
-- Dosya ve klasör yönetimi. Kod/test: proje kökü dirfd, `openat2` ve symlink koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
+- Dosya ve klasör yönetimi. Kod/test: proje kökü dirfd, `openat2`, symlink, hard link ve nested mount koruması. Yazma varsayılan kapalı; silme `destructive` ve kapalı.
 - İşlem ve servis yönetimi. Kod/test: süreç gözlemi. Sonlandırma ve servis değişikliği kapalı.
 - Sistem bilgisi edinme. Kod/test: allowlist gözlem komutları.
 - Uygulama keşfi. Kod/test: PATH ve desktop entry. GUI açma Faz 12'dedir.

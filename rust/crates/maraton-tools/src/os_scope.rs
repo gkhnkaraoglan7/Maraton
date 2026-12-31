@@ -2,11 +2,12 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const RESOLVE_FLAGS: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+const ROOT_RESOLVE_FLAGS: u64 =
+    libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+const DESCENDANT_RESOLVE_FLAGS: u64 = ROOT_RESOLVE_FLAGS | libc::RESOLVE_NO_XDEV;
 const DIR_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
 const FILE_READ_FLAGS: i32 = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
 const FILE_WRITE_FLAGS: i32 =
@@ -35,6 +36,8 @@ pub struct NodeStat {
     pub is_symlink: bool,
     pub size: u64,
     pub readonly: bool,
+    pub nlink: u64,
+    pub hardlink_risk: bool,
 }
 
 impl ProjectScope {
@@ -47,12 +50,10 @@ impl ProjectScope {
         #[cfg(target_os = "linux")]
         {
             let root = root.as_ref();
-            fs::create_dir_all(root).map_err(|err| err.to_string())?;
-            let canonical = fs::canonicalize(root).map_err(|err| err.to_string())?;
-            let fd = open_root(&canonical)?;
+            let (fd, opened) = open_root(root, true)?;
             probe_openat2(fd.as_raw_fd())?;
             Ok(Self {
-                root: canonical,
+                root: opened,
                 handle: Arc::new(RootHandle {
                     fd: Mutex::new(Some(fd)),
                 }),
@@ -128,6 +129,7 @@ impl ProjectScope {
         if !stat.is_file {
             return Err("not_a_file".into());
         }
+        reject_hardlinked_regular(&stat)?;
         Ok((File::from(fd), self.display_path(&parts), stat))
     }
 
@@ -240,6 +242,12 @@ impl DirFd {
     }
 }
 
+pub fn reject_hardlink_on_file(file: &File) -> Result<NodeStat, String> {
+    let stat = fstat_node(file.as_raw_fd())?;
+    reject_hardlinked_regular(&stat)?;
+    Ok(stat)
+}
+
 pub fn read_file_bytes(file: &mut File, limit: usize) -> Result<Vec<u8>, String> {
     let mut bytes = vec![0u8; limit + 1];
     let read = file.read(&mut bytes).map_err(|err| err.to_string())?;
@@ -317,6 +325,7 @@ pub fn copy_path(scope: &ProjectScope, from: &str, to: &str) -> Result<(PathBuf,
     }
     let mut bytes = Vec::new();
     src.read_to_end(&mut bytes).map_err(|err| err.to_string())?;
+    reject_hardlink_on_file(&src)?;
     let (parent, name, dst_path) = scope.ensure_parent_dir(to)?;
     atomic_write(&parent, &name, &bytes)?;
     Ok((src_path, dst_path))
@@ -371,10 +380,79 @@ pub struct NodeEntry {
     pub stat: NodeStat,
 }
 
-fn open_root(path: &Path) -> Result<OwnedFd, String> {
-    let c_path = cstring(path.as_os_str().as_bytes())?;
-    let fd = unsafe { libc::open(c_path.as_ptr(), DIR_FLAGS) };
-    owned_fd(fd)
+fn descendant_openat2_resolve_flags() -> u64 {
+    DESCENDANT_RESOLVE_FLAGS
+}
+
+fn root_openat2_resolve_flags() -> u64 {
+    ROOT_RESOLVE_FLAGS
+}
+
+fn reject_hardlinked_regular(stat: &NodeStat) -> Result<(), String> {
+    if stat.is_file && stat.nlink > 1 {
+        return Err("hardlink_rejected".into());
+    }
+    Ok(())
+}
+
+fn open_root(path: &Path, create_missing: bool) -> Result<(OwnedFd, PathBuf), String> {
+    let absolute = absolute_walk_path(path)?;
+    let slash = cstring(b"/")?;
+    let mut current = owned_fd(unsafe { libc::open(slash.as_ptr(), DIR_FLAGS) })?;
+    for component in absolute.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Prefix(_) | Component::ParentDir => {
+                return Err("invalid_path".into());
+            }
+            Component::Normal(name) => {
+                let name = name.to_str().ok_or_else(|| "invalid_path".to_string())?;
+                current = open_root_component(
+                    current.as_raw_fd(),
+                    name,
+                    create_missing,
+                    root_openat2_resolve_flags(),
+                )?;
+            }
+        }
+    }
+    let opened = fd_kernel_path(current.as_raw_fd()).unwrap_or(absolute);
+    Ok((current, opened))
+}
+
+fn open_root_component(
+    dirfd: RawFd,
+    name: &str,
+    create_missing: bool,
+    resolve: u64,
+) -> Result<OwnedFd, String> {
+    match openat2_with(dirfd, name, DIR_FLAGS as u64, 0, resolve) {
+        Ok(fd) => Ok(fd),
+        Err(reason) if reason == "path_not_found" && create_missing => {
+            mkdirat(dirfd, name)?;
+            openat2_with(dirfd, name, DIR_FLAGS as u64, 0, resolve)
+        }
+        Err(reason) => Err(reason),
+    }
+}
+
+fn absolute_walk_path(path: &Path) -> Result<PathBuf, String> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| err.to_string())?
+            .join(path)
+    };
+    let normalized = normalize(&joined);
+    if !normalized.is_absolute() {
+        return Err("invalid_path".into());
+    }
+    Ok(normalized)
+}
+
+fn fd_kernel_path(fd: RawFd) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/self/fd/{fd}")).ok()
 }
 
 fn probe_openat2(dirfd: RawFd) -> Result<(), String> {
@@ -418,10 +496,20 @@ fn open_child_dir(parent: &DirFd, name: &str, create_missing: bool) -> Result<Di
 }
 
 fn openat2_path(dirfd: RawFd, name: &str, flags: u64, mode: u64) -> Result<OwnedFd, String> {
-    openat2_raw(dirfd, name, flags, mode)
+    openat2_with(dirfd, name, flags, mode, descendant_openat2_resolve_flags())
 }
 
 fn openat2_raw(dirfd: RawFd, name: &str, flags: u64, mode: u64) -> Result<OwnedFd, String> {
+    openat2_path(dirfd, name, flags, mode)
+}
+
+fn openat2_with(
+    dirfd: RawFd,
+    name: &str,
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+) -> Result<OwnedFd, String> {
     if name.contains('/') || name.contains('\0') {
         return Err("invalid_path".into());
     }
@@ -429,7 +517,7 @@ fn openat2_raw(dirfd: RawFd, name: &str, flags: u64, mode: u64) -> Result<OwnedF
     let mut how = unsafe { std::mem::zeroed::<libc::open_how>() };
     how.flags = flags;
     how.mode = mode;
-    how.resolve = RESOLVE_FLAGS | libc::RESOLVE_NO_MAGICLINKS;
+    how.resolve = resolve;
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
@@ -488,6 +576,8 @@ fn stat_to_node(stat: &libc::stat) -> NodeStat {
         is_symlink: file_type == libc::S_IFLNK,
         size: stat.st_size as u64,
         readonly: stat.st_mode & 0o222 == 0,
+        nlink: stat.st_nlink,
+        hardlink_risk: file_type == libc::S_IFREG && stat.st_nlink > 1,
     }
 }
 
@@ -561,7 +651,8 @@ fn map_io(err: std::io::Error) -> String {
     match err.raw_os_error() {
         Some(libc::ENOSYS) => "openat2_unavailable".into(),
         Some(libc::ENOENT) => "path_not_found".into(),
-        Some(libc::ELOOP) | Some(libc::EXDEV) => "symlink_escape".into(),
+        Some(libc::ELOOP) => "symlink_escape".into(),
+        Some(libc::EXDEV) => "mount_crossing".into(),
         Some(libc::ENOTDIR) => "not_a_directory".into(),
         Some(libc::EBADF) => "directory_handle_invalid".into(),
         Some(libc::EEXIST) => "path_exists".into(),
@@ -644,5 +735,198 @@ mod tests {
         let scope = ProjectScope::new(&root).unwrap();
         assert!(scope.open_file("chain/secret.txt").is_err());
         assert!(scope.open_file("inner/link/secret.txt").is_err());
+    }
+
+    #[test]
+    fn regular_single_link_file_can_be_opened() {
+        let root = temp_root("single-link");
+        fs::write(root.join("notes.txt"), "ok").unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        let (_file, _path, stat) = scope.open_file("notes.txt").unwrap();
+        assert!(stat.is_file);
+        assert_eq!(stat.nlink, 1);
+        assert!(!stat.hardlink_risk);
+    }
+
+    #[test]
+    fn hardlinked_regular_file_is_rejected_on_open() {
+        let root = temp_root("hard-open");
+        let outside = temp_root("hard-open-out");
+        fs::write(outside.join("secret.txt"), "gizli-icerik").unwrap();
+        fs::hard_link(outside.join("secret.txt"), root.join("alias.txt")).unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        let err = scope.open_file("alias.txt").unwrap_err();
+        assert_eq!(err, "hardlink_rejected");
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "gizli-icerik"
+        );
+    }
+
+    #[test]
+    fn openat2_security_flags_are_applied() {
+        let descendant = descendant_openat2_resolve_flags();
+        let root = root_openat2_resolve_flags();
+        assert_eq!(
+            descendant,
+            libc::RESOLVE_BENEATH
+                | libc::RESOLVE_NO_SYMLINKS
+                | libc::RESOLVE_NO_MAGICLINKS
+                | libc::RESOLVE_NO_XDEV
+        );
+        assert_eq!(
+            root,
+            libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS
+        );
+        assert_eq!(root & libc::RESOLVE_NO_XDEV, 0);
+        assert_ne!(descendant & libc::RESOLVE_NO_XDEV, 0);
+    }
+
+    #[test]
+    fn nested_mount_crossing_is_rejected() {
+        let proc_dev = match fs::metadata("/proc") {
+            Ok(meta) => {
+                use std::os::unix::fs::MetadataExt;
+                meta.dev()
+            }
+            Err(err) => {
+                panic!("nested mount test ortamı /proc metadata okuyamadı: {err}");
+            }
+        };
+        let root_dev = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata("/").unwrap().dev()
+        };
+        if proc_dev == root_dev {
+            panic!(
+                "nested mount test ortamı izin vermiyor: /proc ile / aynı filesystem; test çalıştırılmadı"
+            );
+        }
+        let scope = ProjectScope::new("/").expect("kök mount noktası proje kökü olabilir");
+        let err = scope.open_dir("proc").unwrap_err();
+        assert_eq!(err, "mount_crossing");
+        let tmp_dev = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata("/tmp").map(|meta| meta.dev()).ok()
+        };
+        if tmp_dev == Some(root_dev) {
+            panic!(
+                "nested mount test ortamı /tmp geçişini doğrulayamadı: /tmp aynı filesystem; ek kanıt yok"
+            );
+        }
+        if tmp_dev.is_some() {
+            let tmp_err = scope.open_dir("tmp").unwrap_err();
+            assert_eq!(tmp_err, "mount_crossing");
+        }
+        let same = scope.open_dir("usr");
+        assert!(
+            same.is_ok(),
+            "aynı filesystem alt dizini açılabilmeli: {same:?}"
+        );
+    }
+
+    #[test]
+    fn root_mount_point_itself_is_allowed() {
+        let root = temp_root("root-mount");
+        fs::write(root.join("notes.txt"), "ok").unwrap();
+        let scope = ProjectScope::new(&root).unwrap();
+        let (_file, _path, stat) = scope.open_file("notes.txt").unwrap();
+        assert!(stat.is_file);
+    }
+
+    #[test]
+    fn root_descriptor_rejects_symlink_root() {
+        let real = temp_root("root-real");
+        let outside = temp_root("root-out");
+        fs::write(outside.join("secret.txt"), "disari").unwrap();
+        fs::write(real.join("marker.txt"), "icerde").unwrap();
+        let link = std::env::temp_dir().join(format!(
+            "maraton-scope-root-link-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        symlink(&outside, &link).unwrap();
+        let err = ProjectScope::new(&link).unwrap_err();
+        assert!(
+            err == "symlink_escape" || err == "not_a_directory" || err.contains("symlink"),
+            "symlink kök takip edilmemeli: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "disari"
+        );
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&real);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn root_descriptor_symlink_race_cannot_open_outside() {
+        let parent = temp_root("root-race-parent");
+        let real = parent.join("project");
+        let outside = temp_root("root-race-out");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("marker.txt"), "icerde").unwrap();
+        fs::write(outside.join("secret.txt"), "disari").unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stop);
+        let real_clone = real.clone();
+        let outside_clone = outside.clone();
+        let attacker = std::thread::spawn(move || {
+            let backup = real_clone.with_extension("bak");
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = fs::rename(&real_clone, &backup);
+                let _ = symlink(&outside_clone, &real_clone);
+                let _ = fs::remove_file(&real_clone);
+                let _ = fs::rename(&backup, &real_clone);
+            }
+        });
+        for _ in 0..50 {
+            if let Ok(scope) = ProjectScope::new(&real) {
+                if let Ok((mut file, _path, _stat)) = scope.open_file("secret.txt") {
+                    let mut buf = String::new();
+                    let _ = std::io::Read::read_to_string(&mut file, &mut buf);
+                    assert_ne!(buf, "disari", "symlink yarışı dış kökü açtı");
+                }
+                if let Ok((mut file, _path, _stat)) = scope.open_file("marker.txt") {
+                    let mut buf = String::new();
+                    let _ = std::io::Read::read_to_string(&mut file, &mut buf);
+                    assert_eq!(buf, "icerde");
+                }
+            }
+            assert_eq!(
+                fs::read_to_string(outside.join("secret.txt")).unwrap(),
+                "disari"
+            );
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        attacker.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "disari"
+        );
+    }
+
+    #[test]
+    fn non_linux_platform_has_no_path_fallback() {
+        let source = include_str!("os_scope.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("linux_dirfd_required"));
+        assert!(production.contains("openat2_unavailable"));
+        assert!(!production.contains("std::fs::read("));
+        assert!(!production.contains("fs::read_to_string("));
+        assert!(!production.contains("fs::read("));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let err = ProjectScope::new(std::env::temp_dir()).unwrap_err();
+            assert_eq!(err, "linux_dirfd_required");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let root = temp_root("linux-ok");
+            assert!(ProjectScope::new(&root).is_ok());
+        }
     }
 }

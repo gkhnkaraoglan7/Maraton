@@ -244,4 +244,4 @@ Idempotency anahtarı handler öncesinde `BEGIN IMMEDIATE` transaction ve `PRIMA
 
 Host kontrolü varsayılan kapalıdır ve Policy Engine tarafından reddedilir. Durum: `verified`.
 
-Host bağdaştırıcıları: süreç sonlandırma, servis değiştirme, sudo/root ve paket kurulumu `not_implemented` / kapalı. Gözlem amaçlı süreç, uygulama ve paket inspect araçları Faz 10 kod/test kapsamındadır. Proje dosya araçları dirfd ve `openat2` ile köke bağlıdır. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).
+Host bağdaştırıcıları: süreç sonlandırma, servis değiştirme, sudo/root ve paket kurulumu `not_implemented` / kapalı. Gözlem amaçlı süreç, uygulama ve paket inspect araçları Faz 10 kod/test kapsamındadır. Proje dosya araçları dirfd ve `openat2` ile köke bağlıdır; hard link okuması `st_nlink` ile, nested mount geçişi `RESOLVE_NO_XDEV` ile reddedilir. Ayrıntı: [TERMINAL_OS.md](TERMINAL_OS.md).

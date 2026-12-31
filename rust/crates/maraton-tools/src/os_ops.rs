@@ -1,6 +1,6 @@
 use crate::os_scope::{
     atomic_write, copy_path, list_dir_entries, looks_binary, mkdir_path, read_file_bytes,
-    redact_secrets, rename_path, unlink_path, NodeEntry, ProjectScope,
+    redact_secrets, reject_hardlink_on_file, rename_path, unlink_path, NodeEntry, ProjectScope,
 };
 use crate::terminal::{TerminalRuntime, TRUSTED_BIN_DIRS};
 use serde_json::{json, Value};
@@ -38,6 +38,7 @@ pub fn read_file(scope: &ProjectScope, path: &str, max_bytes: usize) -> Result<V
     let (mut file, resolved, stat) = scope.open_file(path)?;
     let limit = max_bytes.clamp(1, READ_LIMIT);
     let mut bytes = read_file_bytes(&mut file, limit)?;
+    reject_hardlink_on_file(&file)?;
     if looks_binary(&bytes) {
         return Ok(json!({
             "ok": false,
@@ -73,6 +74,8 @@ pub fn file_metadata(scope: &ProjectScope, path: &str) -> Result<Value, String> 
         "is_symlink": stat.is_symlink,
         "size": stat.size,
         "readonly": stat.readonly,
+        "nlink": stat.nlink,
+        "hardlink_risk": stat.hardlink_risk,
     }))
 }
 
@@ -127,6 +130,7 @@ pub fn preview_write(scope: &ProjectScope, path: &str, content: &str) -> Result<
     let previous = match scope.open_file(path) {
         Ok((mut file, _, _)) => {
             let bytes = read_file_bytes(&mut file, READ_LIMIT)?;
+            reject_hardlink_on_file(&file)?;
             if looks_binary(&bytes) {
                 return Err("binary_file".into());
             }

@@ -1092,3 +1092,108 @@ async fn delete_policy_and_disabled_write_defaults_are_unchanged() {
     assert_eq!(write.status, ExecutionStatus::Denied);
     assert_eq!(fs::read_to_string(root.join("gone.txt")).unwrap(), "x");
 }
+
+#[tokio::test]
+async fn hardlinked_file_is_rejected_by_read_file() {
+    let root = temp_root("hard-read");
+    let outside = temp_root("hard-read-out");
+    fs::write(outside.join("secret.txt"), "gizli-hardlink").unwrap();
+    fs::hard_link(outside.join("secret.txt"), root.join("alias.txt")).unwrap();
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-1",
+                json!({"path": "alias.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Failed);
+    assert!(!result.execution_performed);
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "gizli-hardlink"
+    );
+}
+
+#[tokio::test]
+async fn hardlinked_file_is_rejected_as_copy_source() {
+    let root = temp_root("hard-copy");
+    let outside = temp_root("hard-copy-out");
+    fs::write(outside.join("secret.txt"), "gizli-kopya").unwrap();
+    fs::hard_link(outside.join("secret.txt"), root.join("alias.txt")).unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.copy_file").unwrap();
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.copy_file",
+                "call-1",
+                json!({"path": "alias.txt", "to": "copied.txt"}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Failed);
+    assert!(!root.join("copied.txt").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "gizli-kopya"
+    );
+}
+
+#[tokio::test]
+async fn hardlink_metadata_reports_nlink_without_reading_target() {
+    let root = temp_root("hard-meta");
+    let outside = temp_root("hard-meta-out");
+    fs::write(outside.join("secret.txt"), "meta-gizli").unwrap();
+    fs::hard_link(outside.join("secret.txt"), root.join("alias.txt")).unwrap();
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.file_metadata",
+                "call-1",
+                json!({"path": "alias.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded);
+    let output = result.output.unwrap();
+    assert!(output["nlink"].as_u64().unwrap() > 1);
+    assert_eq!(output["hardlink_risk"], true);
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "meta-gizli"
+    );
+}
+
+#[tokio::test]
+async fn normal_single_link_file_read_still_works() {
+    let root = temp_root("single-read");
+    fs::write(root.join("notes.txt"), "tek-link").unwrap();
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-1",
+                json!({"path": "notes.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded);
+    assert_eq!(result.output.unwrap()["content"], "tek-link");
+}

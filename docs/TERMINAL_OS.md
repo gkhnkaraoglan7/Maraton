@@ -48,9 +48,9 @@ Executable yalnızca güvenilir sistem dizinlerinden çözülür. Canonical hede
 - `fs.copy_file`
 - `fs.delete_file`
 
-Kapsam Core bellek/proje köküdür. Dosya araçları proje kökünü directory file descriptor olarak açar ve alt yolları `openat2` ile `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` üzerinden çözer. Kontrol ve gerçek işlem aynı dirfd zincirine bağlıdır. Traversal, symlink ve kök dışına çıkış reddedilir. Yazma geçici dosya + `renameat2` ile yapılır. Binary dosya metin gibi okunmaz. Büyük dosya sınırlı okunur. `fs.write_file` `preview=true` ile diff üretir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. `openat2` yoksa işlem güvenli olmayan yola düşmez; açık hata döner.
+Kapsam Core bellek/proje köküdür. Proje kökü `/` üzerinden bileşen bileşen `openat2` ile açılır; kök açılışında symlink takip edilmez ve `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` kullanılır. Kökün kendisi mount noktası olabilir. Kök descriptor'ından sonraki alt yollar ek olarak `RESOLVE_NO_XDEV` ile çözülür; nested veya bind mount geçişi `mount_crossing` ile reddedilir. Kontrol ve gerçek işlem aynı dirfd zincirine bağlıdır. Traversal, symlink ve kök dışına çıkış reddedilir. Regular file için `fstat` `st_nlink > 1` ise `fs.read_file` ve `fs.copy_file` kaynağı `hardlink_rejected` döner; hedef inode canonical path ile tahmin edilmez. `fs.file_metadata` `nlink` ve `hardlink_risk` bildirir. Yazma geçici dosya + `renameat2` ile yapılır. Binary dosya metin gibi okunmaz. Büyük dosya sınırlı okunur. `fs.write_file` `preview=true` ile diff üretir. Yazma araçları varsayılan kapalıdır. Silme `destructive` sınıftadır ve varsayılan deny korunur. `openat2` yoksa veya platform Linux değilse işlem güvenli olmayan yola düşmez; açık hata döner.
 
-Terminal komutları hâlâ doğrulanmış yol metnini child sürece verir. Bu, dosya araçlarındaki dirfd korumasının yerine geçmez.
+Terminal komutları hâlâ doğrulanmış yol metnini child sürece verir. Bu, dosya araçlarındaki dirfd korumasının yerine geçmez. Hard link reddi proje içindeki birden fazla adlı regular file'ı da kapsar; bu güvenli varsayılandır.
 
 ## Süreç, uygulama, paket
 
@@ -75,9 +75,9 @@ Execution audit ve idempotency Faz 9 deposunu kullanır. Tool sonucu `verified_s
 | Alan | Kod | Test | Canlı doğrulama |
 | --- | --- | --- | --- |
 | Terminal Execution Engine | implemented | tested | yapılmadı |
-| Dosya scope güvenliği | implemented (dirfd/`openat2`) | tested | yapılmadı |
+| Dosya scope güvenliği | implemented (dirfd/`openat2`, hard link, `RESOLVE_NO_XDEV`) | tested | yapılmadı |
 | Süreç gözlemi | implemented | tested | yapılmadı |
 | Uygulama keşfi | implemented | tested | yapılmadı |
 | Paket/yapılandırma preview | implemented | tested | yapılmadı |
 | Paket kurulumu / servis / kill / GUI açma | not_implemented | — | yapılmadı |
-| Faz 10 genel | kod/test uygulandı | 26 kabul testi | `live_verified` değil |
+| Faz 10 genel | kod/test uygulandı | kabul, TOCTOU, hard link ve mount testleri | `live_verified` değil |
