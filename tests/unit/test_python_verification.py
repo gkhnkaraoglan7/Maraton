@@ -55,10 +55,12 @@ def rust_verify_lib() -> Path:
 def _root(tmp_path: Path, name: str) -> Path:
     root = tmp_path / name
     root.mkdir()
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     return root
 
 
 def _engine(root: Path, lib: Path) -> VerificationEngine:
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     return VerificationEngine.open(root, library=lib)
 
 
@@ -175,6 +177,7 @@ def test_real_browser_evidence_verification(
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     try:
+        os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
         engine = VerificationEngine.open(
             root,
             library=rust_verify_lib,
@@ -280,6 +283,7 @@ def test_model_verified_success_claim_is_rejected(
 
 def test_missing_rust_engine_is_fail_closed(tmp_path: Path) -> None:
     root = _root(tmp_path, "missing-lib")
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     engine = VerificationEngine.open(
         root,
         library=tmp_path / "missing-libmaraton_verify_ffi.so",
@@ -482,3 +486,85 @@ def test_python_json_and_constructor_cannot_mint_verified() -> None:
     )
     assert parsed.status != VerificationStatus.VERIFIED
     assert parsed.verified_success is False
+
+
+def test_arbitrary_root_is_rejected(tmp_path: Path, rust_verify_lib: Path) -> None:
+    trusted = _root(tmp_path, "trusted-root")
+    other = tmp_path / "other-root"
+    other.mkdir()
+    (other / "secret.txt").write_text("dış", encoding="utf-8")
+    os.environ["MARATON_PROJECT_ROOT"] = str(trusted.resolve())
+    engine = VerificationEngine.open(other, library=rust_verify_lib)
+    with pytest.raises(Exception, match="güvenilir çalışma alanı|reddedildi|kullanılamıyor"):
+        engine.collect_file("task-root", "secret.txt")
+    result = engine.verify(
+        VerificationRequest(
+            task_id="task-root",
+            expected_result="x",
+            actual_result="y",
+            rules=[],
+        )
+    )
+    assert result.verified_success is False
+    assert result.status != VerificationStatus.VERIFIED
+
+
+def test_deleted_audit_does_not_keep_verified_success(
+    tmp_path: Path, rust_verify_lib: Path
+) -> None:
+    root = _root(tmp_path, "deleted-audit")
+    engine = _engine(root, rust_verify_lib)
+    evidence = engine.collect_command("task-audit-del", executable="pwd", argv=[])
+    db = root / "execution" / "index" / "maraton_execution.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM tool_execution_audit")
+    conn.commit()
+    conn.close()
+    result = engine.verify(
+        VerificationRequest(
+            task_id="task-audit-del",
+            expected_result="pwd",
+            actual_result="çalıştı",
+            evidence_ids=[evidence.evidence_id],
+            rules=[VerificationRule.command_output(expected_exit_code=0)],
+        )
+    )
+    assert result.verified_success is False
+    assert result.status != VerificationStatus.VERIFIED
+
+
+def test_corrupt_ffi_response_is_fail_closed() -> None:
+    from maraton.verify.engine import _result_from_ffi
+
+    result = _result_from_ffi({"status": "Nope", "verified_success": True})
+    assert result.status == VerificationStatus.ERROR
+    assert result.verified_success is False
+    broken = _result_from_ffi(None)
+    assert broken.verified_success is False
+
+
+def test_concurrent_python_verify_calls(tmp_path: Path, rust_verify_lib: Path) -> None:
+    root = _root(tmp_path, "concurrent")
+    (root / "note.txt").write_text("eşzamanlı", encoding="utf-8")
+    engine = _engine(root, rust_verify_lib)
+    engine.collect_file("task-conc", "note.txt")
+    results: list[VerificationStatus] = []
+
+    def _run() -> None:
+        outcome = engine.verify(
+            VerificationRequest(
+                task_id="task-conc",
+                expected_result="dosya",
+                actual_result="ok",
+                rules=[_file_rule("note.txt", "eşzamanlı")],
+            )
+        )
+        results.append(outcome.status)
+
+    threads = [threading.Thread(target=_run) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results
+    assert all(status == VerificationStatus.VERIFIED for status in results)

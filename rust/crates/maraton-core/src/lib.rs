@@ -51,7 +51,6 @@ pub struct MaratonCore {
     memory_root: PathBuf,
     agent_limits: AgentLimits,
     tasks: HashMap<String, Task>,
-    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     production_locked: bool,
 }
 
@@ -326,10 +325,13 @@ impl MaratonCore {
         if result.tool_id != "terminal.run" || !result.handler_invoked {
             return Ok(());
         }
-        let receipt = match self.gateway.issue_command_receipt(result) {
-            Ok(receipt) => receipt,
-            Err(_) => return Ok(()),
-        };
+        if result.status != maraton_tools::ExecutionStatus::Succeeded {
+            return Ok(());
+        }
+        let receipt = self
+            .gateway
+            .issue_command_receipt(result)
+            .map_err(CoreError::Verification)?;
         self.verifier
             .collect_command(&receipt)
             .map(|_| ())
@@ -343,10 +345,14 @@ impl MaratonCore {
         if !maraton_tools::is_browser_observation_tool(&result.tool_id) || !result.handler_invoked {
             return Ok(());
         }
-        let receipt = match self.gateway.issue_browser_receipt(result).await {
-            Ok(receipt) => receipt,
-            Err(_) => return Ok(()),
-        };
+        if result.status != maraton_tools::ExecutionStatus::Succeeded {
+            return Ok(());
+        }
+        let receipt = self
+            .gateway
+            .issue_browser_receipt(result)
+            .await
+            .map_err(CoreError::Verification)?;
         self.verifier
             .collect_browser(&receipt)
             .map(|_| ())
@@ -362,6 +368,11 @@ impl MaratonCore {
         tool_id: &str,
         handler: Arc<dyn ToolHandler>,
     ) -> Result<(), CoreError> {
+        if self.production_locked {
+            return Err(CoreError::Task(
+                "üretim Core handler değişikliğini kabul etmez".into(),
+            ));
+        }
         if self.gateway.registry().find(tool_id).is_none() {
             return Err(CoreError::Task(format!("handler için araç yok: {tool_id}")));
         }

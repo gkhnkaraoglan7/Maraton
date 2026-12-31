@@ -148,7 +148,13 @@ impl VerificationEngine {
     }
 
     pub fn verify(&mut self, request: &VerificationRequest) -> VerificationResult {
-        let _ = self.audit(&request.task_id, "verification_started", "independent");
+        if let Err(error) = self.audit(&request.task_id, "verification_started", "independent") {
+            return VerificationResult::new(
+                VerificationStatus::Error,
+                format!("doğrulama audit yazılamadı: {error}"),
+                Vec::new(),
+            );
+        }
         if request.task_id.trim().is_empty() {
             let _ = self.audit(&request.task_id, "verification_error", "task_id boş");
             return VerificationResult::new(
@@ -344,7 +350,13 @@ impl VerificationEngine {
             }
         }
 
-        let _ = self.audit(&request.task_id, "verification_succeeded", "verified");
+        if let Err(error) = self.audit(&request.task_id, "verification_succeeded", "verified") {
+            return VerificationResult::new(
+                VerificationStatus::Error,
+                format!("doğrulama audit yazılamadı: {error}"),
+                Vec::new(),
+            );
+        }
         VerificationResult::new(
             VerificationStatus::Verified,
             "bağımsız kanıt kuralları sağlandı",

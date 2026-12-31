@@ -188,6 +188,7 @@ impl ProjectScope {
         if stat.is_symlink {
             return Err("symlink_escape".into());
         }
+        reject_hardlinked_regular(&stat)?;
         Ok(path)
     }
 

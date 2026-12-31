@@ -9,9 +9,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-# Yalnızca Rust FFI yanıtını okuyan motor bu mührü kullanır.
-# Python çağıranı VerificationResult kurarak Verified üretemez.
-_RUST_RESULT_SEAL = object()
 
 
 class VerificationStatus(str, Enum):
@@ -127,7 +124,6 @@ class VerificationResult:
     verified_success: bool
     reason: str
     evidence_ids: list[str]
-    _seal: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         minted = (
@@ -135,7 +131,7 @@ class VerificationResult:
             or self.verified_success
             or self.evidence_sufficient
         )
-        if minted and self._seal is not _RUST_RESULT_SEAL:
+        if minted:
             object.__setattr__(self, "status", VerificationStatus.ERROR)
             object.__setattr__(self, "evidence_sufficient", False)
             object.__setattr__(self, "verified_success", False)
@@ -147,31 +143,9 @@ class VerificationResult:
                 )
 
     @classmethod
-    def from_rust(
-        cls,
-        payload: dict[str, Any] | None,
-        *,
-        seal: object | None = None,
-    ) -> VerificationResult:
-        if seal is not _RUST_RESULT_SEAL:
-            return cls.fail_closed("dış JSON Verified üretemez")
-        data = payload or {}
-        raw_status = str(data.get("status") or "")
-        try:
-            status = VerificationStatus(raw_status)
-        except ValueError:
-            return cls.fail_closed("Rust doğrulama durumu okunamadı")
-        verified = status is VerificationStatus.VERIFIED and bool(
-            data.get("verified_success")
-        )
-        return cls(
-            status=status,
-            evidence_sufficient=verified and bool(data.get("evidence_sufficient")),
-            verified_success=verified,
-            reason=str(data.get("reason") or ""),
-            evidence_ids=[str(item) for item in data.get("evidence_ids") or []],
-            _seal=_RUST_RESULT_SEAL,
-        )
+    def from_rust(cls, payload: dict[str, Any] | None) -> VerificationResult:
+        _ = payload
+        return cls.fail_closed("dış JSON Verified üretemez")
 
     @classmethod
     def fail_closed(
@@ -187,5 +161,4 @@ class VerificationResult:
             verified_success=False,
             reason=reason,
             evidence_ids=[],
-            _seal=_RUST_RESULT_SEAL,
         )

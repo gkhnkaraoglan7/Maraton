@@ -17,8 +17,12 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 static CALL_SEQ: AtomicU64 = AtomicU64::new(1);
+static FFI_LOCK: Mutex<()> = Mutex::new(());
+const ABI_VERSION: u32 = 1;
+const MAX_FFI_INPUT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct FfiRequest {
@@ -50,12 +54,12 @@ pub fn dispatch_json(input: &str) -> String {
 }
 
 fn dispatch(input: &str) -> Result<Value, String> {
+    if input.len() > MAX_FFI_INPUT_BYTES {
+        return Err("doğrulama isteği boyut sınırını aşıyor".into());
+    }
     let request: FfiRequest =
         serde_json::from_str(input).map_err(|err| format!("geçersiz doğrulama isteği: {err}"))?;
-    let root = PathBuf::from(request.root.trim());
-    if root.as_os_str().is_empty() {
-        return Err("doğrulama kökü boş olamaz".into());
-    }
+    let root = bind_trusted_root(&request.root)?;
     match request.op.as_str() {
         "collect_file" => collect_file(&root, &request),
         "collect_command" => collect_command(&root, &request),
@@ -259,6 +263,40 @@ fn require_task_id(task_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn bind_trusted_root(requested: &str) -> Result<PathBuf, String> {
+    let trusted = trusted_workspace()?;
+    let requested = PathBuf::from(requested.trim());
+    if requested.as_os_str().is_empty() {
+        return Err("doğrulama kökü boş olamaz".into());
+    }
+    let requested = requested
+        .canonicalize()
+        .map_err(|_| "doğrulama kökü çözülemedi".to_string())?;
+    if requested != trusted {
+        return Err("doğrulama kökü güvenilir çalışma alanı ile eşleşmiyor".into());
+    }
+    Ok(trusted)
+}
+
+fn trusted_workspace() -> Result<PathBuf, String> {
+    let raw = std::env::var("MARATON_PROJECT_ROOT")
+        .map_err(|_| "MARATON_PROJECT_ROOT güvenilir kökü tanımlı değil".to_string())?;
+    let path = PathBuf::from(raw.trim());
+    if path.as_os_str().is_empty() {
+        return Err("MARATON_PROJECT_ROOT boş olamaz".into());
+    }
+    let trusted = path
+        .canonicalize()
+        .map_err(|_| "güvenilir proje kökü çözülemedi".to_string())?;
+    if !trusted.is_dir() {
+        return Err("güvenilir proje kökü dizin değil".into());
+    }
+    if trusted == Path::new("/") {
+        return Err("dosya sistemi kökü doğrulama alanı olamaz".into());
+    }
+    Ok(trusted)
+}
+
 fn open_engine(root: &Path) -> Result<VerificationEngine, String> {
     VerificationEngine::open_with_file_scope(root, root).map_err(|err| err.to_string())
 }
@@ -318,6 +356,11 @@ fn fail_closed(error: &str) -> Value {
     })
 }
 
+#[no_mangle]
+pub extern "C" fn maraton_verify_abi_version() -> u32 {
+    ABI_VERSION
+}
+
 /// # Safety
 /// `input` ya null olur ya da geçerli, NUL sonlu bir C dizesini gösterir.
 #[no_mangle]
@@ -331,8 +374,18 @@ unsafe fn dispatch_c(input: *const c_char) -> String {
     if input.is_null() {
         return fail_closed("doğrulama isteği boş").to_string();
     }
-    match CStr::from_ptr(input).to_str() {
-        Ok(text) => dispatch_json(text),
+    let bytes = CStr::from_ptr(input).to_bytes();
+    if bytes.len() > MAX_FFI_INPUT_BYTES {
+        return fail_closed("doğrulama isteği boyut sınırını aşıyor").to_string();
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => {
+            let _guard = match FFI_LOCK.lock() {
+                Ok(guard) => guard,
+                Err(_) => return fail_closed("doğrulama kilidi kullanılamıyor").to_string(),
+            };
+            dispatch_json(text)
+        }
         Err(_) => fail_closed("doğrulama isteği UTF-8 değil").to_string(),
     }
 }
@@ -375,6 +428,7 @@ mod tests {
     #[test]
     fn ingest_from_json_is_rejected() {
         let root = temp_root();
+        std::env::set_var("MARATON_PROJECT_ROOT", &root);
         let response = dispatch_json(
             &json!({
                 "op": "ingest_evidence",
@@ -387,5 +441,42 @@ mod tests {
         assert_eq!(value["ok"], false);
         assert_eq!(value["result"]["verified_success"], false);
         assert_eq!(value["result"]["status"], "Error");
+    }
+
+    #[test]
+    fn arbitrary_root_is_rejected() {
+        let trusted = temp_root();
+        let other = temp_root();
+        std::env::set_var("MARATON_PROJECT_ROOT", &trusted);
+        let response = dispatch_json(
+            &json!({
+                "op": "verify",
+                "root": other,
+                "request": {
+                    "task_id": "task-root",
+                    "expected_result": "x",
+                    "actual_result": "y",
+                    "evidence_ids": [],
+                    "rules": []
+                }
+            })
+            .to_string(),
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["result"]["verified_success"], false);
+        assert!(value["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("güvenilir çalışma alanı"));
+    }
+
+    #[test]
+    fn oversized_payload_is_rejected() {
+        let huge = "x".repeat(MAX_FFI_INPUT_BYTES + 8);
+        let response = dispatch_json(&huge);
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["result"]["verified_success"], false);
     }
 }

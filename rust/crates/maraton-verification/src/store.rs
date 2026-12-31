@@ -151,7 +151,9 @@ impl EvidenceStore {
 
 fn apply_migrations(connection: &mut Connection) -> Result<(), VerificationError> {
     connection
-        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+        .execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )
         .map_err(|err| VerificationError::Storage(err.to_string()))?;
     let tx = connection
         .transaction()

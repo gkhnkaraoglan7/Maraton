@@ -6,6 +6,7 @@ Bu testler gerçek Rust FFI kütüphanesini kullanır. Mock doğrulama yoktur.
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 from pathlib import Path
 
@@ -53,6 +54,7 @@ def test_forged_python_evidence_cannot_verify(
 ) -> None:
     root = tmp_path / "forged-sec"
     root.mkdir()
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     engine = VerificationEngine.open(root, library=rust_verify_lib)
     forged = Evidence(
         evidence_id="ev-sec-forged",
@@ -92,6 +94,7 @@ def test_fake_collector_id_cannot_mint_trust(
 ) -> None:
     root = tmp_path / "collector-sec"
     root.mkdir()
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     engine = VerificationEngine.open(root, library=rust_verify_lib)
     with pytest.raises(Exception, match="reddedildi|kabul edilmez|sahte"):
         engine.ingest_evidence(
@@ -121,6 +124,7 @@ def test_fake_collector_id_cannot_mint_trust(
 def test_missing_engine_and_external_json_are_fail_closed(tmp_path: Path) -> None:
     root = tmp_path / "closed-sec"
     root.mkdir()
+    os.environ["MARATON_PROJECT_ROOT"] = str(root.resolve())
     engine = VerificationEngine.open(
         root, library=tmp_path / "missing-libmaraton_verify_ffi.so"
     )

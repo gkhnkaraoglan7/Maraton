@@ -16,10 +16,11 @@ from maraton.verify.models import (
     VerificationRequest,
     VerificationResult,
     VerificationStatus,
-    _RUST_RESULT_SEAL,
 )
 
 LIB_NAME = "libmaraton_verify_ffi.so"
+ABI_VERSION = 1
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 class VerificationRejected(RuntimeError):
@@ -117,17 +118,13 @@ class VerificationEngine:
         except Exception as error:  # noqa: BLE001
             return VerificationResult.fail_closed(str(error), VerificationStatus.ERROR)
         if not payload.get("ok"):
-            result = VerificationResult.from_rust(
-                payload.get("result"), seal=_RUST_RESULT_SEAL
-            )
+            result = _result_from_ffi(payload.get("result"))
             if result.status is VerificationStatus.VERIFIED:
                 return VerificationResult.fail_closed(
                     str(payload.get("error") or "doğrulama başarısız")
                 )
             return result
-        return VerificationResult.from_rust(
-            payload.get("result"), seal=_RUST_RESULT_SEAL
-        )
+        return _result_from_ffi(payload.get("result"))
 
     def audit_records(self) -> list[dict[str, Any]]:
         payload = self._call({"op": "audit_records"})
@@ -150,6 +147,12 @@ class _RustClient:
         if path is None or not path.is_file() or path.name != LIB_NAME:
             raise FileNotFoundError("Rust verify FFI kütüphanesi yok")
         self._lib = ctypes.CDLL(str(path))
+        if not hasattr(self._lib, "maraton_verify_abi_version"):
+            raise FileNotFoundError("Rust verify FFI ABI sürümü yok")
+        self._lib.maraton_verify_abi_version.argtypes = []
+        self._lib.maraton_verify_abi_version.restype = ctypes.c_uint32
+        if int(self._lib.maraton_verify_abi_version()) != ABI_VERSION:
+            raise FileNotFoundError("Rust verify FFI ABI sürümü uyumsuz")
         self._lib.maraton_verify_call.argtypes = [ctypes.c_char_p]
         self._lib.maraton_verify_call.restype = ctypes.c_void_p
         self._lib.maraton_verify_free.argtypes = [ctypes.c_void_p]
@@ -164,17 +167,50 @@ class _RustClient:
             raw = ctypes.cast(pointer, ctypes.c_char_p).value
             if raw is None:
                 raise RuntimeError("Rust doğrulama yanıtı okunamadı")
-            return json.loads(raw.decode("utf-8"))
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Rust doğrulama yanıtı boyut sınırını aşıyor")
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise RuntimeError("Rust doğrulama yanıtı nesne değil")
+            return parsed
         finally:
             self._lib.maraton_verify_free(pointer)
 
 
+def _result_from_ffi(payload: dict[str, Any] | None) -> VerificationResult:
+    data = payload or {}
+    raw_status = str(data.get("status") or "")
+    try:
+        status = VerificationStatus(raw_status)
+    except ValueError:
+        return VerificationResult.fail_closed("Rust doğrulama durumu okunamadı")
+    verified = status is VerificationStatus.VERIFIED and bool(data.get("verified_success"))
+    if not verified:
+        return VerificationResult(
+            status=status,
+            evidence_sufficient=False,
+            verified_success=False,
+            reason=str(data.get("reason") or ""),
+            evidence_ids=[str(item) for item in data.get("evidence_ids") or []],
+        )
+    # VerificationResult.__post_init__ kamu kurulumunda Verified'i reddeder.
+    # FFI yolu bu yüzden nesneyi mühürsüz kurup alanları yalnızca burada doldurur.
+    result = object.__new__(VerificationResult)
+    object.__setattr__(result, "status", VerificationStatus.VERIFIED)
+    object.__setattr__(result, "evidence_sufficient", bool(data.get("evidence_sufficient")))
+    object.__setattr__(result, "verified_success", True)
+    object.__setattr__(result, "reason", str(data.get("reason") or ""))
+    object.__setattr__(
+        result,
+        "evidence_ids",
+        [str(item) for item in data.get("evidence_ids") or []],
+    )
+    return result
+
+
 def _default_library() -> Path | None:
     root = Path(__file__).resolve().parents[3]
-    for candidate in (
-        root / "rust" / "target" / "release" / LIB_NAME,
-        root / "rust" / "target" / "debug" / LIB_NAME,
-    ):
-        if candidate.is_file():
-            return candidate
+    candidate = root / "rust" / "target" / "release" / LIB_NAME
+    if candidate.is_file():
+        return candidate
     return None
