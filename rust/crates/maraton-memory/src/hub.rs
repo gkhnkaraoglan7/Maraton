@@ -7,6 +7,8 @@ use crate::query::{
 };
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -91,12 +93,60 @@ struct ReaderPool {
     limit: usize,
     state: Mutex<PoolState>,
     available: Condvar,
+    #[cfg(test)]
+    open_gate: Mutex<Option<Arc<ReaderOpenGate>>>,
+}
+
+#[cfg(test)]
+struct ReaderOpenGate {
+    started: (Mutex<bool>, Condvar),
+    released: (Mutex<bool>, Condvar),
+}
+
+#[cfg(test)]
+impl ReaderOpenGate {
+    fn new() -> Self {
+        Self {
+            started: (Mutex::new(false), Condvar::new()),
+            released: (Mutex::new(false), Condvar::new()),
+        }
+    }
+
+    fn wait_until_open_started(&self) {
+        let mut started = self.started.0.lock().unwrap();
+        while !*started {
+            started = self.started.1.wait(started).unwrap();
+        }
+    }
+
+    fn release_open(&self) {
+        *self.released.0.lock().unwrap() = true;
+        self.released.1.notify_all();
+    }
+
+    fn pause_during_open(&self) {
+        *self.started.0.lock().unwrap() = true;
+        self.started.1.notify_all();
+        let mut released = self.released.0.lock().unwrap();
+        while !*released {
+            released = self.released.1.wait(released).unwrap();
+        }
+    }
 }
 
 struct PoolState {
     idle: Vec<Connection>,
     created: usize,
     closed: bool,
+    poisoned: bool,
+}
+
+#[cfg(test)]
+struct PoolSnapshot {
+    created: usize,
+    idle: usize,
+    closed: bool,
+    poisoned: bool,
 }
 
 impl ReaderPool {
@@ -113,54 +163,136 @@ impl ReaderPool {
                 idle: Vec::new(),
                 created: 0,
                 closed: false,
+                poisoned: false,
             }),
             available: Condvar::new(),
+            #[cfg(test)]
+            open_gate: Mutex::new(None),
         })
+    }
+
+    #[cfg(test)]
+    fn install_open_gate(&self, gate: Arc<ReaderOpenGate>) {
+        *self.open_gate.lock().unwrap() = Some(gate);
+    }
+
+    #[cfg(test)]
+    fn pause_if_gated(&self) {
+        let gate = self.open_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.pause_during_open();
+        }
+    }
+
+    #[cfg(test)]
+    fn idle_count(&self) -> Result<usize, MemoryError> {
+        Ok(self.lock_state()?.idle.len())
+    }
+
+    #[cfg(test)]
+    fn poison_for_test(&self) {
+        let _guard = self.state.lock().unwrap();
+        panic!("reader pool kilidi test için zehirlendi");
+    }
+
+    #[cfg(test)]
+    fn snapshot_for_test(&self) -> PoolSnapshot {
+        let state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        PoolSnapshot {
+            created: state.created,
+            idle: state.idle.len(),
+            closed: state.closed,
+            poisoned: state.poisoned,
+        }
     }
 
     fn checkout(&self) -> Result<Connection, MemoryError> {
         let mut state = self.lock_state()?;
         loop {
-            if state.closed {
-                return Err(MemoryError::storage("bellek deposu kapatıldı"));
-            }
+            Self::reject_if_unusable(&state)?;
             if let Some(connection) = state.idle.pop() {
                 return Ok(connection);
             }
             if state.created < self.limit {
                 state.created += 1;
                 drop(state);
-                match open_reader_connection(&self.db_path) {
-                    Ok(connection) => return Ok(connection),
+                #[cfg(test)]
+                self.pause_if_gated();
+                return self.finish_created_connection(open_reader_connection(&self.db_path));
+            }
+            state = match self.available.wait(state) {
+                Ok(state) => state,
+                Err(poisoned) => {
+                    let mut state = poisoned.into_inner();
+                    Self::mark_broken(&mut state);
+                    self.available.notify_all();
+                    return Err(Self::poison_error());
+                }
+            };
+        }
+    }
+
+    fn finish_created_connection(
+        &self,
+        opened: Result<Connection, MemoryError>,
+    ) -> Result<Connection, MemoryError> {
+        match self.state.lock() {
+            Ok(mut state) => {
+                if state.closed || state.poisoned {
+                    state.created = state.created.saturating_sub(1);
+                    self.available.notify_one();
+                    drop(opened);
+                    return Err(Self::closed_error());
+                }
+                match opened {
+                    Ok(connection) => Ok(connection),
                     Err(err) => {
-                        let mut state = self.lock_state()?;
                         state.created = state.created.saturating_sub(1);
                         self.available.notify_one();
-                        return Err(err);
+                        Err(err)
                     }
                 }
             }
-            state = self
-                .available
-                .wait(state)
-                .map_err(|_| MemoryError::storage("okuyucu havuzu kilidi alınamadı"))?;
+            Err(poisoned) => {
+                drop(opened);
+                let mut state = poisoned.into_inner();
+                Self::mark_broken(&mut state);
+                state.created = state.created.saturating_sub(1);
+                self.available.notify_all();
+                Err(Self::poison_error())
+            }
         }
     }
 
     fn checkin(&self, connection: Connection) {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if state.closed {
-            state.created = state.created.saturating_sub(1);
-            drop(connection);
-        } else {
-            state.idle.push(connection);
+        match self.state.lock() {
+            Ok(mut state) => {
+                if state.closed || state.poisoned {
+                    state.created = state.created.saturating_sub(1);
+                    drop(connection);
+                } else {
+                    state.idle.push(connection);
+                }
+                self.available.notify_one();
+            }
+            Err(poisoned) => {
+                drop(connection);
+                let mut state = poisoned.into_inner();
+                Self::mark_broken(&mut state);
+                state.created = state.created.saturating_sub(1);
+                self.available.notify_all();
+            }
         }
-        self.available.notify_one();
     }
 
+    /// `close()` tamamlandıktan sonra yeni okuma başlatılamaz.
+    /// Kapanıştan önce checkout edilmiş bir lease mevcut okumasını bitirebilir;
+    /// iade edildiğinde bağlantı havuza dönmez ve `created` azaltılır.
+    /// `close()`, bağlantı açma aşamasındaki checkout bitişini beklemez; o checkout
+    /// bağlantıyı çağırana vermeden kapanışı görür, bağlantıyı kapatır ve hata döner.
     fn close(&self) -> Result<(), MemoryError> {
         let mut state = self.lock_state()?;
         state.closed = true;
@@ -176,9 +308,47 @@ impl ReaderPool {
     }
 
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, PoolState>, MemoryError> {
-        self.state
-            .lock()
-            .map_err(|_| MemoryError::storage("okuyucu havuzu kilidi alınamadı"))
+        match self.state.lock() {
+            Ok(state) => {
+                if state.poisoned {
+                    Err(Self::poison_error())
+                } else {
+                    Ok(state)
+                }
+            }
+            Err(poisoned) => {
+                let mut state = poisoned.into_inner();
+                Self::mark_broken(&mut state);
+                self.available.notify_all();
+                Err(Self::poison_error())
+            }
+        }
+    }
+
+    fn reject_if_unusable(state: &PoolState) -> Result<(), MemoryError> {
+        if state.poisoned {
+            return Err(Self::poison_error());
+        }
+        if state.closed {
+            return Err(Self::closed_error());
+        }
+        Ok(())
+    }
+
+    fn mark_broken(state: &mut PoolState) {
+        state.poisoned = true;
+        state.closed = true;
+        let drained = state.idle.len();
+        state.idle.clear();
+        state.created = state.created.saturating_sub(drained);
+    }
+
+    fn closed_error() -> MemoryError {
+        MemoryError::storage("bellek deposu kapatıldı")
+    }
+
+    fn poison_error() -> MemoryError {
+        MemoryError::storage("okuyucu havuzu kilidi alınamadı")
     }
 }
 
@@ -235,10 +405,10 @@ impl MemoryHub {
     }
 
     pub fn close(&self) -> Result<(), MemoryError> {
-        self.pool.close()?;
+        let pool_result = self.pool.close();
         let mut writer = self.lock_writer()?;
         *writer = None;
-        Ok(())
+        pool_result
     }
 
     pub fn with_reader<T>(
@@ -358,4 +528,162 @@ fn open_reader_connection(db_path: &Path) -> Result<Connection, MemoryError> {
         .execute_batch("PRAGMA query_only = ON; PRAGMA foreign_keys = ON;")
         .map_err(|err| MemoryError::storage(err.to_string()))?;
     Ok(connection)
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::fs;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "maraton-memory-pool-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn seed(hub: &MemoryHub) {
+        hub.with_writer(|engine| {
+            engine.create_memory(
+                "user",
+                "havuz",
+                "kapanis yarisi icin kayit pool-lifecycle-token",
+                &[],
+                "test",
+                0.9,
+                70,
+                None,
+                Some("mem-pool-life"),
+                "active",
+            )
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn checkout_open_close_race_does_not_hand_out_reader() {
+        let hub = Arc::new(MemoryHub::open(temp_root()).unwrap());
+        seed(hub.as_ref());
+        let gate = Arc::new(ReaderOpenGate::new());
+        hub.pool.install_open_gate(Arc::clone(&gate));
+
+        let checkout_hub = Arc::clone(&hub);
+        let checkout = thread::spawn(move || {
+            checkout_hub.with_reader(|reader| reader.get_memory("mem-pool-life", false, false))
+        });
+
+        gate.wait_until_open_started();
+        assert_eq!(hub.open_reader_count(), 1);
+        hub.close().unwrap();
+        gate.release_open();
+
+        let result = checkout.join().unwrap();
+        assert!(
+            result.is_err(),
+            "kapanmış havuz yeni okuyucu bağlantısı vermemelidir"
+        );
+        assert_eq!(hub.open_reader_count(), 0);
+        assert_eq!(hub.pool.idle_count().unwrap(), 0);
+        assert!(hub
+            .search_memory(
+                Some("pool-lifecycle-token"),
+                None,
+                None,
+                Some("active"),
+                "confidence",
+                8,
+                0,
+            )
+            .is_err());
+        assert!(hub.get_memory("mem-pool-life", false, false).is_err());
+        assert!(hub
+            .with_reader(|reader| reader.memory_exists("mem-pool-life"))
+            .is_err());
+    }
+
+    #[test]
+    fn closed_pool_rejects_new_reads_and_reclaims_existing_lease() {
+        let hub = Arc::new(MemoryHub::open(temp_root()).unwrap());
+        seed(hub.as_ref());
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let reader_hub = Arc::clone(&hub);
+        let started_reader = Arc::clone(&started);
+        let release_reader = Arc::clone(&release);
+        let reader = thread::spawn(move || {
+            reader_hub.with_reader(|reader| {
+                started_reader.wait();
+                release_reader.wait();
+                reader.get_memory("mem-pool-life", false, false)
+            })
+        });
+
+        started.wait();
+        assert_eq!(hub.open_reader_count(), 1);
+        hub.close().unwrap();
+        assert!(hub
+            .with_reader(|reader| reader.get_memory("mem-pool-life", false, false))
+            .is_err());
+        release.wait();
+        let finished = reader.join().unwrap();
+        assert!(finished.is_ok());
+        assert_eq!(hub.open_reader_count(), 0);
+        assert_eq!(hub.pool.idle_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn poisoned_pool_lock_does_not_silently_recover() {
+        let hub = Arc::new(MemoryHub::open(temp_root()).unwrap());
+        seed(hub.as_ref());
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let reader_hub = Arc::clone(&hub);
+        let started_reader = Arc::clone(&started);
+        let release_reader = Arc::clone(&release);
+        let reader = thread::spawn(move || {
+            reader_hub.with_reader(|reader| {
+                started_reader.wait();
+                release_reader.wait();
+                reader.get_memory("mem-pool-life", false, false)
+            })
+        });
+
+        started.wait();
+        assert_eq!(hub.open_reader_count(), 1);
+        let poison_hub = Arc::clone(&hub);
+        let poisoned = thread::spawn(move || {
+            poison_hub.pool.poison_for_test();
+        });
+        assert!(poisoned.join().is_err());
+        release.wait();
+        let _ = reader.join().unwrap();
+
+        let snapshot = hub.pool.snapshot_for_test();
+        assert!(snapshot.closed || snapshot.poisoned);
+        assert_eq!(snapshot.created, 0);
+        assert_eq!(snapshot.idle, 0);
+        assert!(hub
+            .search_memory(
+                Some("pool-lifecycle-token"),
+                None,
+                None,
+                Some("active"),
+                "confidence",
+                8,
+                0,
+            )
+            .is_err());
+        assert!(hub.get_memory("mem-pool-life", false, false).is_err());
+        assert!(hub
+            .with_reader(|reader| reader.memory_exists("mem-pool-life"))
+            .is_err());
+        assert!(hub.pool.checkout().is_err());
+    }
 }
