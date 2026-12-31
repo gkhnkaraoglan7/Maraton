@@ -320,8 +320,8 @@ async fn project_root_change_does_not_move_memory() {
     }
     let core = MaratonCore::open_with_roots(&project_b, &memory).unwrap();
     let content = core
-        .with_memory(|engine| {
-            engine
+        .with_memory(|reader| {
+            reader
                 .get_memory("mem-stable-1", false, false)
                 .map(|record| record.content)
                 .map_err(|err| maraton_core::CoreError::Memory(err.to_string()))

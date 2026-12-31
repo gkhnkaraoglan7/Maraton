@@ -299,13 +299,7 @@ impl MaratonCore {
         if already {
             return Ok(());
         }
-        let hits = {
-            let engine = self
-                .memory
-                .lock()
-                .map_err(|_| CoreError::Memory("bellek kilidi alınamadı".into()))?;
-            relevant_memory_hits(&engine, &goal)
-        };
+        let hits = self.with_memory(|reader| Ok(relevant_memory_hits(reader, &goal)))?;
         if let Some(message) = memory_data_message(&hits) {
             let task = self.task_mut(task_id)?;
             task.memory_hit_ids = hits.iter().map(|hit| hit.memory_id.clone()).collect();
@@ -330,29 +324,33 @@ impl MaratonCore {
             .iter()
             .map(|item| item.tool_id.clone())
             .collect();
-        let Ok(engine) = self.memory.lock() else {
-            return;
-        };
-        if task.status == TaskStatus::Completed {
-            let _ = engine.record_experience_success(
-                &format!("görev {}", task.id),
-                "agent_loop",
-                task.final_answer.as_deref().unwrap_or("completion_claim"),
-                &format!("tools={}", tools.join(",")),
-                "agent_loop",
-            );
-        } else if task.status == TaskStatus::Failed {
-            let _ = engine.record_experience_failure(
-                &format!("görev {}", task.id),
-                task.error.as_deref().unwrap_or("failed"),
-                &tools,
-                "agent_loop",
-                "model alternatif denedi",
-                "failed",
-                "hata modele geri verildi",
-                "agent_loop",
-            );
-        }
+        let status = task.status;
+        let task_id_owned = task.id.clone();
+        let final_answer = task.final_answer.clone();
+        let error = task.error.clone();
+        let _ = self.memory.with_writer(|engine| {
+            if status == TaskStatus::Completed {
+                let _ = engine.record_experience_success(
+                    &format!("görev {}", task_id_owned),
+                    "agent_loop",
+                    final_answer.as_deref().unwrap_or("completion_claim"),
+                    &format!("tools={}", tools.join(",")),
+                    "agent_loop",
+                );
+            } else if status == TaskStatus::Failed {
+                let _ = engine.record_experience_failure(
+                    &format!("görev {}", task_id_owned),
+                    error.as_deref().unwrap_or("failed"),
+                    &tools,
+                    "agent_loop",
+                    "model alternatif denedi",
+                    "failed",
+                    "hata modele geri verildi",
+                    "agent_loop",
+                );
+            }
+            Ok(())
+        });
     }
 
     fn guard_loop(

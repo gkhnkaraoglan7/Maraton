@@ -2,7 +2,9 @@
 
 mod engine;
 mod errors;
+mod hub;
 mod models;
+mod query;
 mod schema;
 mod transfer;
 mod validation;
@@ -12,6 +14,7 @@ pub use errors::{
     MemoryError, MemoryNotFoundError, MemoryStorageError, MemoryTransferError,
     MemoryValidationError,
 };
+pub use hub::{MemoryHub, MemoryReader, DEFAULT_READER_LIMIT};
 pub use models::{
     ImportReport, MemoryCategory, MemoryRecord, MemoryStatus, SearchHit, SkillLifecycle,
 };

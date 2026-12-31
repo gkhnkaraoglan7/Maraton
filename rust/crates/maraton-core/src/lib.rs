@@ -18,7 +18,7 @@ pub use prompt::agent_system_prompt;
 pub use task::{StepRecord, Task, TaskStatus, ToolCallCandidate};
 
 use crate::memory_ctx::install_memory_search;
-use maraton_memory::MemoryEngine;
+use maraton_memory::{MemoryEngine, MemoryHub, MemoryReader};
 #[cfg(feature = "test-support")]
 use maraton_model::DisconnectedModelClient;
 use maraton_model::{
@@ -36,12 +36,12 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub struct MaratonCore {
     pub policy: Rc<PolicyEngine>,
     pub gateway: ToolGateway,
-    memory: Arc<Mutex<MemoryEngine>>,
+    memory: Arc<MemoryHub>,
     model: Box<dyn ModelClient>,
     context: ConversationContext,
     verifier: VerificationEngine,
@@ -123,9 +123,9 @@ impl MaratonCore {
             .map_err(CoreError::Task)?;
         install_os_catalog(&mut gateway, project_root).map_err(CoreError::Task)?;
         install_browser_catalog(&mut gateway, project_root).map_err(CoreError::Task)?;
-        let memory = Arc::new(Mutex::new(
-            MemoryEngine::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?,
-        ));
+        let memory = Arc::new(
+            MemoryHub::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?,
+        );
         install_memory_search(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
         let verifier = VerificationEngine::open_with_file_scope(project_root, project_root)
             .map_err(|err| CoreError::Verification(err.to_string()))?;
@@ -162,26 +162,44 @@ impl MaratonCore {
         self.output_reserve
     }
 
+    pub fn shared_memory(&self) -> Arc<MemoryHub> {
+        Arc::clone(&self.memory)
+    }
+
     pub fn with_memory<T>(
         &self,
-        f: impl FnOnce(&MemoryEngine) -> Result<T, CoreError>,
+        f: impl FnOnce(&MemoryReader<'_>) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        let guard = self
-            .memory
-            .lock()
-            .map_err(|_| CoreError::Memory("bellek kilidi alınamadı".into()))?;
-        f(&guard)
+        let mut outcome: Option<Result<T, CoreError>> = None;
+        self.memory
+            .with_reader(|reader| {
+                outcome = Some(f(reader));
+                Ok(())
+            })
+            .map_err(|err| CoreError::Memory(err.to_string()))?;
+        outcome.unwrap_or_else(|| {
+            Err(CoreError::Memory(
+                "bellek okuma işlemi sonuç üretmedi".into(),
+            ))
+        })
     }
 
     pub fn with_memory_mut<T>(
         &self,
         f: impl FnOnce(&mut MemoryEngine) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        let mut guard = self
-            .memory
-            .lock()
-            .map_err(|_| CoreError::Memory("bellek kilidi alınamadı".into()))?;
-        f(&mut guard)
+        let mut outcome: Option<Result<T, CoreError>> = None;
+        self.memory
+            .with_writer_mut(|engine| {
+                outcome = Some(f(engine));
+                Ok(())
+            })
+            .map_err(|err| CoreError::Memory(err.to_string()))?;
+        outcome.unwrap_or_else(|| {
+            Err(CoreError::Memory(
+                "bellek yazma işlemi sonuç üretmedi".into(),
+            ))
+        })
     }
 
     pub fn model(&self) -> &dyn ModelClient {
