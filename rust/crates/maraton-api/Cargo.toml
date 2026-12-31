@@ -1,0 +1,12 @@
+[package]
+name = "maraton-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MARATON local API surface without a running server"
+
+[dependencies]
+maraton-core = { path = "../maraton-core" }
+serde.workspace = true
+thiserror.workspace = true

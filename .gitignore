@@ -31,3 +31,6 @@ var/browser-profile/*
 .env.*
 *.pem
 *.key
+
+# Rust
+rust/target/

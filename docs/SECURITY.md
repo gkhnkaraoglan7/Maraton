@@ -4,6 +4,8 @@ Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
 Politika değerleri `config/policy.toml` içindedir. Bu dosya Faz 4'te gevşetilmemiştir.
 
+Python Policy Engine varsayılan güvenlik uygulamasıdır. Rust `maraton-policy` aynı kararları üretir. Model risk seviyesini veya izinleri değiştiremez. Gateway güvenlik kararını atlayamaz. Rust Gateway de araç çalıştırmaz.
+
 ## Merkezi politika
 
 Her araç çağrısı çalıştırılmadan önce Policy Engine tarafından değerlendirilir. Durum: `verified`.

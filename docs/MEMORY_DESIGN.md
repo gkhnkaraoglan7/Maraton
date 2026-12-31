@@ -4,6 +4,8 @@ Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
 MARATON'un kendi belleği birincil veri kaynağıdır. Ana depo SQLite'tır. Letta bağdaştırıcısı yoktur.
 
+Python Memory Engine varsayılan uygulamadır. Rust `maraton-memory` aynı şemayı okur. İki motor aynı dosyaya eşzamanlı yazmamalıdır. Bu fazda tek yazıcı kuralı geçerlidir. Mevcut veritabanı silinmedi.
+
 Rutin okuma, yazma, arama ve güncelleme kullanıcı onayı istemez. Onay, yüksek etkili araç işlemleri içindir.
 
 ## Yedi kategori
@@ -47,6 +49,8 @@ data/memory/
 SQLite ayarları: WAL, foreign keys, transaction, indeksler, migration tablosu.
 
 Arama SQLite FTS5 iledir. FTS5 yoksa motor açık hata verir.
+
+Rust motoru `rusqlite` bundled SQLite kullanır. WAL, foreign keys, FTS5 ve Python şema sürümü 1 korunur. Rust, Python'un yazdığı geçici veritabanını okuyabilir.
 
 Markdown dışa aktarma bu fazda yoktur. JSON export vardır.
 

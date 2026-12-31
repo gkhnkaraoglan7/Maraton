@@ -2,7 +2,9 @@
 
 Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
 
-Bu belge Faz 5 durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
+Bu belge Faz 5 ve Rust geçiş durumunu yansıtır. Karar döngüsü ve gerçek araç yürütmesi yoktur.
+
+Varsayılan çalışma zamanı Python'dur. Rust çekirdeği `rust/` altında ayrı crate'ler olarak durur. Python kodu silinmedi.
 
 ## Tek karar merkezi
 
@@ -22,20 +24,23 @@ Harici ajanlar kapalıdır. Durum: `not_implemented`. Yapılandırmada `external
 
 ## Modüller
 
-Tüm modüller aynı Python paketindedir.
+Python paketi referans uygulamadır. Rust crate'leri aynı sorumlulukları taşır.
 
-| Modül | Görev | Durum |
-| --- | --- | --- |
-| `maraton.core` | Karar döngüsü, plan, araç seçimi | not_implemented |
-| `maraton.policy` | Risk, izin, onay, denetim kaydı | verified |
-| `maraton.tools` | Tool Registry, şema, Gateway | verified |
-| `maraton.adapters` | Dosya, terminal, host, tarayıcı bağdaştırıcıları | not_implemented |
-| `maraton.memory` | Yedi bellek kategorisi, SQLite, FTS5 | verified |
-| `maraton.model` | OpenAI uyumlu model istemcisi | not_implemented |
-| `maraton.verify` | Bağımsız doğrulama | not_implemented |
-| `maraton.learn` | Deneyim ve beceri kapısı | not_implemented |
+| Modül | Python | Rust crate | Rust durum |
+| --- | --- | --- | --- |
+| Core | not_implemented | `maraton-core` | implemented (koordinasyon; karar döngüsü yok) |
+| Policy | verified | `maraton-policy` | implemented |
+| Tools / Gateway | verified | `maraton-tools` | implemented |
+| Memory | verified | `maraton-memory` | implemented |
+| Model | not_implemented | `maraton-model` | implemented (yalnızca arayüz) |
+| Verification | not_implemented | `maraton-verification` | implemented (yalnızca arayüz) |
+| API | not_implemented | `maraton-api` | implemented (sunucu yok) |
+| Adapters | not_implemented | yok | not_implemented |
+| Learn | not_implemented | bellek skill yaşam döngüsü | implemented (kod çalıştıran skill yok) |
 
-| `maraton.api` | Yerel API ve kullanıcı yüzeyi | not_implemented |
+Bağımlılık yönü: `maraton-core` → policy, tools, memory, model, verification. `maraton-tools` → policy. `maraton-api` → core. Memory bağımsızdır. Döngüsel bağımlılık yoktur.
+
+Model katmanı araç çalıştırmaz. Gateway her çağrıda Policy Engine kararını yeniden uygular. `execution_performed` false kalır.
 
 ## Süreç sınırları
 
@@ -70,7 +75,7 @@ Gerçek araç yürütmesi Gateway'in arkasına sonra eklenecektir. Bugün Gatewa
 
 Core karar döngüsü: `not_implemented`.
 
-Gateway içindeki güvenlik sırası: `verified`.
+Gateway içindeki güvenlik sırası Python'da `verified`, Rust'ta `implemented`.
 
 ## Host ve dış sistem
 

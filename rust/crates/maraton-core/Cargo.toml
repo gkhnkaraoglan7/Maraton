@@ -1,0 +1,21 @@
+[package]
+name = "maraton-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MARATON Core coordination without becoming the default runtime"
+
+[dependencies]
+maraton-memory = { path = "../maraton-memory" }
+maraton-model = { path = "../maraton-model" }
+maraton-policy = { path = "../maraton-policy" }
+maraton-tools = { path = "../maraton-tools" }
+maraton-verification = { path = "../maraton-verification" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[[bin]]
+name = "maraton-parity"
+path = "src/bin/maraton_parity.rs"

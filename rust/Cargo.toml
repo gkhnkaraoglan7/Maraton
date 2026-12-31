@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/maraton-policy",
+    "crates/maraton-tools",
+    "crates/maraton-memory",
+    "crates/maraton-model",
+    "crates/maraton-verification",
+    "crates/maraton-api",
+    "crates/maraton-core",
+]
+
+[workspace.package]
+edition = "2021"
+license = "UNLICENSED"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
+regex = { version = "=1.13.2" }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.158" }
+sha2 = { version = "=0.11.3" }
+thiserror = { version = "=2.0.28" }
+toml = { version = "=1.2.3" }
+uuid = { version = "=1.30.1", features = ["v4"] }

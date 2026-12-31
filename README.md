@@ -12,7 +12,9 @@ Tek karar merkezi **MARATON Core**'dur. Model planlamaya yardım eder. Güvenlik
 
 ## Bu fazın durumu
 
-Bu depo **Faz 5 kalıcı bellek motorunu** içerir.
+Bu depo **Faz 5 kalıcı bellek motorunu** ve **Rust çekirdek geçişinin ilk uygulamasını** içerir.
+
+Varsayılan çalışma zamanı hâlâ Python'dur. Rust workspace `rust/` altındadır.
 
 | Özellik | Durum |
 | --- | --- |
@@ -26,6 +28,10 @@ Bu depo **Faz 5 kalıcı bellek motorunu** içerir.
 | Tool Gateway karar kapısı | verified |
 | Model araç keşfi | verified |
 | Kalıcı bellek motoru | verified |
+| Rust Policy Engine | implemented |
+| Rust Tool Registry ve Gateway | implemented |
+| Rust Memory Engine | implemented |
+| Rust varsayılan runtime | not_implemented |
 | Gerçek araç yürütme | not_implemented |
 | Çalışan karar döngüsü | not_implemented |
 | Model bağlantısı | not_implemented |
@@ -53,7 +59,8 @@ Localhost tek başına güvenlik sınırı kabul edilmez.
 
 - `config/` yapılandırma
 - `docs/` mimari sözleşme
-- `src/maraton/` Python paketi
+- `src/maraton/` Python paketi (referans çalışma zamanı)
+- `rust/` Rust workspace (geçiş uygulaması)
 - `data/` bellek, görev, denetim, kanıt ve beceri verisi
 - `var/` günlük ve tarayıcı profili
 - `tests/` birim, bütünleşme ve güvenlik testleri
@@ -66,6 +73,7 @@ Testler:
 
 ```bash
 python3 -m pytest tests/unit tests/security
+cd rust && cargo test --workspace
 ```
 
 ## Belgeler
