@@ -593,8 +593,9 @@ fn python_database_roundtrip_read() {
     let root = temp_root();
     let db = root.join("index").join("maraton_memory.sqlite3");
     fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src");
     let status = std::process::Command::new("python3")
-        .env("PYTHONPATH", "/home/gokhan/Maraton/src")
+        .env("PYTHONPATH", &src_dir)
         .arg("-c")
         .arg(format!(
             "from maraton.memory.engine import MemoryEngine\n\
