@@ -159,7 +159,7 @@ jobs:
         working-directory: rust
         run: |
           set -euo pipefail
-          # Warm Firefox shared libraries into page cache so the first browser.launch test does not hit the 20s cold-start timeout on shared CI VMs.
+          # Warm Firefox shared libraries into page cache so the first browser.launch is not a cold start on shared CI VMs.
           warm_profile="$(mktemp -d)"
           timeout 45 firefox --headless --profile "$warm_profile" --screenshot /dev/null about:blank >/dev/null 2>&1 || true
           rm -rf "$warm_profile"

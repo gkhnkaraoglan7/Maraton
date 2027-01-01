@@ -91,7 +91,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
         (
             "browser.launch",
             "İzole Firefox oturumu başlatır",
-            20.0,
+            45.0,
             "conditional",
             empty_input(),
         ),
@@ -105,7 +105,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
         (
             "browser.restart",
             "Firefox oturumunu yeniden başlatır",
-            25.0,
+            50.0,
             "conditional",
             empty_input(),
         ),

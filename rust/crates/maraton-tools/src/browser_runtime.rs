@@ -51,7 +51,7 @@ impl BrowserRuntime {
         fs::create_dir_all(&roots.upload_dir).map_err(|err| err.to_string())?;
         fs::create_dir_all(&roots.screenshot_dir).map_err(|err| err.to_string())?;
         let client = Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(45))
             .no_proxy()
             .build()
             .map_err(|err| err.to_string())?;
