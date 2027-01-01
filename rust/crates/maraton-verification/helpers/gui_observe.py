@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -133,22 +132,6 @@ def require_observation_id(observation_id: str) -> None:
         fail("observation kimliği geçersiz")
 
 
-def require_private_workspace(dest: Path) -> Path:
-    try:
-        meta = dest.lstat()
-    except OSError:
-        fail("observation çalışma dizini yok")
-    if stat.S_ISLNK(meta.st_mode) or dest.is_symlink():
-        fail("observation çalışma dizini symlink olamaz")
-    if not stat.S_ISDIR(meta.st_mode):
-        fail("observation çalışma dizini geçersiz")
-    if meta.st_uid != os.getuid():
-        fail("observation çalışma dizini sahibi geçersiz")
-    if (meta.st_mode & 0o777) != 0o700:
-        fail("observation çalışma dizini izni 0700 değil")
-    return dest
-
-
 def write_inherited_capture(fd_spec: str, data: bytes) -> None:
     if not fd_spec.startswith("/proc/self/fd/"):
         fail("capture descriptor geçersiz")
@@ -188,22 +171,7 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
         os.close(fd)
 
 
-def unlink_portal_source_if_same(path: Path, owned: os.stat_result) -> None:
-    try:
-        current = path.lstat()
-    except OSError:
-        return
-    if not stat_is_reg(current) or path.is_symlink():
-        return
-    if current.st_dev != owned.st_dev or current.st_ino != owned.st_ino:
-        return
-    try:
-        path.unlink()
-    except OSError:
-        pass
-
-
-def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path:
+def capture_screenshot(observation_id: str, capture_fd: str) -> None:
     try:
         import dbus
         from dbus.mainloop.glib import DBusGMainLoop
@@ -211,7 +179,6 @@ def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path
     except Exception as exc:  # noqa: BLE001
         fail(f"portal screenshot bağımlılığı yok: {exc}")
 
-    dest = require_private_workspace(dest)
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     portal = bus.get_object(
@@ -239,28 +206,23 @@ def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path
     if response != 0 or not result.get("uri"):
         fail("portal screenshot başarısız")
     source = portal_source(str(result["uri"]))
-    data, source_meta = read_nofollow(source)
+    data, _source_meta = read_nofollow(source)
     write_inherited_capture(capture_fd, data)
-    if source.parent.name in {"Resimler", "Pictures"} and source.name.startswith(
-        "Screenshot"
-    ):
-        unlink_portal_source_if_same(source, source_meta)
     require_observation_id(observation_id)
-    return dest / CAPTURE_NAME
 
 
 def main() -> None:
-    if len(sys.argv) != 4:
-        fail("hedef dizin, observation kimliği ve capture descriptor gerekli")
-    dest = Path(sys.argv[1])
-    observation_id = sys.argv[2]
-    capture_fd = sys.argv[3]
+    if len(sys.argv) != 3:
+        fail("observation kimliği ve capture descriptor gerekli")
+    observation_id = sys.argv[1]
+    capture_fd = sys.argv[2]
     require_observation_id(observation_id)
-    dest = require_private_workspace(dest)
+    if not capture_fd.startswith("/proc/self/fd/"):
+        fail("capture descriptor geçersiz")
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         fail("GUI oturumu yok")
     focused, windows, elements = observe_windows()
-    screenshot = capture_screenshot(dest, observation_id, capture_fd)
+    capture_screenshot(observation_id, capture_fd)
     print(
         json.dumps(
             {
@@ -269,7 +231,7 @@ def main() -> None:
                 "windows": windows,
                 "ui_elements": elements,
                 "observation_id": observation_id,
-                "screenshot_path": str(screenshot),
+                "screenshot_name": CAPTURE_NAME,
             },
             ensure_ascii=False,
         )

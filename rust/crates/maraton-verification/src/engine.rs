@@ -36,6 +36,7 @@ pub struct VerificationEngine {
     fail_gui_rollback: bool,
     #[cfg(any(test, feature = "test-support"))]
     forced_gui_observation_id: Option<String>,
+    gui_orphans: Vec<String>,
 }
 
 impl VerificationEngine {
@@ -46,7 +47,7 @@ impl VerificationEngine {
     pub fn open_with_file_scope(root: &Path, file_scope: &Path) -> Result<Self, VerificationError> {
         std::fs::create_dir_all(file_scope)
             .map_err(|err| VerificationError::Storage(err.to_string()))?;
-        Ok(Self {
+        let mut engine = Self {
             store: EvidenceStore::open(root)?,
             file_collector: FileEvidenceCollector::open(file_scope)?,
             command_collector: CommandEvidenceCollector,
@@ -60,7 +61,67 @@ impl VerificationEngine {
             fail_gui_rollback: false,
             #[cfg(any(test, feature = "test-support"))]
             forced_gui_observation_id: None,
-        })
+            gui_orphans: Vec::new(),
+        };
+        engine.refresh_gui_orphans()?;
+        engine.audit_drop_cleanup_errors("gui-recovery")?;
+        Ok(engine)
+    }
+
+    pub fn gui_orphan_observations(&self) -> &[String] {
+        &self.gui_orphans
+    }
+
+    fn refresh_gui_orphans(&mut self) -> Result<(), VerificationError> {
+        let scans = crate::gui::scan_gui_workspaces(&self.execution_root)?;
+        let receipts = self.store.list_gui_receipt_ids()?;
+        let screenshot_refs = self.store.list_gui_screenshot_refs()?;
+        let mut orphans = Vec::new();
+        let receipt_set: HashSet<&str> = receipts.iter().map(String::as_str).collect();
+        for scan in &scans {
+            if scan.unexpected || scan.has_transient_files || !scan.has_screenshot {
+                orphans.push(scan.observation_id.clone());
+                continue;
+            }
+            if !receipt_set.contains(scan.observation_id.as_str()) {
+                orphans.push(scan.observation_id.clone());
+            }
+        }
+        for receipt in &receipts {
+            let present = scans.iter().any(|scan| {
+                scan.observation_id == *receipt && scan.has_screenshot && !scan.unexpected
+            });
+            if !present {
+                orphans.push(receipt.clone());
+            }
+        }
+        for screenshot_ref in screenshot_refs {
+            let observation_id = screenshot_ref
+                .strip_prefix("evidence/gui/")
+                .and_then(|rest| rest.strip_suffix("/screenshot.png"));
+            match observation_id {
+                Some(id) if crate::gui::validate_observation_id(id).is_ok() => {
+                    let present = scans
+                        .iter()
+                        .any(|scan| scan.observation_id == id && scan.has_screenshot);
+                    if !present {
+                        orphans.push(id.to_string());
+                    }
+                }
+                _ => orphans.push(screenshot_ref),
+            }
+        }
+        orphans.sort();
+        orphans.dedup();
+        self.gui_orphans = orphans;
+        Ok(())
+    }
+
+    fn audit_drop_cleanup_errors(&mut self, task_id: &str) -> Result<(), VerificationError> {
+        for detail in crate::gui::take_drop_cleanup_errors() {
+            self.audit(task_id, "evidence_cleanup_failed", &detail)?;
+        }
+        Ok(())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -253,6 +314,8 @@ impl VerificationEngine {
         }
         screenshot.disarm();
         workspace.keep();
+        self.refresh_gui_orphans()?;
+        self.audit_drop_cleanup_errors(task_id)?;
         Ok(evidence)
     }
 
@@ -273,7 +336,10 @@ impl VerificationEngine {
         task_id: &str,
         workspace: &mut crate::gui::ObservationWorkspace,
     ) -> Result<(), VerificationError> {
-        if let Err(error) = workspace.cleanup_all() {
+        let cleanup = workspace.cleanup_all();
+        self.audit_drop_cleanup_errors(task_id)?;
+        self.refresh_gui_orphans()?;
+        if let Err(error) = cleanup {
             self.audit(task_id, "evidence_cleanup_failed", &error.to_string())?;
             return Err(error);
         }
@@ -325,15 +391,21 @@ impl VerificationEngine {
         {
             rollback_error = Some(error);
         }
-        if let Err(cleanup_error) = workspace.cleanup_all() {
+        let cleanup_result = workspace.cleanup_all();
+        self.audit_drop_cleanup_errors(task_id)?;
+        self.refresh_gui_orphans()?;
+        if let Err(cleanup_error) = cleanup_result {
             self.audit(
                 task_id,
                 "evidence_cleanup_failed",
                 &cleanup_error.to_string(),
             )?;
-            if rollback_error.is_none() {
-                rollback_error = Some(cleanup_error);
-            }
+            rollback_error = Some(match rollback_error {
+                Some(error) => VerificationError::Storage(format!(
+                    "{error}; GUI cleanup başarısız: {cleanup_error}"
+                )),
+                None => cleanup_error,
+            });
         }
         if let Some(error) = rollback_error {
             if let Err(audit_error) =

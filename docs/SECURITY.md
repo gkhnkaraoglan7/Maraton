@@ -175,7 +175,21 @@ Durum: `implemented`.
 
 ## GUI gözlem dosya güvenliği
 
-Salt okunur GUI collector her observation için collector UID'sine ait `0700` çalışma dizini oluşturur. Capture ve helper dosyaları bu dizinde `openat`/`O_EXCL`/`O_NOFOLLOW`/`0600` ile tutulur. Helper capture'ı açık descriptor üzerinden yazar; path ile oluşturmaz veya silmez. Paylaşılan dizinde `fstatat` + `unlinkat` atomik kabul edilmez. Farklı UID süreçleri `0700` dizine giremez. Aynı UID süreçleri aynı filesystem yetkisine sahiptir; bu yol aynı UID saldırılarına karşı koruma iddia etmez. Cleanup hatası `evidence_cleanup_failed` audit kaydına yazılır. Bu yol Computer Use değildir; mouse ve klavye Faz 12'dedir.
+Gerçek UID sınırı: GUI evidence dosyaları bu süreçte ana uygulama ile aynı host UID'sine aittir. Ayrı collector kullanıcısı, portal broker ve descriptor-only dosya alanı bu makinede uygulanmamıştır. `0700` dizin aynı UID saldırısına karşı yeterli değildir.
+
+İncelenen ayrı UID mimarisi: collector dosya alanı ayrı host UID'sinde tutulur, ana uygulama bu dizini doğrudan değiştiremez, portal erişimi kullanıcı oturumundaki broker'da kalır, helper yalnızca açık descriptor kullanır. Bu makinede `setuid`/`setpriv` EPERM verir, `sudo -n` etkileşimli kimlik ister, AppArmor unprivileged user namespace kısıtı vardır. `unshare --user` ve `bwrap --unshare-user` içerde farklı UID gösterse de host dosya sahibi değişmez; üst süreç aynı dosyayı yazabilir. Bu yüzden user namespace veya bubblewrap izolasyon gibi sunulmaz. Ayrı UID collector GNOME/Wayland portal oturumuna otomatik erişmez; `/run/user/<uid>` `0700` olduğu için oturum broker'ı olmadan ayrı UID tasarımı da çalışmaz. Mevcut canlı yol portalı oturum UID'sindeki helper sürecinde tutar.
+
+Süreç yetkileri:
+- Ana uygulama / Verification Engine: observation dizinini ve evidence dosyalarını oluşturur, okur, receipt yazar, aynı UID ile silebilir. Model, Tool Gateway veya kullanıcı girdisi dosya sahipliğini değiştirmez; ayrı collector politikası da yoktur.
+- Portal helper: oturum D-Bus/AT-SPI kullanır. Capture'ı yalnızca miras alınan descriptor'a yazar. Observation dizinine path ile girmez. Portalın Pictures/Resimler kaynağını silmez. Capture dosyasını path ile oluşturmaz veya silmez.
+- Ayrı UID collector: yok.
+- Portal broker: yok; portal çağrısı helper içindedir.
+
+`fstatat()` ardından `unlinkat()` atomik inode silmesi değildir. Temizlik, açık descriptor kimliğini okuyup adın hâlâ aynı inode'a işaret ettiğini kontrol eder; kontrol ile `unlinkat` arasındaki yarış aynı UID saldırganı için kapanmaz. Cleanup hatası `evidence_cleanup_failed` audit kaydına yazılır. Drop içindeki temizlik hatası süreç içi kayıtta tutulur ve sonraki Engine açılışında veya collect sonunda audit'e alınır. Restart sonrası yarım observation dizinleri, kayıp screenshot ve receipt bağı kopuk kayıtlar orphan olarak tespit edilir; otomatik silinmez.
+
+Test durumu: aynı UID saldırgan süreci observation screenshot'ını değiştirebilir; bu çalışan saldırı testidir. Aynı UID koruma testi bu değişikliği reddetmelidir ve mevcut mimaride başarısızdır. Farklı UID testi gerçek UID değişimi ister; yetki yoksa `UNVERIFIED` kalır, `0700` bit kontrolü başarı sayılmaz.
+
+Bu yol Computer Use değildir; mouse ve klavye Faz 12'dedir. Faz 8 `accepted` değildir.
 
 ## Bellek güvenliği
 

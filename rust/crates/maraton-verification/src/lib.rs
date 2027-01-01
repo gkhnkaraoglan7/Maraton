@@ -18,7 +18,10 @@ pub use collectors::{
 };
 pub use engine::{UnimplementedVerifier, VerificationEngine, Verifier};
 pub use error::VerificationError;
-pub use gui::{gui_session_available, GuiObservation, GuiObserver, LiveGuiObserver};
+pub use gui::{
+    detect_gui_orphans, gui_session_available, scan_gui_workspaces, GuiObservation, GuiObserver,
+    GuiWorkspaceScan, LiveGuiObserver,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use gui::{FakeGuiObserver, HelperLaunchObserver};
 pub use hash::sha256_hex;

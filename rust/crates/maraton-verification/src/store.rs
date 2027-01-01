@@ -219,6 +219,41 @@ impl EvidenceStore {
         Ok(())
     }
 
+    pub(crate) fn list_gui_receipt_ids(&self) -> Result<Vec<String>, VerificationError> {
+        let _guard = self.guard();
+        let mut statement = self
+            .connection
+            .prepare("SELECT observation_id FROM gui_observation_receipt ORDER BY observation_id")
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(|err| VerificationError::Storage(err.to_string()))?);
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn list_gui_screenshot_refs(&self) -> Result<Vec<String>, VerificationError> {
+        let _guard = self.guard();
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT content_ref FROM evidence
+                 WHERE evidence_type = 'gui_state' AND content_ref IS NOT NULL",
+            )
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| VerificationError::Storage(err.to_string()))?;
+        let mut refs = Vec::new();
+        for row in rows {
+            refs.push(row.map_err(|err| VerificationError::Storage(err.to_string()))?);
+        }
+        Ok(refs)
+    }
+
     pub(crate) fn gui_receipt(
         &self,
         observation_id: &str,

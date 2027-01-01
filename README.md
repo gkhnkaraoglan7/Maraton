@@ -65,7 +65,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | File Evidence Collector | geliştirme kapsamında; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Command Evidence Collector | gerçek terminal.run yürütmesinden kanıt üretir; Faz 8 kapanışı yok |
 | Browser Evidence Collector | gerçek Firefox sayfa gözleminden kanıt üretir; Faz 8 kapanışı yok |
-| GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; Faz 8 kapanışı yok |
+| GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; ayrı UID izolasyonu yok; Faz 8 kapanışı yok |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
 | Canlı browser doğrulaması | gerçek gözlem + BrowserSnapshot kuralı çalışır; Faz 8 kapanışı yok |
 | Canlı GUI doğrulaması | GNOME/Wayland gözlemi denendi; diğer masaüstleri canlı doğrulanmadı; Faz 8 `live_verified` kapanışı yok |
@@ -128,7 +128,7 @@ Birim ve bütünleşme testleri GUI oturumu gerektirmez. Canlı GUI collector te
 MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
 ```
 
-GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Her observation collector UID'sine ait `0700` çalışma dizininde tutulur; capture helper'a açık descriptor ile verilir. Farklı UID bu dizine giremez. Aynı UID süreçleri aynı yetkiye sahiptir. Önceden var olan dizin veya dosya silinmez. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
+GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Capture helper'a açık descriptor ile verilir; helper observation dizinine path ile yazmaz ve portal kaynağını silmez. Ayrı collector UID'si yoktur. Aynı UID saldırgan süreci observation dosyasını değiştirebilir. Farklı UID reddi bu makinede yetki olmadığı için doğrulanmamıştır. Önceden var olan dizin veya dosya silinmez. Restart sonrası yarım observation'lar tespit edilir. Faz 8 `accepted` veya `live_verified` değildir. Faz 12 başlatılmadı.
 
 ## Belgeler
 

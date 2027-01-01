@@ -706,8 +706,15 @@ fn helper_has_no_path_based_capture_create_or_unlink() {
     let source = fs::read_to_string(helper_module_path()).unwrap();
     assert!(!source.contains("def write_exclusive"));
     assert!(!source.contains("def unlink_owned"));
+    assert!(!source.contains("def unlink_portal_source_if_same"));
+    assert!(!source.contains("def require_private_workspace"));
     assert!(!source.contains("dest.mkdir"));
+    assert!(!source.contains("os.unlink"));
+    assert!(!source.contains("os.remove"));
+    assert!(!source.contains("os.unlinkat"));
     assert!(source.contains("def write_inherited_capture"));
+    assert!(source.contains("screenshot_name"));
+    assert!(!source.contains("screenshot_path"));
 }
 
 #[test]
@@ -1285,47 +1292,91 @@ fn libc_uid() -> u32 {
 }
 
 #[test]
-fn other_uid_permission_bits_protect_observation_workspace() {
-    use std::os::unix::fs::PermissionsExt;
+fn different_uid_process_cannot_access_observation_workspace() {
     let root = temp_root("other-uid");
     let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
     let evidence = engine.collect_gui("task-gui").unwrap();
     let screenshot = root.join(evidence.content_ref.clone().unwrap());
     let workspace = screenshot.parent().unwrap().to_path_buf();
     let before = sha256_hex(&fs::read(&screenshot).unwrap());
-    let meta = fs::metadata(&workspace).unwrap();
-    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
-    assert_eq!(meta.permissions().mode() & 0o077, 0);
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import os, subprocess, sys
+path = sys.argv[1]
+secret = sys.argv[2]
+owner = os.stat(path).st_uid
+switched = False
+errors = []
+for cmd in (
+    ["setpriv", "--reuid=nobody", "--regid=nogroup", "--clear-groups", "id", "-u"],
+):
+    try:
+        probe = subprocess.run(cmd, capture_output=True, text=True)
+        if probe.returncode == 0 and probe.stdout.strip() not in {"", str(owner)}:
+            switched = True
+            break
+        errors.append(probe.stderr.strip() or probe.stdout.strip() or f"exit {probe.returncode}")
+    except FileNotFoundError as exc:
+        errors.append(str(exc))
+try:
+    os.setuid(65534)
+    if os.getuid() != owner:
+        switched = True
+except OSError as exc:
+    errors.append(str(exc))
+if not switched:
+    print("UNVERIFIED: farklı UID süreci başlatılamadı: " + "; ".join(errors))
+    raise SystemExit(3)
+try:
+    os.listdir(path)
+    raise SystemExit(1)
+except PermissionError:
+    pass
+try:
+    os.rename(secret, secret + ".moved")
+    raise SystemExit(2)
+except PermissionError:
+    pass
+print("different-uid-denied")
+"#,
+        )
+        .arg(&workspace)
+        .arg(&screenshot)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("different-uid-denied"),
+        "UNVERIFIED veya başarısız farklı UID testi: status={:?} stdout={stdout} stderr={stderr}",
+        output.status.code()
+    );
+    assert_eq!(sha256_hex(&fs::read(&screenshot).unwrap()), before);
+}
+
+#[test]
+fn same_uid_attacker_process_can_mutate_observation_workspace() {
+    let root = temp_root("same-uid-attack");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let workspace = screenshot.parent().unwrap().to_path_buf();
+    let before = sha256_hex(&fs::read(&screenshot).unwrap());
     let output = Command::new("/usr/bin/python3")
         .arg("-c")
         .arg(
             r#"
 import os, sys
-path = sys.argv[1]
+workspace = sys.argv[1]
 secret = sys.argv[2]
-mode = os.stat(path).st_mode & 0o777
-owner = os.stat(path).st_uid
-assert mode == 0o700
-assert owner == os.getuid()
-# POSIX: group/other have no access bits, so a different UID cannot list or replace entries.
-assert (mode & 0o077) == 0
-try:
-    os.setuid(65534)
-    switched = os.getuid() != owner
-except OSError:
-    switched = False
-if switched:
-    try:
-        os.listdir(path)
-        raise SystemExit(1)
-    except PermissionError:
-        pass
-    try:
-        os.rename(secret, secret + ".moved")
-        raise SystemExit(2)
-    except PermissionError:
-        pass
-print("permission-isolated")
+assert os.getuid() == os.stat(workspace).st_uid
+os.listdir(workspace)
+fd = os.open(secret, os.O_WRONLY)
+os.write(fd, b"same-uid-attacker-bytes")
+os.close(fd)
+print("same-uid-mutated")
 "#,
         )
         .arg(&workspace)
@@ -1334,10 +1385,217 @@ print("permission-isolated")
         .unwrap();
     assert!(
         output.status.success(),
-        "farklı UID izin kontrolü başarısız: {}",
+        "aynı UID saldırgan süreci çalışmadı: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_ne!(
+        sha256_hex(&fs::read(&screenshot).unwrap()),
+        before,
+        "aynı UID saldırganı dosyayı değiştirebildi; bu koruma kanıtı değildir"
+    );
+}
+
+#[test]
+fn same_uid_attacker_cannot_mutate_protected_collector_files() {
+    let root = temp_root("same-uid-protect");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let workspace = screenshot.parent().unwrap().to_path_buf();
+    let before = sha256_hex(&fs::read(&screenshot).unwrap());
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import os, sys
+workspace = sys.argv[1]
+secret = sys.argv[2]
+try:
+    os.listdir(workspace)
+except PermissionError:
+    print("list-denied")
+    raise SystemExit(0)
+try:
+    fd = os.open(secret, os.O_WRONLY)
+except PermissionError:
+    print("write-denied")
+    raise SystemExit(0)
+os.write(fd, b"blocked")
+os.close(fd)
+raise SystemExit(1)
+"#,
+        )
+        .arg(&workspace)
+        .arg(&screenshot)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "aynı UID saldırganı korunan collector alanını değiştirebildi veya erişebildi: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(sha256_hex(&fs::read(&screenshot).unwrap()), before);
+}
+
+#[test]
+fn helper_rejects_workspace_path_instead_of_capture_descriptor() {
+    let root = temp_root("helper-path-argv");
+    let gui_dir = prepare_private_gui_dir(&root);
+    let observation_id = "gui-99999999999999999999999999999999";
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&workspace).unwrap();
+    let capture = workspace.join("capture.png");
+    fs::write(&capture, b"do-not-touch").unwrap();
+    let before = sha256_hex(&fs::read(&capture).unwrap());
+    let output = Command::new("/usr/bin/python3")
+        .arg(helper_module_path())
+        .arg(&workspace)
+        .arg(observation_id)
+        .arg(&capture)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
+    assert_eq!(fs::read(&capture).unwrap(), b"do-not-touch");
+}
+
+#[test]
+fn helper_write_uses_inherited_descriptor_not_workspace_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("helper-fd");
+    let target = root.join("owned-fd.bin");
+    {
+        let file = fs::File::create(&target).unwrap();
+        let mut permissions = file.metadata().unwrap().permissions();
+        permissions.set_mode(0o600);
+        file.set_permissions(permissions).unwrap();
+    }
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = os.open(sys.argv[2], os.O_RDWR)
+try:
+    mod.write_inherited_capture(f"/proc/self/fd/{fd}", b"\x89PNG\r\n\x1a\nfd-bytes")
+finally:
+    os.close(fd)
+print("wrote-fd")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "descriptor yazımı başarısız: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"\x89PNG\r\n\x1a\nfd-bytes");
+}
+
+#[test]
+fn helper_failure_does_not_delete_capture_or_foreign_file() {
+    let root = temp_root("helper-fail-keep");
+    let foreign = root.join("foreign.bin");
+    fs::write(&foreign, b"foreign-bytes").unwrap();
+    let before = sha256_hex(&fs::read(&foreign).unwrap());
+    let output = Command::new("/usr/bin/python3")
+        .arg(helper_module_path())
+        .arg("gui-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .arg("/proc/self/fd/99")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(sha256_hex(&fs::read(&foreign).unwrap()), before);
+}
+
+#[test]
+fn restart_detects_incomplete_and_unbound_gui_workspaces() {
+    let root = temp_root("restart-orphan");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let observation_id = evidence
+        .metadata
+        .get("observation_id")
+        .and_then(|value| value.as_str())
+        .unwrap()
+        .to_string();
+    fs::remove_file(&screenshot).unwrap();
+    drop(engine);
+    let engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    assert!(
+        engine
+            .gui_orphan_observations()
+            .iter()
+            .any(|item| item == &observation_id),
+        "restart sonrası kayıp screenshot orphan olarak görünmeli: {:?}",
+        engine.gui_orphan_observations()
+    );
+    let leftover = root
+        .join("evidence")
+        .join("gui")
+        .join("gui-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("capture.png"), b"partial").unwrap();
+    drop(engine);
+    let engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    assert!(engine
+        .gui_orphan_observations()
+        .iter()
+        .any(|item| item == "gui-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    assert!(screenshot.parent().unwrap().exists() || !screenshot.exists());
+}
+
+#[test]
+fn cleanup_replaced_name_does_not_delete_foreign_observation_file() {
+    let root = temp_root("cleanup-replace");
+    let png_keep = png_with_trailer(11);
+    let mut keeper = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Keep", &png_keep)),
+    );
+    let kept = keeper.collect_gui("task-keep").unwrap();
+    let kept_path = root.join(kept.content_ref.clone().unwrap());
+    let kept_hash = sha256_hex(&fs::read(&kept_path).unwrap());
+    let mut failing = engine_with(&root, FakeGuiObserver::failing("collector çöktü"));
+    assert!(failing.collect_gui("task-fail").is_err());
+    assert_eq!(sha256_hex(&fs::read(&kept_path).unwrap()), kept_hash);
+    assert_eq!(fs::read(&kept_path).unwrap(), png_keep);
+}
+
+#[test]
+fn stale_helper_observation_id_is_rejected() {
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sys.argv = ["gui_observe.py", "gui-cccccccccccccccccccccccccccccccc", "/tmp/not-a-fd"]
+try:
+    mod.main()
+except SystemExit as exc:
+    raise SystemExit(exc.code or 2)
+"#,
+        )
+        .arg(helper_module_path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("capture descriptor geçersiz") || stdout.contains("observation"),
+        "eski veya geçersiz helper yanıtı reddedilmeli: {stdout}"
+    );
 }
 
 #[test]
