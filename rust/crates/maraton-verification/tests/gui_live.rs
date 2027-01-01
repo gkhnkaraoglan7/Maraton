@@ -384,6 +384,7 @@ fn live_three_parallel_broker_observations_are_serialized() {
 #[ignore = "broker durunca fail-closed; SKIPPED/IGNORED"]
 fn live_production_fails_closed_when_broker_is_down() {
     let _env_lock = env_runtime_lock();
+    let _systemd_guard = systemd_broker_lock();
     if std::env::var_os("MARATON_GUI_LIVE").is_none() {
         panic!("canlı GUI testi açık komut olmadan çalıştırılamaz");
     }
@@ -391,7 +392,7 @@ fn live_production_fails_closed_when_broker_is_down() {
     let host_runtime_before = fs::read(&host_runtime).ok();
     let installed_broker = default_portal_broker_socket().expect("XDG_RUNTIME_DIR yok");
     assert!(
-        installed_broker.exists(),
+        wait_for_installed_broker_socket(&installed_broker),
         "canlı ortamda kurulu broker socket bulunmalı: {}",
         installed_broker.display()
     );
@@ -519,6 +520,136 @@ fn live_installed_broker_stop_is_fail_closed() {
     });
     assert_ne!(result.status, VerificationStatus::Verified);
     assert!(!result.verified_success);
+    assert!(started.success(), "broker servisi yeniden başlatılamadı");
+    assert!(
+        wait_for_installed_broker_socket(&socket),
+        "broker yeniden başladıktan sonra socket oluşmalı"
+    );
+}
+
+#[test]
+#[ignore = "kurulu broker durunca önceki GUI kanıtı yeniden doğrulanamaz; SKIPPED/IGNORED"]
+fn live_installed_broker_stop_rejects_previously_collected_evidence() {
+    let _env_lock = env_runtime_lock();
+    let _systemd_guard = systemd_broker_lock();
+    if std::env::var_os("MARATON_GUI_SYSTEMD_LIVE").is_none() {
+        panic!("UNVERIFIED: systemd canlı testi açık komut olmadan çalıştırılamaz");
+    }
+    if !gui_session_available() {
+        panic!("GUI oturumu yok; systemd canlı testi başarılı sayılamaz");
+    }
+    let socket = default_portal_broker_socket().expect("XDG_RUNTIME_DIR yok");
+    if !wait_for_installed_broker_socket(&socket) {
+        panic!("UNVERIFIED: kurulu portal broker socket yok");
+    }
+    let host_runtime = host_gui_runtime_config_path();
+    let host_runtime_before = fs::read(&host_runtime).ok();
+    let collector_socket = std::env::var_os(GUI_COLLECTOR_SOCKET_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_GUI_COLLECTOR_SOCKET));
+    if !collector_socket.exists() {
+        panic!(
+            "UNVERIFIED: collector socket yok: {}",
+            collector_socket.display()
+        );
+    }
+
+    let root = temp_root("installed-broker-stop-revalidate");
+    let mut engine =
+        VerificationEngine::open_production_with_file_scope(&root, &root.join("workspace"))
+            .unwrap();
+    let evidence = engine
+        .collect_gui("task-installed-broker-stop-revalidate")
+        .unwrap_or_else(|error| {
+            panic!("broker çalışırken canlı GUI kanıtı collect edilmeli: {error}");
+        });
+    let screenshot_ref = evidence
+        .content_ref
+        .clone()
+        .expect("screenshot content_ref");
+    let _cleanup = CollectorObservationCleanup::from_ref(&screenshot_ref);
+    assert!(screenshot_ref.starts_with("collector://gui/"));
+    assert!(!root.join("evidence").join("gui").exists());
+    let focused = evidence
+        .metadata
+        .get("focused_window")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(!focused.is_empty());
+    let evidence_id = evidence.evidence_id.clone();
+    let verified_before_stop = engine.verify(&VerificationRequest {
+        task_id: "task-installed-broker-stop-revalidate".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence_id.clone()],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: focused.clone(),
+        }],
+    });
+    assert_eq!(
+        verified_before_stop.status,
+        VerificationStatus::Verified,
+        "broker çalışırken collect edilen kanıt doğrulanmalı: {}",
+        verified_before_stop.reason
+    );
+    assert!(verified_before_stop.verified_success);
+
+    let stop = std::process::Command::new("systemctl")
+        .args(["--user", "stop", "maraton-gui-portal-broker.service"])
+        .status()
+        .expect("broker servisi durdurulamadı");
+    assert!(stop.success(), "broker servisi durdurulamadı");
+    let _restore = InstalledBrokerRestore;
+
+    let collector_uid = std::env::var("MARATON_GUI_COLLECTOR_UID")
+        .ok()
+        .and_then(|raw| raw.parse().ok());
+    GuiCollectorClient::new(collector_socket, collector_uid)
+        .health()
+        .expect("broker kapandıktan sonra collector çalışmaya devam etmeli");
+    let broker_err = GuiPortalBrokerClient::new(socket.clone(), Some(current_uid()))
+        .health()
+        .expect_err("kapanmış kurulu broker health yanıtı vermemeli");
+    let broker_err_text = broker_err.to_string();
+    assert!(
+        broker_err_text.contains("bağlanamadı") || broker_err_text.contains("portal broker"),
+        "başarısızlık broker health erişilememesinden gelmeli: {broker_err_text}"
+    );
+
+    let after_stop = engine.verify(&VerificationRequest {
+        task_id: "task-installed-broker-stop-revalidate".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: focused,
+        }],
+    });
+    assert_ne!(
+        after_stop.status,
+        VerificationStatus::Verified,
+        "broker kapandıktan sonra eski GUI kanıtı Verified olmamalı: {}",
+        after_stop.reason
+    );
+    assert!(!after_stop.verified_success);
+    assert!(
+        after_stop.reason.contains("bağlanamadı")
+            || after_stop.reason.contains("portal broker")
+            || after_stop.reason.contains("kullanılamıyor")
+            || after_stop.reason.contains("doğrulanmamış GUI collector kökeni"),
+        "verify başarısızlığı broker health yokken oturum bağının yeniden kurulamamasından gelmeli: {}",
+        after_stop.reason
+    );
+    assert_eq!(
+        fs::read(&host_runtime).ok(),
+        host_runtime_before,
+        "test host gui-runtime.toml dosyasını değiştirmemeli"
+    );
+    let started = std::process::Command::new("systemctl")
+        .args(["--user", "start", "maraton-gui-portal-broker.service"])
+        .status()
+        .expect("broker servisi yeniden başlatılamadı");
     assert!(started.success(), "broker servisi yeniden başlatılamadı");
     assert!(
         wait_for_installed_broker_socket(&socket),

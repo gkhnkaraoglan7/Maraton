@@ -3,10 +3,12 @@ use maraton_verification::{
     LiveGuiObserver, VerificationEngine, VerificationRequest, VerificationRule, VerificationStatus,
 };
 use rusqlite::{params, Connection};
+use std::cell::{Cell, RefCell};
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 const TINY_PNG: &[u8] = &[
@@ -17,16 +19,102 @@ const TINY_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-fn temp_root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
+static GUI_ENV_LOCK: Mutex<()> = Mutex::new(());
+const GUI_ENV_NAMES: [&str; 6] = [
+    "MARATON_GUI_COLLECTOR_SOCKET",
+    "MARATON_GUI_COLLECTOR_UID",
+    "MARATON_GUI_PORTAL_BROKER_SOCKET",
+    "MARATON_GUI_PORTAL_BROKER_UID",
+    "MARATON_APP_CONFIG",
+    "MARATON_GUI_RUNTIME_CONFIG",
+];
+
+thread_local! {
+    static GUI_ENV_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static GUI_ENV_PREVIOUS: RefCell<Vec<(&'static str, Option<std::ffi::OsString>)>> =
+        const { RefCell::new(Vec::new()) };
+    static GUI_ENV_GUARD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
+struct GuiEnvIsolation;
+
+impl GuiEnvIsolation {
+    fn enter() -> Self {
+        GUI_ENV_DEPTH.with(|depth| {
+            if depth.get() == 0 {
+                let guard = GUI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut previous = Vec::with_capacity(GUI_ENV_NAMES.len());
+                for env_name in GUI_ENV_NAMES {
+                    previous.push((env_name, std::env::var_os(env_name)));
+                    std::env::remove_var(env_name);
+                }
+                GUI_ENV_PREVIOUS.with(|slot| *slot.borrow_mut() = previous);
+                GUI_ENV_GUARD.with(|slot| *slot.borrow_mut() = Some(guard));
+            }
+            depth.set(depth.get() + 1);
+        });
+        Self
+    }
+}
+
+impl Drop for GuiEnvIsolation {
+    fn drop(&mut self) {
+        GUI_ENV_DEPTH.with(|depth| {
+            let next = depth.get().saturating_sub(1);
+            depth.set(next);
+            if next == 0 {
+                GUI_ENV_PREVIOUS.with(|slot| {
+                    for (name, previous) in slot.borrow_mut().drain(..).rev() {
+                        match previous {
+                            Some(value) => std::env::set_var(name, value),
+                            None => std::env::remove_var(name),
+                        }
+                    }
+                });
+                GUI_ENV_GUARD.with(|slot| {
+                    slot.borrow_mut().take();
+                });
+            }
+        });
+    }
+}
+
+struct TempRoot {
+    path: PathBuf,
+    _env: GuiEnvIsolation,
+}
+
+impl Deref for TempRoot {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for TempRoot {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn temp_root(name: &str) -> TempRoot {
+    let env = GuiEnvIsolation::enter();
+    let path = std::env::temp_dir().join(format!(
         "maraton-gui-ev-{name}-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));
-    fs::create_dir_all(root.join("workspace")).unwrap();
-    root
+    fs::create_dir_all(path.join("workspace")).unwrap();
+    TempRoot { path, _env: env }
 }
 
 fn observation(window: &str) -> GuiObservation {
@@ -82,6 +170,8 @@ fn observation_workspace(gui_dir: &Path, observation_id: &str) -> PathBuf {
 
 fn engine_with(root: &Path, observer: FakeGuiObserver) -> VerificationEngine {
     let mut engine = VerificationEngine::open_with_gui_observer(root, Arc::new(observer)).unwrap();
+    engine.set_gui_collector_client(None);
+    engine.set_gui_portal_broker_client(None);
     engine.allow_insecure_local_gui_storage_for_tests();
     engine
 }

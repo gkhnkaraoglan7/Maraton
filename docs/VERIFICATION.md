@@ -151,7 +151,7 @@ Linux `unlinkat()` açık file descriptor'a bağlı inode'u doğrudan silmez. `f
 
 Yaşam döngüsü: screenshot hash, observation ID, task ID ve receipt bağı `revalidate_gui_evidence` içinde yeniden okunur. Screenshot yazılıp DB transaction başarısız olursa collect hata döner ve workspace temizliği denenir. DB kaydı yazılıp screenshot silinir veya değişirse doğrulama `Failed` olur. Rollback yalnızca ilgili observation receipt/evidence kaydını ve o workspace'i hedefler.
 
-Test edilen özellikler: exclusive dizin, preexisting dizin/dosya/symlink korunması, helper'ın path oluşturma/silme yapmaması, portal kaynağının silinmemesi, descriptor ve `memfd` yazımı, anonim `memfd` için `nlink == 0` kabulü, silinmiş regular file `nlink == 0` reddi, mühürsüz/eksik mühürlü `memfd` reddi, seal sonrası içerik değişmezliği, kilit symlink/izin reddi, collector yokken ve broker yokken üretim fail-closed reddi, portal broker IPC (`SO_PEERCRED` UID doğrulaması, yetkisiz UID bağlantısında Security çerçevesi ve kapanışın kabul/işleme olaylarıyla gözlenmesi, gecikmeli yetkisiz istemcide Security çerçevesinin kapanıştan önce okunması, tutulan yetkisiz bağlantının sonraki istemciyi bekletmemesi ve sıfır yerel workspace), collect sonrası broker kapanınca eski GUI kanıtının yeniden doğrulanmaması, broker yapılandırılmamış üretim yolunda yerel helper fallback reddi, eşzamanlı observation, başarısız observation'ın diğer screenshot'ı silmemesi, audit/rollback görünürlüğü, cleanup hatasında `Verified` üretilmemesi, restart orphan tespiti, aynı UID saldırgan sürecinin yerel test dosyasını değiştirebildiğinin gösterilmesi, ayrı UID collector IPC'si (gecikmeli yetkisiz istemcide Security çerçevesinin kapanıştan önce okunması ve tutulan yetkisiz bağlantının sonraki istemciyi bekletmemesi) ve kurulum sonrası host UID'nin collector deposuna doğrudan erişememesi. Canlı `gui_live` testleri kurulu ayrı UID collector ile yerel helper yolunu, test sürecinin başlattığı broker + `memfd` yolunu ve kurulu `systemd --user` broker servisini ayrı raporlar. Atlanmış canlı test başarılı sayılmaz.
+Test edilen özellikler: exclusive dizin, preexisting dizin/dosya/symlink korunması, helper'ın path oluşturma/silme yapmaması, portal kaynağının silinmemesi, descriptor ve `memfd` yazımı, anonim `memfd` için `nlink == 0` kabulü, silinmiş regular file `nlink == 0` reddi, mühürsüz/eksik mühürlü `memfd` reddi, seal sonrası içerik değişmezliği, kilit symlink/izin reddi, collector yokken ve broker yokken üretim fail-closed reddi, portal broker IPC (`SO_PEERCRED` UID doğrulaması, yetkisiz UID bağlantısında Security çerçevesi ve kapanışın kabul/işleme olaylarıyla gözlenmesi, gecikmeli yetkisiz istemcide Security çerçevesinin kapanıştan önce okunması, tutulan yetkisiz bağlantının sonraki istemciyi bekletmemesi ve sıfır yerel workspace), collect sonrası broker kapanınca eski GUI kanıtının yeniden doğrulanmaması, broker yapılandırılmamış üretim yolunda yerel helper fallback reddi, eşzamanlı observation, başarısız observation'ın diğer screenshot'ı silmemesi, audit/rollback görünürlüğü, cleanup hatasında `Verified` üretilmemesi, restart orphan tespiti, aynı UID saldırgan sürecinin yerel test dosyasını değiştirebildiğinin gösterilmesi, ayrı UID collector IPC'si (gecikmeli yetkisiz istemcide Security çerçevesinin kapanıştan önce okunması ve tutulan yetkisiz bağlantının sonraki istemciyi bekletmemesi) ve kurulum sonrası host UID'nin collector deposuna doğrudan erişememesi. Canlı `gui_live` testleri kurulu ayrı UID collector ile yerel helper yolunu, test sürecinin başlattığı broker + `memfd` yolunu, kurulu `systemd --user` broker servisini, broker durunca yeni collect fail-closed davranışını ve broker durunca önceki kanıtın yeniden doğrulanmamasını ayrı raporlar. Atlanmış canlı test başarılı sayılmaz.
 
 Kalan sınırlar: User namespace içindeki sahte UID host izolasyonu sayılmaz. XFCE/X11 nested oturumda AT-SPI penceresi görüldü; `xdg-desktop-portal` Screenshot arayüzü yoktu ve gözlem fail-closed kaldı. KDE ve wlroots bu makinede yoktur. Bağımsız kabul yapılmadı. Faz 8 bu yüzden otomatik olarak `accepted` veya `live_verified` yapılmaz.
 
@@ -171,8 +171,13 @@ Bu senaryolar canlı kabul içindir. Birim testinin geçmesi canlı kabul değil
 Birim ve bütünleşme testleri GUI oturumu gerektirmez. Varsayılan `cargo test` canlı GUI collector testini çalıştırmaz; test raporu bunu `ignored` / `SKIPPED` olarak ayırır. Canlı GNOME/Wayland doğrulaması ayrı komutla yapılır:
 
 ```bash
-MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
+MARATON_GUI_LIVE=1 MARATON_GUI_SYSTEMD_LIVE=1 \
+MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock \
+MARATON_GUI_COLLECTOR_UID=$(id -u maraton-collector) \
+cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
 ```
+
+Bu komut yedi canlı senaryoyu çalıştırır: yerel yardımcı gözlem, test sürecinin başlattığı broker + `memfd`, kurulu systemd broker, paralel gözlem, eksik broker fail-closed, kurulu broker durunca yeni collect fail-closed ve kurulu broker durunca önceki kanıtın yeniden doğrulanamaması. `MARATON_GUI_SYSTEMD_LIVE` veya collector ortamı yoksa ilgili test `UNVERIFIED` kalır; atlanmış canlı test geçmiş sayılmaz.
 
 Core sürecinde `DISPLAY` ve `WAYLAND_DISPLAY` yokken broker oturumu varsa üretim `collect_gui` broker `health()` ile devam eder. Broker kapalıysa aynı koşulda fail-closed kalır. Bu testler `DISPLAY` ve `WAYLAND_DISPLAY` temizlenmeden başarılı sayılamaz:
 
@@ -203,17 +208,32 @@ Bu makinede GNOME koltuğuna dokunmadan Xvfb üzerinde nested XFCE/X11 oturumu a
 
 ## Faz 8 kabul matrisi
 
-Durumlar ayrıdır: Implemented, Unit tested, Integration tested, Live tested, Accepted. Accepted bu belgede işaretlenmez.
+Durumlar ayrıdır: Implemented, Unit tested, Integration tested, Live tested, Independently verified, Accepted. Independently verified ve Accepted bu belgede işaretlenmez. Faz 8 `live_verified` değildir.
 
-| Kriter | Implemented | Unit tested | Integration tested | Live tested | Accepted |
-| --- | --- | --- | --- | --- | --- |
-| Bağımsız Rust Verification Engine | evet | evet | evet | evet | hayır |
-| File collector ve SHA-256 | evet | evet | evet | evet, gerçek dosya | hayır |
-| Command collector, gerçek `terminal.run` makbuzu | evet | evet | evet | evet, gerçek Qwen + `uname` | hayır |
-| Browser collector, gerçek Firefox gözlemi | evet | evet | evet | evet, `https://example.com` + `browser.get_page` | hayır |
-| GUI observation collector, AT-SPI + portal PNG | evet | evet | evet | evet, GNOME/Wayland | hayır |
-| Model `Verified` / `verified_success` belirleyemez | evet | evet | evet | evet | hayır |
-| Sahte collector, dış JSON, başka task kanıtı | evet | evet | evet | kısmen canlı tamper | hayır |
-| Fail-closed: kanıt yok, oturum yok, hash uyuşmazlığı | evet | evet | evet | evet | hayır |
-| Computer Use / mouse / klavye | Faz 12 | — | — | çalıştırılmadı | hayır |
-| GNOME/Wayland dışı masaüstü | belgelendi | hayır | hayır | XFCE/X11 nested denendi; Screenshot portal yok, fail-closed. KDE/wlroots yok | hayır |
+Bu makinedeki son koşu kanıtı: `maraton-verification` crate temiz ortamda iki kez geçti; canlı collector ortam değişkenleri varken de geçti; workspace geçti; `gui_config` 14/14; `gui_evidence` 68/68; `gui_live --ignored` 7/7 iki kez; `gui_no_session --ignored` 2/2 iki kez; `collector_ipc --ignored` 1/1 iki kez. Host `gui-runtime.toml` SHA-256 `fc14da9dfc5f826d0d124b3b29b6c7ab6799e5fbc8cbb99986fb2893f129924a` değişmedi. Collector ve broker servisleri test sonrası `active` kaldı.
+
+| Kriter | Dosya / test | Komut | Implemented | Unit | Integration | Live | Independently verified | Accepted | Açık risk |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Bağımsız Rust Verification Engine | `engine.rs`; `matching_file_hash_is_verified` | `cargo test -p maraton-verification --offline` | evet | evet | evet | evet, gerçek dosya | hayır | hayır | bağımsız inceleme yapılmadı |
+| File collector, SHA-256, sonradan değişiklik | `collectors.rs`, `engine.rs`; `changed_file_after_collect_cannot_verify` | aynı crate komutu | evet | evet | evet | evet | hayır | hayır | — |
+| Hash yeniden hesaplama ve bozuk kanıt reddi | `security.rs`; `tampered_hash_breaks_integrity` | aynı crate komutu | evet | evet | evet | kısmen | hayır | hayır | canlı tamper tüm collector türlerinde yok |
+| Kanıt-task bağının korunması | `security.rs`; `wrong_task_id_evidence_is_not_used` | aynı crate komutu | evet | evet | evet | hayır | hayır | hayır | — |
+| Provenance: dış çağıran Verified üretemez | `security.rs`; `fake_provenance_cannot_produce_verified` | aynı crate komutu | evet | evet | evet | hayır | hayır | hayır | — |
+| Model `Verified` / `verified_success` belirleyemez | `maraton-core` `verification.rs`; `completion_claim_does_not_set_verified_success` | `cargo test --workspace --offline` | evet | evet | evet | evet | hayır | hayır | — |
+| Completed ile verified_success ayrımı | Core verification testleri | workspace komutu | evet | evet | evet | evet | hayır | hayır | — |
+| Eksik/çelişkili kanıt fail-closed | `security.rs`; `empty_evidence_cannot_verify`, `conflicting_file_hashes_do_not_verify` | crate komutu | evet | evet | evet | evet | hayır | hayır | — |
+| Eski / başka görev GUI kanıtı reddi | `gui_evidence.rs`; `stale_gui_evidence_cannot_verify`, `gui_evidence_from_another_task_is_rejected` | crate komutu | evet | evet | evet | hayır | hayır | hayır | — |
+| GUI collector yokken fail-closed | `gui_evidence.rs`; `collect_gui_fails_closed_without_separate_uid_collector` | crate komutu | evet | evet | evet | hayır | hayır | hayır | — |
+| GUI broker yokken fail-closed | `gui_live.rs`; `live_production_fails_closed_when_broker_is_down` | canlı `gui_live` komutu | evet | evet | evet | evet, eksik socket yolu | hayır | hayır | — |
+| Broker sağlık ve UID kontrolü | `portal_broker.rs`, `gui_live.rs`; `live_systemd_portal_broker_collects_via_separate_uid_collector` | canlı `gui_live` komutu | evet | evet | evet | evet, broker_uid=1000 collector_uid=994 | hayır | hayır | — |
+| Broker durunca önceki kanıt yeniden doğrulanamaz | `gui_live.rs`; `live_installed_broker_stop_rejects_previously_collected_evidence` | canlı `gui_live` komutu | evet | hayır | evet | evet | hayır | hayır | systemd stop testi servisi geçici durdurur, sonra geri açar |
+| Core GUI değişkeni yokken broker oturumu | `gui_no_session.rs`; `live_core_without_gui_env_uses_broker_session` | `gui_no_session` canlı komutu | evet | hayır | evet | evet | hayır | hayır | — |
+| Üretim runtime config önceliği ve host izolasyonu | `gui_config.rs`; 14 test | `cargo test -p maraton-verification --test gui_config --offline` | evet | evet | evet | evet, host dosya hash'i sabit | hayır | hayır | — |
+| Yerel helper üretim yolunu atlayamaz | `portal_broker.rs`; `production_without_broker_does_not_fall_back_to_local_helper` | crate komutu | evet | evet | evet | evet | hayır | hayır | — |
+| Ayrı UID collector IPC ve depo erişim reddi | `collector_ipc.rs`; `installed_separate_uid_collector_blocks_same_uid_host_access` | canlı collector_ipc `--ignored` | evet | evet | evet | evet | hayır | hayır | — |
+| Yetkisiz UID reddi | `collector_ipc.rs` / `portal_broker.rs` test sunucuları | crate komutu | evet | evet | evet | UNVERIFIED, kurulu daemon için ikinci UID yok | hayır | hayır | canlı SO_PEERCRED başka UID ile denenmedi |
+| Path traversal, symlink, TOCTOU | `security.rs`, `gui_evidence.rs`, `collectors.rs` | crate komutu | evet | evet | evet | kısmen | hayır | hayır | aynı UID unlink yarışı kapanmaz |
+| Eşzamanlı evidence ve temizlik izolasyonu | `gui_evidence.rs`; `concurrent_gui_collectors_keep_distinct_screenshot_hashes` | crate komutu | evet | evet | evet | evet, `live_three_parallel_broker_observations_are_serialized` | hayır | hayır | — |
+| Root lock sahipliği | `tests/unit/test_gui_runtime_config.py`; `test_updater_rejects_wrong_lock_owner` | pytest; root gerekir | evet | hayır | evet | UNVERIFIED, bu koşuda root yok | hayır | hayır | non-root pytest skip |
+| Computer Use / mouse / klavye | Faz 12 | çalıştırılmadı | Faz 12 | — | — | çalıştırılmadı | hayır | hayır | Faz 12 başlatılmadı |
+| GNOME/Wayland dışı masaüstü | belgelendi | nested XFCE denemesi | belgelendi | hayır | hayır | XFCE/X11 nested: Screenshot portal yok, fail-closed. KDE/wlroots yok | hayır | hayır | diğer masaüstleri yok |

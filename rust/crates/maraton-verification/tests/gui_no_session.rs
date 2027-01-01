@@ -1,12 +1,49 @@
 use maraton_verification::{
-    default_portal_broker_socket, gui_session_available, GuiCollectorClient, VerificationEngine,
-    VerificationRequest, VerificationRule, VerificationStatus,
+    default_portal_broker_socket, gui_session_available, GuiCollectorClient, GuiPortalBrokerClient,
+    VerificationEngine, VerificationRequest, VerificationRule, VerificationStatus,
 };
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvVarGuard {
+    name: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(name: &'static str, value: &std::path::Path) -> Self {
+        let previous = std::env::var_os(name);
+        std::env::set_var(name, value);
+        Self { name, previous }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => std::env::set_var(self.name, value),
+            None => std::env::remove_var(self.name),
+        }
+    }
+}
+
+fn current_uid() -> u32 {
+    fs::metadata("/proc/self").unwrap().uid()
+}
+
+fn host_gui_runtime_config_path() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        return PathBuf::from(xdg).join("maraton").join("gui-runtime.toml");
+    }
+    PathBuf::from(std::env::var_os("HOME").expect("HOME yok"))
+        .join(".config")
+        .join("maraton")
+        .join("gui-runtime.toml")
+}
 
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -116,18 +153,46 @@ fn live_core_without_gui_env_uses_broker_session() {
 fn live_collect_gui_without_broker_fails_closed() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     require_core_without_gui_env();
+    let host_runtime = host_gui_runtime_config_path();
+    let host_runtime_before = fs::read(&host_runtime).ok();
+    let installed_broker = default_portal_broker_socket().expect("XDG_RUNTIME_DIR yok");
+    assert!(
+        installed_broker.exists(),
+        "canlı ortamda kurulu broker socket bulunmalı: {}",
+        installed_broker.display()
+    );
+    let installed_health =
+        GuiPortalBrokerClient::new(installed_broker.clone(), Some(current_uid()))
+            .health()
+            .expect("kurulu broker test başında sağlıklı olmalı");
+    assert!(installed_health.session_available);
+
     let root = temp_root("broker-down");
     let missing = root.join("missing-broker.sock");
-    let previous_broker = std::env::var_os("MARATON_GUI_PORTAL_BROKER_SOCKET");
-    std::env::set_var("MARATON_GUI_PORTAL_BROKER_SOCKET", &missing);
+    assert!(
+        !missing.exists(),
+        "eksik broker socket yolu oluşmamalı: {}",
+        missing.display()
+    );
+    let _broker_override = EnvVarGuard::set("MARATON_GUI_PORTAL_BROKER_SOCKET", &missing);
+    assert_eq!(
+        std::env::var_os("MARATON_GUI_PORTAL_BROKER_SOCKET").as_deref(),
+        Some(missing.as_os_str()),
+        "broker-down override test süresince korunmalı"
+    );
     let mut engine =
         VerificationEngine::open_production_with_file_scope(&root, &root.join("workspace"))
             .unwrap();
     let err = engine.collect_gui("task-no-broker").unwrap_err();
-    match previous_broker {
-        Some(value) => std::env::set_var("MARATON_GUI_PORTAL_BROKER_SOCKET", value),
-        None => std::env::remove_var("MARATON_GUI_PORTAL_BROKER_SOCKET"),
-    }
+    let err_text = err.to_string();
+    assert!(
+        err_text.contains(&missing.display().to_string()),
+        "hata beklenen eksik broker socket'inden gelmeli: {err_text}"
+    );
+    assert!(
+        !err_text.contains(&installed_broker.display().to_string()),
+        "test gerçek kurulu broker'a bağlanmamalı: {err_text}"
+    );
     assert!(
         !root.join("evidence").join("gui").exists(),
         "broker yokken yerel evidence/gui oluşmamalı: {err}"
@@ -143,4 +208,17 @@ fn live_collect_gui_without_broker_fails_closed() {
     });
     assert_ne!(result.status, VerificationStatus::Verified);
     assert!(!result.verified_success);
+    assert!(
+        installed_broker.exists(),
+        "test kurulu broker socket'ini kaldırmamalı"
+    );
+    let still_healthy = GuiPortalBrokerClient::new(installed_broker.clone(), Some(current_uid()))
+        .health()
+        .expect("test kurulu broker servisini durdurmamalı");
+    assert!(still_healthy.session_available);
+    assert_eq!(
+        fs::read(&host_runtime).ok(),
+        host_runtime_before,
+        "test host gui-runtime.toml dosyasını değiştirmemeli"
+    );
 }
