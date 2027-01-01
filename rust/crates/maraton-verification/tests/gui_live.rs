@@ -16,6 +16,45 @@ fn systemd_broker_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn env_runtime_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct EnvVarGuard {
+    name: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(name: &'static str, value: &std::path::Path) -> Self {
+        let previous = std::env::var_os(name);
+        std::env::set_var(name, value);
+        Self { name, previous }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => std::env::set_var(self.name, value),
+            None => std::env::remove_var(self.name),
+        }
+    }
+}
+
+fn host_gui_runtime_config_path() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        return PathBuf::from(xdg).join("maraton").join("gui-runtime.toml");
+    }
+    PathBuf::from(std::env::var_os("HOME").expect("HOME yok"))
+        .join(".config")
+        .join("maraton")
+        .join("gui-runtime.toml")
+}
+
 fn wait_for_installed_broker_socket(socket: &std::path::Path) -> bool {
     let started = std::time::Instant::now();
     while started.elapsed() < std::time::Duration::from_secs(5) {
@@ -344,9 +383,24 @@ fn live_three_parallel_broker_observations_are_serialized() {
 #[test]
 #[ignore = "broker durunca fail-closed; SKIPPED/IGNORED"]
 fn live_production_fails_closed_when_broker_is_down() {
+    let _env_lock = env_runtime_lock();
     if std::env::var_os("MARATON_GUI_LIVE").is_none() {
         panic!("canlı GUI testi açık komut olmadan çalıştırılamaz");
     }
+    let host_runtime = host_gui_runtime_config_path();
+    let host_runtime_before = fs::read(&host_runtime).ok();
+    let installed_broker = default_portal_broker_socket().expect("XDG_RUNTIME_DIR yok");
+    assert!(
+        installed_broker.exists(),
+        "canlı ortamda kurulu broker socket bulunmalı: {}",
+        installed_broker.display()
+    );
+    let installed_health =
+        GuiPortalBrokerClient::new(installed_broker.clone(), Some(current_uid()))
+            .health()
+            .expect("kurulu broker test başında sağlıklı olmalı");
+    assert!(installed_health.session_available);
+
     let root = temp_root("broker-down");
     fs::create_dir_all(root.join("config")).unwrap();
     let collector_uid = std::env::var("MARATON_GUI_COLLECTOR_UID").unwrap_or_default();
@@ -356,18 +410,41 @@ fn live_production_fails_closed_when_broker_is_down() {
     } else {
         format!("collector_uid = {collector_uid}\n")
     };
+    let missing = root.join("missing-broker.sock");
     fs::write(
         root.join("config").join("maraton.toml"),
         format!(
             "[gui]\ncollector_socket = \"/run/maraton-gui-collector/collector.sock\"\n{collector_line}broker_socket = \"{}\"\nbroker_uid = {broker_uid}\nobservation_timeout_ms = 20000\nscreenshot_byte_limit = 16777216\n",
-            root.join("missing-broker.sock").display()
+            missing.display()
         ),
     )
     .unwrap();
+    assert!(
+        !missing.exists(),
+        "eksik broker socket yolu oluşmamalı: {}",
+        missing.display()
+    );
+
+    let _broker_override = EnvVarGuard::set("MARATON_GUI_PORTAL_BROKER_SOCKET", &missing);
+    assert_eq!(
+        std::env::var_os("MARATON_GUI_PORTAL_BROKER_SOCKET").as_deref(),
+        Some(missing.as_os_str()),
+        "broker-down override test süresince korunmalı"
+    );
+
     let mut engine =
         VerificationEngine::open_production_with_file_scope(&root, &root.join("workspace"))
             .unwrap();
     let err = engine.collect_gui("task-broker-down").unwrap_err();
+    let err_text = err.to_string();
+    assert!(
+        err_text.contains(&missing.display().to_string()),
+        "hata beklenen eksik broker socket'inden gelmeli: {err_text}"
+    );
+    assert!(
+        !err_text.contains(&installed_broker.display().to_string()),
+        "test gerçek kurulu broker'a bağlanmamalı: {err_text}"
+    );
     assert!(
         !root.join("evidence").join("gui").exists(),
         "broker yokken yerel evidence/gui oluşmamalı: {err}"
@@ -383,11 +460,25 @@ fn live_production_fails_closed_when_broker_is_down() {
     });
     assert_ne!(result.status, VerificationStatus::Verified);
     assert!(!result.verified_success);
+    assert!(
+        installed_broker.exists(),
+        "test kurulu broker socket'ini kaldırmamalı"
+    );
+    let still_healthy = GuiPortalBrokerClient::new(installed_broker.clone(), Some(current_uid()))
+        .health()
+        .expect("test kurulu broker servisini durdurmamalı");
+    assert!(still_healthy.session_available);
+    assert_eq!(
+        fs::read(&host_runtime).ok(),
+        host_runtime_before,
+        "test host gui-runtime.toml dosyasını değiştirmemeli"
+    );
 }
 
 #[test]
 #[ignore = "kurulu broker durunca fail-closed; SKIPPED/IGNORED"]
 fn live_installed_broker_stop_is_fail_closed() {
+    let _env_lock = env_runtime_lock();
     let _systemd_guard = systemd_broker_lock();
     if std::env::var_os("MARATON_GUI_SYSTEMD_LIVE").is_none() {
         panic!("UNVERIFIED: systemd canlı testi açık komut olmadan çalıştırılamaz");
