@@ -38,7 +38,7 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: kod ve testler depoda vardır. Faz `accepted` değildir. Faz 8 `live_verified` değildir.
-Kod: Implemented. Test: Unit tested ve Integration tested. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: bu GNOME/Wayland makinede File hash, Qwen + Command `uname`, Qwen + Browser `example.com` ve salt okunur GUI crate canlı testleri çalıştı. Qwen CLI `--verify-window` kaydı bu kapanışta yoktur. Live tested, Accepted değildir. Ayrıntılı matris: [VERIFICATION.md](VERIFICATION.md).
+Kod: Implemented. Test: Unit tested ve Integration tested. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: bu GNOME/Wayland makinede File hash, Qwen + Command `uname`, Qwen + Browser `example.com`, salt okunur GUI crate canlı testleri ve Qwen CLI `--verify-window` koşuları kaydedildi. Live tested, Accepted değildir. Kod ve kapanış kriterleri `085cd389c17962c1203c842ce22720c780cea1fa` üzerinde donduruldu. Bağımsız tekrar paketi: [phase8-freeze/README.md](phase8-freeze/README.md). Ayrıntılı matris: [VERIFICATION.md](VERIFICATION.md).
 
 Faz 8 bağımsız doğrulama çekirdeği sınırı:
 - File Evidence Collector, Command Evidence Collector ve Browser Evidence Collector ayrı ayrı doğrulanır.
