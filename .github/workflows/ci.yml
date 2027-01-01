@@ -130,13 +130,17 @@ jobs:
             --allow-uid "$CLIENT_UID" \
             --socket-mode 0660 >/tmp/maraton-collector-ci.log 2>&1
           for _ in $(seq 1 50); do
-            if [ -S /run/maraton-gui-collector/collector.sock ]; then
+            if sudo test -S /run/maraton-gui-collector/collector.sock; then
               break
             fi
             sleep 0.1
           done
-          test -S /run/maraton-gui-collector/collector.sock
-          stat -c '%n %a %U:%G' /run/maraton-gui-collector/collector.sock /var/lib/maraton-gui-collector
+          if ! sudo test -S /run/maraton-gui-collector/collector.sock; then
+            echo "Collector socket did not appear; log:"
+            sudo cat /tmp/maraton-collector-ci.log || true
+            exit 1
+          fi
+          sudo stat -c '%n %a %U:%G' /run/maraton-gui-collector/collector.sock /var/lib/maraton-gui-collector
 
       - name: Run collector_ipc tests (8/8 + installed separate-UID daemon check)
         working-directory: rust
