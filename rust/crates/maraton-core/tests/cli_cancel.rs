@@ -1,11 +1,12 @@
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -192,13 +193,23 @@ fn tool_chat() -> Value {
 }
 
 fn temp_root(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("maraton-cli-cancel-{name}-{nanos}"));
-    fs::create_dir_all(&root).unwrap();
-    root
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "maraton-cli-cancel-{name}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        match fs::create_dir(&root) {
+            Ok(()) => return root,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => panic!("geçici dizin oluşturulamadı {}: {err}", root.display()),
+        }
+    }
 }
 
 fn production_models_toml() -> PathBuf {
@@ -420,4 +431,38 @@ fn cli_task_timeout_stops_without_new_calls() {
     );
     assert!(mock.chat_hits() <= 1);
     assert_eq!(code, 1);
+}
+
+#[test]
+fn parallel_models_temp_roots_are_unique() {
+    let rounds = 4000;
+    let threads = 5;
+    for round in 0..rounds {
+        let barrier = Arc::new(Barrier::new(threads));
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                let paths = Arc::clone(&paths);
+                thread::spawn(move || {
+                    barrier.wait();
+                    let path = temp_root("models");
+                    paths.lock().expect("yol listesi").push(path);
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("iş parçacığı");
+        }
+        let created = paths.lock().expect("yol listesi").clone();
+        let unique: HashSet<_> = created.iter().cloned().collect();
+        for path in &unique {
+            let _ = fs::remove_dir_all(path);
+        }
+        assert_eq!(
+            unique.len(),
+            created.len(),
+            "paralel models temp_root çakıştı: round={round} paths={created:?}"
+        );
+    }
 }
