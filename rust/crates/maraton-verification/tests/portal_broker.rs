@@ -1,15 +1,17 @@
 use maraton_verification::{
     ensure_private_storage_dir, handle_broker_connection, handle_client_connection, sha256_hex,
-    CollectorServerConfig, FakeGuiObserver, GuiCollectorClient, GuiObservation,
-    GuiPortalBrokerClient, PortalBrokerConfig, VerificationEngine, VerificationError,
-    VerificationRequest, VerificationRule, VerificationStatus,
+    BrokerRequest, BrokerResponse, CollectorServerConfig, FakeGuiObserver, GuiCollectorClient,
+    GuiObservation, GuiPortalBrokerClient, PortalBrokerConfig, VerificationEngine,
+    VerificationError, VerificationRequest, VerificationRule, VerificationStatus,
+    GUI_PORTAL_BROKER_PROTOCOL_VERSION,
 };
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::net::UnixListener;
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -37,9 +39,9 @@ fn my_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn fake_observation(window: &str) -> GuiObservation {
+fn fake_observation(window: &str, session: &str) -> GuiObservation {
     GuiObservation {
-        session_id_hash: sha256_hex(b"test-session"),
+        session_id_hash: session.to_string(),
         collected_at: maraton_verification::now_rfc3339(),
         focused_window: window.into(),
         windows: vec![window.into(), "Other".into()],
@@ -48,6 +50,37 @@ fn fake_observation(window: &str) -> GuiObservation {
         observation_ok: true,
         failure_reason: None,
     }
+}
+
+fn read_broker_request(stream: &mut UnixStream) -> BrokerRequest {
+    let mut len_buf = [0u8; 4];
+    stream.read_exact(&mut len_buf).unwrap();
+    let len = u32::from_be_bytes(len_buf) as usize;
+    let mut header = vec![0u8; len];
+    stream.read_exact(&mut header).unwrap();
+    let mut plen_buf = [0u8; 4];
+    stream.read_exact(&mut plen_buf).unwrap();
+    let plen = u32::from_be_bytes(plen_buf) as usize;
+    if plen > 0 {
+        let mut p = vec![0u8; plen];
+        stream.read_exact(&mut p).unwrap();
+    }
+    serde_json::from_slice(&header).unwrap()
+}
+
+fn write_broker_response(stream: &mut UnixStream, resp: &BrokerResponse, payload: &[u8]) {
+    let header = serde_json::to_vec(resp).unwrap();
+    stream
+        .write_all(&(header.len() as u32).to_be_bytes())
+        .unwrap();
+    stream.write_all(&header).unwrap();
+    stream
+        .write_all(&(payload.len() as u32).to_be_bytes())
+        .unwrap();
+    if !payload.is_empty() {
+        stream.write_all(payload).unwrap();
+    }
+    stream.flush().unwrap();
 }
 
 struct BrokerServer {
@@ -75,7 +108,7 @@ impl BrokerServer {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let _ = handle_broker_connection(stream, &config, |_obs_id| {
-                            Ok(fake_observation(window))
+                            Ok(fake_observation(window, &sha256_hex(b"test-session")))
                         });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -94,6 +127,92 @@ impl BrokerServer {
 }
 
 impl Drop for BrokerServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
+struct ScriptedBrokerServer {
+    socket_path: PathBuf,
+    health_session: Arc<Mutex<String>>,
+    capture_session: Arc<Mutex<String>>,
+    session_available: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl ScriptedBrokerServer {
+    fn start(name: &str, health_session: String, capture_session: String) -> Self {
+        let base = temp_dir(name);
+        let socket_path = base.join("broker.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let h_sess = Arc::new(Mutex::new(health_session));
+        let c_sess = Arc::new(Mutex::new(capture_session));
+        let avail = Arc::new(AtomicBool::new(true));
+        let h_clone = Arc::clone(&h_sess);
+        let c_clone = Arc::clone(&c_sess);
+        let a_clone = Arc::clone(&avail);
+        let uid = my_uid();
+
+        let handle = thread::spawn(move || {
+            while !stop_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let req = read_broker_request(&mut stream);
+                        match req {
+                            BrokerRequest::Health => {
+                                let resp = BrokerResponse::Health {
+                                    protocol_version: GUI_PORTAL_BROKER_PROTOCOL_VERSION,
+                                    broker_uid: uid,
+                                    session_available: a_clone.load(Ordering::Relaxed),
+                                    session_id_hash: h_clone.lock().unwrap().clone(),
+                                };
+                                write_broker_response(&mut stream, &resp, &[]);
+                            }
+                            BrokerRequest::CaptureObservation { observation_id } => {
+                                let session = c_clone.lock().unwrap().clone();
+                                let resp = BrokerResponse::Observation {
+                                    observation_id,
+                                    session_id_hash: session,
+                                    collected_at: maraton_verification::now_rfc3339(),
+                                    focused_window: "Broker Session Window".into(),
+                                    windows: vec!["Broker Session Window".into()],
+                                    ui_elements: vec!["button:OK".into()],
+                                    screenshot_sha256: sha256_hex(TINY_PNG),
+                                    broker_uid: uid,
+                                };
+                                write_broker_response(&mut stream, &resp, TINY_PNG);
+                            }
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            socket_path,
+            health_session: h_sess,
+            capture_session: c_sess,
+            session_available: avail,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for ScriptedBrokerServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
@@ -188,16 +307,25 @@ fn portal_broker_captures_observation_and_validates_id() {
 }
 
 #[test]
-fn engine_uses_portal_broker_and_collector_with_zero_local_workspace() {
+fn engine_uses_broker_session_hash_even_when_core_env_differs() {
     let mut allowed = HashSet::new();
     allowed.insert(my_uid());
-    let broker = BrokerServer::start("e2e-broker", allowed.clone(), "Isolated Window");
+    let broker_session = sha256_hex(b"systemd-user-broker-session");
+    let core_session = sha256_hex(b"different-core-process-env");
+    let broker = ScriptedBrokerServer::start(
+        "session-diff-env",
+        broker_session.clone(),
+        broker_session.clone(),
+    );
     let collector = CollectorServer::start("e2e-collector", allowed);
     let root = temp_dir("e2e-root");
 
     let mut engine = VerificationEngine::open_with_gui_observer(
         &root,
-        Arc::new(FakeGuiObserver::ready(fake_observation("Unused Local"))),
+        Arc::new(
+            FakeGuiObserver::ready(fake_observation("Unused Local", &core_session))
+                .with_session(core_session),
+        ),
     )
     .unwrap();
     engine.set_gui_portal_broker_client(Some(GuiPortalBrokerClient::new(
@@ -216,6 +344,14 @@ fn engine_uses_portal_broker_and_collector_with_zero_local_workspace() {
         .as_deref()
         .unwrap()
         .starts_with("collector://gui/"));
+    assert_eq!(
+        evidence
+            .metadata
+            .get("session_id_hash")
+            .and_then(|v| v.as_str()),
+        Some(broker_session.as_str()),
+        "kanıt Core env yerine broker health session_id_hash ile bağlanmalı"
+    );
     assert!(
         !root.join("evidence").join("gui").exists(),
         "portal broker + remote collector akışında yerel evidence/gui dizini oluşturulmamalı"
@@ -225,11 +361,127 @@ fn engine_uses_portal_broker_and_collector_with_zero_local_workspace() {
         task_id: "task-broker-e2e".into(),
         expected_result: "pencere".into(),
         actual_result: "model tamam dedi".into(),
-        evidence_ids: vec![evidence.evidence_id],
+        evidence_ids: vec![evidence.evidence_id.clone()],
         rules: vec![VerificationRule::GuiState {
-            expected_window: "Isolated Window".into(),
+            expected_window: "Broker Session Window".into(),
         }],
     });
     assert_eq!(verified.status, VerificationStatus::Verified);
     assert!(verified.verified_success);
+
+    // Changing the broker session after collect must invalidate verification.
+    *broker.health_session.lock().unwrap() = sha256_hex(b"rotated-broker-session");
+    let after_change = engine.verify(&VerificationRequest {
+        task_id: "task-broker-e2e".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_eq!(after_change.status, VerificationStatus::Failed);
+    assert!(!after_change.verified_success);
+}
+
+#[test]
+fn broker_session_change_between_health_and_capture_is_rejected() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let broker = ScriptedBrokerServer::start(
+        "session-race",
+        sha256_hex(b"session-a"),
+        sha256_hex(b"session-b"),
+    );
+    let collector = CollectorServer::start("race-collector", allowed);
+    let root = temp_dir("race-root");
+
+    let mut engine = VerificationEngine::open_with_gui_observer(
+        &root,
+        Arc::new(
+            FakeGuiObserver::ready(fake_observation("Unused", &sha256_hex(b"session-b")))
+                .with_session(sha256_hex(b"session-b")),
+        ),
+    )
+    .unwrap();
+    engine.set_gui_portal_broker_client(Some(GuiPortalBrokerClient::new(
+        broker.socket_path.clone(),
+        Some(my_uid()),
+    )));
+    engine.set_gui_collector_client(Some(GuiCollectorClient::for_testing(
+        collector.socket_path.clone(),
+        Some(my_uid()),
+        false,
+    )));
+
+    let err = engine.collect_gui("task-session-race").unwrap_err();
+    assert!(
+        matches!(err, VerificationError::Rejected(_)),
+        "health ile capture arasında oturum değişince reddedilmeli: {err}"
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-session-race".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn broker_invalid_or_unavailable_session_is_rejected() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let broker = ScriptedBrokerServer::start(
+        "invalid-session",
+        "not-a-sha256".into(),
+        sha256_hex(b"session-a"),
+    );
+    let collector = CollectorServer::start("invalid-collector", allowed);
+    let root = temp_dir("invalid-root");
+
+    let mut engine = VerificationEngine::open_with_gui_observer(
+        &root,
+        Arc::new(FakeGuiObserver::ready(fake_observation(
+            "Unused",
+            &sha256_hex(b"session-a"),
+        ))),
+    )
+    .unwrap();
+    engine.set_gui_portal_broker_client(Some(GuiPortalBrokerClient::new(
+        broker.socket_path.clone(),
+        Some(my_uid()),
+    )));
+    engine.set_gui_collector_client(Some(GuiCollectorClient::for_testing(
+        collector.socket_path.clone(),
+        Some(my_uid()),
+        false,
+    )));
+
+    let err = engine.collect_gui("task-bad-health").unwrap_err();
+    assert!(matches!(err, VerificationError::Rejected(_)));
+
+    // Restore valid session hash, mark session unavailable.
+    *broker.health_session.lock().unwrap() = sha256_hex(b"session-a");
+    broker.session_available.store(false, Ordering::Relaxed);
+    *broker.capture_session.lock().unwrap() = sha256_hex(b"session-a");
+    // In production mode, session_available=false must fail closed (and collector != broker UID).
+    let cfg = maraton_verification::GuiRuntimeConfig {
+        collector_socket: Some(collector.socket_path.clone()),
+        collector_uid: Some(my_uid().saturating_add(1)),
+        broker_socket: Some(broker.socket_path.clone()),
+        broker_uid: Some(my_uid()),
+        observation_timeout_ms: 20_000,
+        screenshot_byte_limit: 16 * 1024 * 1024,
+    };
+    engine.apply_gui_runtime_config(&cfg).unwrap();
+    let err = engine.collect_gui("task-no-session").unwrap_err();
+    assert!(matches!(
+        err,
+        VerificationError::NotImplemented | VerificationError::Security(_)
+    ));
 }

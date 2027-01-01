@@ -50,25 +50,20 @@ systemctl restart maraton-gui-collector.service
 systemctl --no-pager status maraton-gui-collector.service
 
 COLLECTOR_UID="$(id -u maraton-collector)"
-python3 - "${REPO_ROOT}/config/maraton.toml" "${COLLECTOR_UID}" <<'PY'
-import pathlib, re, sys
-path = pathlib.Path(sys.argv[1])
-value = sys.argv[2]
-text = path.read_text()
-pattern = re.compile(r"^collector_uid\s*=.*$", re.M)
-line = f"collector_uid = {value}"
-if pattern.search(text):
-    text = pattern.sub(line, text)
-elif "[gui]" in text:
-    text = text.replace("[gui]\n", f"[gui]\n{line}\n", 1)
-else:
-    raise SystemExit("config/maraton.toml içinde [gui] bölümü yok")
-path.write_text(text)
-PY
+CONFIG_ARGS=(
+    --target-user "${CLIENT_USER}"
+    --set "collector_socket=/run/maraton-gui-collector/collector.sock"
+    --set "collector_uid=${COLLECTOR_UID}"
+)
+if [[ -n "${MARATON_GUI_RUNTIME_CONFIG:-}" ]]; then
+    CONFIG_ARGS=(--config-path "${MARATON_GUI_RUNTIME_CONFIG}" "${CONFIG_ARGS[@]}")
+fi
+RUNTIME_CONFIG_PATH="$(python3 "${SCRIPT_DIR}/update-gui-runtime-config.py" "${CONFIG_ARGS[@]}")"
 echo ""
 echo "Kurulum tamamlandı."
-echo "Yapılandırma: collector_uid=${COLLECTOR_UID} config/maraton.toml içine yazıldı."
-echo "Ortam değişkenleri:"
+echo "Makineye özel yapılandırma güncellendi (0600, dizin 0700): ${RUNTIME_CONFIG_PATH}"
+echo "Tracked config/maraton.toml değiştirilmedi."
+echo "Ortam değişkenleri (isteğe bağlı override):"
 echo "  export MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock"
 echo "  export MARATON_GUI_COLLECTOR_UID=${COLLECTOR_UID}"
 echo "Not: '${CLIENT_USER}' grubunun aktif olması için yeni oturum açın veya 'newgrp maraton-collector' çalıştırın."

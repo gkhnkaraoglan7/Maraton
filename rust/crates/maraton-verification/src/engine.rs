@@ -62,11 +62,14 @@ impl VerificationEngine {
     ) -> Result<Self, VerificationError> {
         let mut engine = Self::open_with_file_scope(root, file_scope)?;
         let local = root.join("config").join("maraton.toml");
-        let config = if local.is_file() {
-            crate::gui_config::load_gui_runtime_config(Some(&local))?
+        let app_path = if local.is_file() {
+            Some(local.as_path())
         } else {
-            crate::gui_config::load_gui_runtime_config(None)?
+            None
         };
+        let runtime_path = crate::gui_config::default_gui_runtime_config_path();
+        let config =
+            crate::gui_config::load_gui_runtime_config_layers(app_path, runtime_path.as_deref())?;
         engine.apply_gui_runtime_config(&config)?;
         Ok(engine)
     }
@@ -455,32 +458,47 @@ impl VerificationEngine {
         observation_id: &str,
         client: crate::collector_ipc::GuiCollectorClient,
     ) -> Result<Evidence, VerificationError> {
-        let observation = if let Some(broker) = self.gui_portal_broker_client.clone() {
+        if self.gui_production && client.expected_uid().is_none() {
+            let err = VerificationError::Security("GUI collector UID yapılandırılmamış".into());
+            self.audit(task_id, "evidence_rejected", &err.to_string())?;
+            return Err(err);
+        }
+        let (observation, expected_session) = if let Some(broker) =
+            self.gui_portal_broker_client.clone()
+        {
             if self.gui_production && broker.expected_uid().is_none() {
                 let err =
                     VerificationError::Security("GUI portal broker UID yapılandırılmamış".into());
                 self.audit(task_id, "evidence_rejected", &err.to_string())?;
                 return Err(err);
             }
-            match broker.health() {
-                Ok(health) if !self.gui_production || health.session_available => {}
-                Ok(_) => {
-                    let err = VerificationError::NotImplemented;
-                    self.audit(task_id, "evidence_rejected", "GUI oturumu yok")?;
-                    return Err(err);
-                }
+            let health = match broker.health() {
+                Ok(health) => health,
                 Err(error) => {
                     self.audit_gui_observe_error(task_id, &error)?;
                     return Err(error);
                 }
+            };
+            if self.gui_production && !health.session_available {
+                let err = VerificationError::NotImplemented;
+                self.audit(task_id, "evidence_rejected", "GUI oturumu yok")?;
+                return Err(err);
             }
-            match broker.capture_observation(observation_id) {
+            if !is_valid_session_hash(&health.session_id_hash) {
+                let err = VerificationError::Rejected(
+                    "GUI portal broker oturum kimliği geçersiz veya eksik".into(),
+                );
+                self.audit(task_id, "evidence_rejected", &err.to_string())?;
+                return Err(err);
+            }
+            let observation = match broker.capture_observation(observation_id) {
                 Ok(observation) => observation,
                 Err(error) => {
                     self.audit_gui_observe_error(task_id, &error)?;
                     return Err(error);
                 }
-            }
+            };
+            (observation, health.session_id_hash)
         } else {
             #[cfg(any(test, feature = "test-support"))]
             let allow_helper = self.allow_local_gui_helper;
@@ -513,17 +531,19 @@ impl VerificationEngine {
             // Transient local workspace is cleaned up immediately once bytes are received;
             // persistent screenshot lives exclusively in the separate-UID collector daemon.
             self.cleanup_gui_workspace(task_id, &mut workspace)?;
-            observation
+            (observation, self.gui_observer.session_binding())
         };
         if observation.screenshot_png.len() > self.gui_screenshot_byte_limit {
             let err = VerificationError::Rejected("GUI screenshot boyut sınırını aşıyor".into());
             self.audit(task_id, "evidence_rejected", &err.to_string())?;
             return Err(err);
         }
-        if observation.session_id_hash != self.gui_observer.session_binding() {
+        if !is_valid_session_hash(&expected_session)
+            || observation.session_id_hash != expected_session
+        {
             self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor")?;
             return Err(VerificationError::Rejected(
-                "GUI gözlemi mevcut oturuma ait değil".into(),
+                "GUI gözlemi mevcut broker oturumuna ait değil".into(),
             ));
         }
         if let Err(error) = crate::gui::validate_observation(&observation) {
@@ -2099,16 +2119,39 @@ impl VerificationEngine {
                 "eski GUI kanıtı doğrulanmış başarı üretmez".into(),
             ));
         }
-        let current_session = self.gui_observer.session_binding();
-        if current_session.is_empty() || current_session != session {
-            return Err(VerificationError::Rejected(
-                "GUI kanıtı mevcut oturum veya kullanıcı ile uyuşmuyor".into(),
-            ));
-        }
         let screenshot_ref = payload
             .get("screenshot_ref")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let is_collector_ref =
+            crate::collector_ipc::GuiCollectorClient::parse_collector_ref(screenshot_ref).is_some();
+        let current_session = if is_collector_ref {
+            if let Some(broker) = &self.gui_portal_broker_client {
+                let health = broker.health()?;
+                if self.gui_production && !health.session_available {
+                    return Err(VerificationError::Rejected("GUI oturumu yok".into()));
+                }
+                if !is_valid_session_hash(&health.session_id_hash) {
+                    return Err(VerificationError::Rejected(
+                        "GUI portal broker oturum kimliği geçersiz veya eksik".into(),
+                    ));
+                }
+                health.session_id_hash
+            } else if self.gui_production {
+                return Err(VerificationError::Security(
+                    "GUI portal broker yapılandırılmamış; oturum bağı doğrulanamadı".into(),
+                ));
+            } else {
+                self.gui_observer.session_binding()
+            }
+        } else {
+            self.gui_observer.session_binding()
+        };
+        if !is_valid_session_hash(&current_session) || current_session != session {
+            return Err(VerificationError::Rejected(
+                "GUI kanıtı mevcut oturum veya kullanıcı ile uyuşmuyor".into(),
+            ));
+        }
         let bytes = if let Some(parsed_id) =
             crate::collector_ipc::GuiCollectorClient::parse_collector_ref(screenshot_ref)
         {
@@ -2185,6 +2228,10 @@ impl VerificationEngine {
     pub fn file_scope(&self) -> PathBuf {
         self.file_collector.scope_root().to_path_buf()
     }
+}
+
+fn is_valid_session_hash(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn validate_sha256_hex(value: &str) -> Result<(), VerificationError> {

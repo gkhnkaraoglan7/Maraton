@@ -23,12 +23,10 @@ host_control = "disabled"
 external_agents = "disabled"
 
 [gui]
-collector_uid = 994
-broker_uid = 1000
-# Kalıcı screenshot ayrı UID collector deposundadır.
+# Makineye özel UID ve socket değerleri repository dışındaki
+# ${XDG_CONFIG_HOME:-$HOME/.config}/maraton/gui-runtime.toml dosyasında tutulur.
+# collector_uid ve broker_uid burada sabitlenmez; eksikse üretim GUI gözlemi fail-closed kalır.
 collector_socket = "/run/maraton-gui-collector/collector.sock"
-# collector_uid kurulumda yazılır; tahmin edilmez.
 # broker_socket boşsa $XDG_RUNTIME_DIR/maraton-portal-broker/broker.sock kullanılır.
-# broker_uid kurulumda oturum UID'si olarak yazılır; tahmin edilmez.
 observation_timeout_ms = 20000
 screenshot_byte_limit = 16777216

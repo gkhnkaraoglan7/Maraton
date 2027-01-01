@@ -35,5 +35,8 @@ var/browser-screenshots/
 *.pem
 *.key
 
+# Machine-specific GUI runtime config (normally under ~/.config/maraton/)
+gui-runtime.toml
+
 # Rust
 rust/target/

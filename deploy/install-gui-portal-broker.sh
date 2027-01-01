@@ -14,29 +14,17 @@ UNIT_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
 UNIT_DST="${UNIT_DIR}/maraton-gui-portal-broker.service"
 BIN_DIR="${HOME}/.local/bin"
 BIN_DST="${BIN_DIR}/maraton-gui-portal-broker"
-CONFIG_PATH="${REPO_ROOT}/config/maraton.toml"
+RUNTIME_CONFIG_PATH="${MARATON_GUI_RUNTIME_CONFIG:-${XDG_CONFIG_HOME:-${HOME}/.config}/maraton/gui-runtime.toml}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-}"
 SOCKET="${RUNTIME_DIR}/maraton-portal-broker/broker.sock"
 
-write_gui_uid() {
-    local key="$1"
-    local value="$2"
-    python3 - "$CONFIG_PATH" "$key" "$value" <<'PY'
-import pathlib, re, sys
-path = pathlib.Path(sys.argv[1])
-key = sys.argv[2]
-value = sys.argv[3]
-text = path.read_text()
-pattern = re.compile(rf"^{re.escape(key)}\s*=.*$", re.M)
-line = f"{key} = {value}"
-if pattern.search(text):
-    text = pattern.sub(line, text)
-elif "[gui]" in text:
-    text = text.replace("[gui]\n", f"[gui]\n{line}\n", 1)
-else:
-    raise SystemExit("config/maraton.toml içinde [gui] bölümü yok")
-path.write_text(text)
-PY
+write_broker_runtime_config() {
+    local socket="$1"
+    local uid="$2"
+    python3 "${SCRIPT_DIR}/update-gui-runtime-config.py" \
+        --config-path "${RUNTIME_CONFIG_PATH}" \
+        --set "broker_socket=${socket}" \
+        --set "broker_uid=${uid}"
 }
 
 if [[ "${1:-}" == "--uninstall" ]]; then
@@ -119,6 +107,7 @@ if [[ "${DIR_MODE}" != "700" ]]; then
     exit 1
 fi
 
-write_gui_uid "broker_uid" "$(id -u)"
+UPDATED_CONFIG="$(write_broker_runtime_config "${SOCKET}" "$(id -u)")"
 echo "Portal broker kullanıcı servisi kuruldu: ${SOCKET}"
-echo "Yapılandırma: broker_uid=$(id -u) config/maraton.toml içine yazıldı."
+echo "Makineye özel yapılandırma güncellendi (0600, dizin 0700): ${UPDATED_CONFIG}"
+echo "Tracked config/maraton.toml değiştirilmedi."
