@@ -1,0 +1,29 @@
+[Unit]
+Description=MARATON Separate-UID GUI Evidence Collector
+After=local-fs.target
+
+[Service]
+Type=simple
+User=maraton-collector
+Group=maraton-collector
+RuntimeDirectory=maraton-gui-collector
+RuntimeDirectoryMode=0750
+StateDirectory=maraton-gui-collector
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/maraton-gui-collector \
+    --socket /run/maraton-gui-collector/collector.sock \
+    --storage-dir /var/lib/maraton-gui-collector \
+    --allow-uid __ALLOWED_UID__ \
+    --socket-mode 0660
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/maraton-gui-collector /run/maraton-gui-collector
+RestrictSUIDSGID=true
+LockPersonality=true
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

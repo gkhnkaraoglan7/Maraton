@@ -29,6 +29,7 @@ pub struct VerificationEngine {
     browser_collector: BrowserEvidenceCollector,
     gui_collector: GuiEvidenceCollector,
     gui_observer: Arc<dyn GuiObserver>,
+    gui_collector_client: Option<crate::collector_ipc::GuiCollectorClient>,
     execution_root: PathBuf,
     #[cfg(any(test, feature = "test-support"))]
     fail_gui_collected_audit: bool,
@@ -54,6 +55,7 @@ impl VerificationEngine {
             browser_collector: BrowserEvidenceCollector,
             gui_collector: GuiEvidenceCollector,
             gui_observer: default_observer(),
+            gui_collector_client: crate::collector_ipc::GuiCollectorClient::from_env()?,
             execution_root: root.to_path_buf(),
             #[cfg(any(test, feature = "test-support"))]
             fail_gui_collected_audit: false,
@@ -87,15 +89,41 @@ impl VerificationEngine {
                 orphans.push(scan.observation_id.clone());
             }
         }
+        let remote_ids: HashSet<String> = if let Some(client) = &self.gui_collector_client {
+            match client.list_observations() {
+                Ok((ids, remote_orphans)) => {
+                    for orphan in remote_orphans {
+                        orphans.push(orphan);
+                    }
+                    ids.into_iter().collect()
+                }
+                Err(_) => HashSet::new(),
+            }
+        } else {
+            HashSet::new()
+        };
+        for id in &remote_ids {
+            if !receipt_set.contains(id.as_str()) {
+                orphans.push(id.clone());
+            }
+        }
         for receipt in &receipts {
             let present = scans.iter().any(|scan| {
                 scan.observation_id == *receipt && scan.has_screenshot && !scan.unexpected
-            });
+            }) || remote_ids.contains(receipt);
             if !present {
                 orphans.push(receipt.clone());
             }
         }
         for screenshot_ref in screenshot_refs {
+            if let Some(id) =
+                crate::collector_ipc::GuiCollectorClient::parse_collector_ref(&screenshot_ref)
+            {
+                if !remote_ids.contains(id) {
+                    orphans.push(id.to_string());
+                }
+                continue;
+            }
             let observation_id = screenshot_ref
                 .strip_prefix("evidence/gui/")
                 .and_then(|rest| rest.strip_suffix("/screenshot.png"));
@@ -147,6 +175,14 @@ impl VerificationEngine {
     #[cfg(any(test, feature = "test-support"))]
     pub fn force_gui_observation_id(&mut self, observation_id: impl Into<String>) {
         self.forced_gui_observation_id = Some(observation_id.into());
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_gui_collector_client(
+        &mut self,
+        client: Option<crate::collector_ipc::GuiCollectorClient>,
+    ) {
+        self.gui_collector_client = client;
     }
 
     pub fn file_scope_root(&self) -> &Path {
@@ -216,6 +252,9 @@ impl VerificationEngine {
         }
         let observation_id = self.next_gui_observation_id()?;
         crate::gui::validate_observation_id(&observation_id)?;
+        if let Some(client) = self.gui_collector_client.clone() {
+            return self.collect_gui_via_remote_collector(task_id, &observation_id, client);
+        }
         let gui_dir = self.execution_root.join("evidence").join("gui");
         let mut workspace =
             match crate::gui::ObservationWorkspace::create(&gui_dir, &observation_id) {
@@ -317,6 +356,177 @@ impl VerificationEngine {
         self.refresh_gui_orphans()?;
         self.audit_drop_cleanup_errors(task_id)?;
         Ok(evidence)
+    }
+
+    fn collect_gui_via_remote_collector(
+        &mut self,
+        task_id: &str,
+        observation_id: &str,
+        client: crate::collector_ipc::GuiCollectorClient,
+    ) -> Result<Evidence, VerificationError> {
+        let gui_dir = self.execution_root.join("evidence").join("gui");
+        let mut workspace = match crate::gui::ObservationWorkspace::create(&gui_dir, observation_id)
+        {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                self.audit(task_id, "evidence_rejected", &error.to_string())?;
+                return Err(error);
+            }
+        };
+        let observation = match self.gui_observer.observe(workspace.path(), observation_id) {
+            Ok(observation) => observation,
+            Err(error) => {
+                self.cleanup_gui_workspace(task_id, &mut workspace)?;
+                self.audit_gui_observe_error(task_id, &error)?;
+                return Err(error);
+            }
+        };
+        // Transient local workspace is cleaned up immediately once bytes are received;
+        // persistent screenshot lives exclusively in the separate-UID collector daemon.
+        self.cleanup_gui_workspace(task_id, &mut workspace)?;
+        if observation.session_id_hash != self.gui_observer.session_binding() {
+            self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor")?;
+            return Err(VerificationError::Rejected(
+                "GUI gözlemi mevcut oturuma ait değil".into(),
+            ));
+        }
+        if let Err(error) = crate::gui::validate_observation(&observation) {
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
+            return Err(error);
+        }
+        let stored = match client.store_observation(
+            observation_id,
+            task_id,
+            &observation.session_id_hash,
+            &observation.collected_at,
+            &observation.screenshot_png,
+        ) {
+            Ok(stored) => stored,
+            Err(error) => {
+                self.audit(task_id, "evidence_rejected", &error.to_string())?;
+                return Err(error);
+            }
+        };
+        let collected = self.gui_collector.collect_from_observation(
+            task_id,
+            observation_id,
+            &observation,
+            &stored.storage_ref,
+        );
+        let evidence = match collected {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                let _ = client.delete_observation(observation_id);
+                self.audit(task_id, "evidence_rejected", &error.to_string())?;
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.store.insert_gui_receipt(
+            observation_id,
+            task_id,
+            &evidence.content_hash,
+            &stored.screenshot_sha256,
+            &observation.session_id_hash,
+            &observation.collected_at,
+        ) {
+            if let Err(cleanup_error) = client.delete_observation(observation_id) {
+                self.audit(
+                    task_id,
+                    "evidence_cleanup_failed",
+                    &cleanup_error.to_string(),
+                )?;
+                return Err(VerificationError::Io(format!(
+                    "{error}; collector cleanup başarısız: {cleanup_error}"
+                )));
+            }
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
+            return Err(error);
+        }
+        if let Err(error) = self.revalidate_gui_evidence(&evidence) {
+            self.rollback_remote_gui_collection(
+                task_id,
+                observation_id,
+                &evidence.evidence_id,
+                &client,
+            )?;
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
+            return Err(error);
+        }
+        if let Err(error) = self.ingest_evidence(evidence.clone()) {
+            self.rollback_remote_gui_collection(
+                task_id,
+                observation_id,
+                &evidence.evidence_id,
+                &client,
+            )?;
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
+            return Err(error);
+        }
+        if let Err(error) = self.write_gui_collected_audit(task_id) {
+            self.rollback_remote_gui_collection(
+                task_id,
+                observation_id,
+                &evidence.evidence_id,
+                &client,
+            )?;
+            self.audit(task_id, "evidence_rejected", &error.to_string())?;
+            return Err(error);
+        }
+        self.refresh_gui_orphans()?;
+        self.audit_drop_cleanup_errors(task_id)?;
+        Ok(evidence)
+    }
+
+    fn rollback_remote_gui_collection(
+        &mut self,
+        task_id: &str,
+        observation_id: &str,
+        evidence_id: &str,
+        client: &crate::collector_ipc::GuiCollectorClient,
+    ) -> Result<(), VerificationError> {
+        let mut rollback_error = None;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_gui_rollback {
+            self.fail_gui_rollback = false;
+            rollback_error = Some(VerificationError::Storage("GUI rollback başarısız".into()));
+        } else if let Err(error) =
+            self.store
+                .rollback_gui_observation(task_id, observation_id, evidence_id)
+        {
+            rollback_error = Some(error);
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        if let Err(error) =
+            self.store
+                .rollback_gui_observation(task_id, observation_id, evidence_id)
+        {
+            rollback_error = Some(error);
+        }
+        if let Err(cleanup_error) = client.delete_observation(observation_id) {
+            self.audit(
+                task_id,
+                "evidence_cleanup_failed",
+                &cleanup_error.to_string(),
+            )?;
+            rollback_error = Some(match rollback_error {
+                Some(error) => VerificationError::Storage(format!(
+                    "{error}; collector cleanup başarısız: {cleanup_error}"
+                )),
+                None => cleanup_error,
+            });
+        }
+        let _ = self.refresh_gui_orphans();
+        if let Some(error) = rollback_error {
+            if let Err(audit_error) =
+                self.audit(task_id, "evidence_rollback_failed", &error.to_string())
+            {
+                return Err(VerificationError::Storage(format!(
+                    "{error}; rollback audit yazılamadı: {audit_error}"
+                )));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn audit_gui_observe_error(
@@ -1763,23 +1973,44 @@ impl VerificationEngine {
             .get("screenshot_ref")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let expected_ref = crate::gui::ObservationWorkspace::screenshot_ref(observation_id);
-        if screenshot_ref != expected_ref
-            || screenshot_ref.contains("..")
-            || Path::new(screenshot_ref).is_absolute()
+        let bytes = if let Some(parsed_id) =
+            crate::collector_ipc::GuiCollectorClient::parse_collector_ref(screenshot_ref)
         {
-            return Err(VerificationError::Security(
-                "GUI screenshot referansı geçersiz".into(),
-            ));
-        }
-        if evidence.content_ref.as_deref() != Some(screenshot_ref) {
-            return Err(VerificationError::Rejected(
-                "GUI screenshot referansı kanıt kaydıyla uyuşmuyor".into(),
-            ));
-        }
-        let gui_dir = self.execution_root.join("evidence").join("gui");
-        let screenshot_path = self.execution_root.join(screenshot_ref);
-        let bytes = crate::gui::read_png_nofollow(&gui_dir, &screenshot_path)?;
+            if parsed_id != observation_id {
+                return Err(VerificationError::Security(
+                    "GUI collector referansı observation kimliğiyle uyuşmuyor".into(),
+                ));
+            }
+            if evidence.content_ref.as_deref() != Some(screenshot_ref) {
+                return Err(VerificationError::Rejected(
+                    "GUI screenshot referansı kanıt kaydıyla uyuşmuyor".into(),
+                ));
+            }
+            let client = self.gui_collector_client.as_ref().ok_or_else(|| {
+                VerificationError::Security(
+                    "GUI collector socket yapılandırılmamış; collector kanıtı doğrulanamadı".into(),
+                )
+            })?;
+            client.read_screenshot(observation_id)?
+        } else {
+            let expected_ref = crate::gui::ObservationWorkspace::screenshot_ref(observation_id);
+            if screenshot_ref != expected_ref
+                || screenshot_ref.contains("..")
+                || Path::new(screenshot_ref).is_absolute()
+            {
+                return Err(VerificationError::Security(
+                    "GUI screenshot referansı geçersiz".into(),
+                ));
+            }
+            if evidence.content_ref.as_deref() != Some(screenshot_ref) {
+                return Err(VerificationError::Rejected(
+                    "GUI screenshot referansı kanıt kaydıyla uyuşmuyor".into(),
+                ));
+            }
+            let gui_dir = self.execution_root.join("evidence").join("gui");
+            let screenshot_path = self.execution_root.join(screenshot_ref);
+            crate::gui::read_png_nofollow(&gui_dir, &screenshot_path)?
+        };
         let screenshot_hash = sha256_hex(&bytes);
         if payload.get("screenshot_hash").and_then(Value::as_str) != Some(screenshot_hash.as_str())
         {

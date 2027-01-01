@@ -139,9 +139,9 @@ Güvenilir GUI kanıtı şu alanları taşır:
 - `collector_id=gui-evidence-collector`
 - `provenance=gui-collector`
 
-Screenshot `{root}/evidence/gui/{observation_id}/screenshot.png` altında tutulur. Model, Python JSON veya `ingest_stored` bu kaydı üretemez.
+Yerel yolda screenshot `{root}/evidence/gui/{observation_id}/screenshot.png` altında tutulur. `MARATON_GUI_COLLECTOR_SOCKET` ayarlıysa kalıcı screenshot `collector://gui/{observation_id}/screenshot.png` referansıyla ayrı UID collector deposundadır. Model, Python JSON veya `ingest_stored` bu kaydı üretemez.
 
-GUI Evidence Collector ayrı bir UID sürecinde çalışmaz. Ana uygulama, collector dosya işlemleri ve Python helper aynı host UID'sindedir. Mimari: Verification Engine observation kimliği üretir, `{root}/evidence/gui/{observation_id}/` dizinini exclusive oluşturur, capture dosyasını kendi descriptor'ı ile açar, helper'ı yalnızca observation kimliği ve capture descriptor ile başlatır, helper PNG'yi descriptor'a yazar, collector PNG'yi aynı descriptor'dan okur, `screenshot.png` yazar, receipt ve evidence kaydeder, audit yazar, başarılı observation dizinini korur. Herhangi bir adım başarısızsa o observation'ın geçici dosyaları temizlenmeye çalışılır; cleanup veya rollback hatası `Verified` üretmez. Evidence yazıldıktan sonra audit başarısız olursa receipt ve evidence rollback edilir. Rollback ve cleanup hatalarının ikisi de döndürülür.
+GUI Evidence Collector ayrı UID daemon olarak çalışabilir. Ana uygulama geçici observation dizinini ve Python helper'ı oturum UID'sinde tutar. Mimari: Verification Engine observation kimliği üretir, `{root}/evidence/gui/{observation_id}/` dizinini exclusive oluşturur, capture dosyasını kendi descriptor'ı ile açar, helper'ı yalnızca observation kimliği ve capture descriptor ile başlatır, helper PNG'yi descriptor'a yazar, collector PNG'yi aynı descriptor'dan okur. Collector ortamı yoksa `screenshot.png` yerel dizinde kalır. Collector ortamı varsa geçici yerel dizin temizlenir ve kalıcı kopya ayrı UID deposuna yazılır. Receipt ve evidence kaydı, audit yazımı aynıdır. Herhangi bir adım başarısızsa o observation'ın geçici dosyaları temizlenmeye çalışılır; cleanup veya rollback hatası `Verified` üretmez. Evidence yazıldıktan sonra audit başarısız olursa receipt ve evidence rollback edilir. Rollback ve cleanup hatalarının ikisi de döndürülür.
 
 GUI dosya güvenliği Linux'a özgüdür. Collector her observation için çalışma dizinini `mkdirat` ile exclusive oluşturur. Dizin normal directory olmalı, mevcut süreç UID'sine ait olmalı ve izni `0700` olmalıdır. Symlink dizin reddedilir. Önceden var olan observation dizininin üzerine yazılmaz. `mkdirat` sonrası açma, izin veya doğrulama başarısız olursa yarım dizin temizlenmeye çalışılır; temizlik de başarısızsa hata birleşik döner. Üst `evidence/gui` dizini de aynı UID'ye aittir ve `0700` tutulur.
 
@@ -151,9 +151,9 @@ Linux `unlinkat()` açık file descriptor'a bağlı inode'u doğrudan silmez. `f
 
 Yaşam döngüsü: screenshot hash, observation ID, task ID ve receipt bağı `revalidate_gui_evidence` içinde yeniden okunur. Screenshot yazılıp DB transaction başarısız olursa collect hata döner ve workspace temizliği denenir. DB kaydı yazılıp screenshot silinir veya değişirse doğrulama `Failed` olur. Rollback yalnızca ilgili observation receipt/evidence kaydını ve o workspace'i hedefler.
 
-Test edilen özellikler: exclusive dizin, preexisting dizin/dosya/symlink korunması, helper'ın path oluşturma/silme yapmaması, portal kaynağının silinmemesi, descriptor yazımı, eşzamanlı iki observation, başarısız observation'ın diğer screenshot'ı silmemesi, audit/rollback görünürlüğü, cleanup hatasında `Verified` üretilmemesi, restart orphan tespiti, aynı UID saldırgan sürecinin dosyayı değiştirebildiğinin gösterilmesi.
+Test edilen özellikler: exclusive dizin, preexisting dizin/dosya/symlink korunması, helper'ın path oluşturma/silme yapmaması, portal kaynağının silinmemesi, descriptor yazımı, eşzamanlı iki observation, başarısız observation'ın diğer screenshot'ı silmemesi, audit/rollback görünürlüğü, cleanup hatasında `Verified` üretilmemesi, restart orphan tespiti, aynı UID saldırgan sürecinin yerel dosyayı değiştirebildiğinin gösterilmesi, ayrı UID collector IPC’si ve kurulum sonrası host UID’nin collector deposuna doğrudan erişememesi.
 
-Test edilmeyen veya kanıtlanmayan özellikler: ayrı collector UID'si, ana uygulamanın collector dizinine yazamaması, aynı UID saldırganının korunan alanı değiştirememesi, farklı UID sürecinin gerçekten reddedilmesi bu makinede yetki olmadığı için `UNVERIFIED`, user namespace içindeki sahte UID'nin host izolasyonu sayılması. Faz 8 bu yüzden `accepted` veya `live_verified` yapılmaz.
+Kalan sınırlar: collector ortamı yokken yerel yol aynı UID saldırısına açıktır; ayrı portal broker yoktur; user namespace içindeki sahte UID host izolasyonu sayılmaz. Faz 8 bu yüzden `accepted` veya `live_verified` yapılmaz.
 
 CLI testleri üretim `config/models.toml` içindeki `http://127.0.0.1:8080/v1` uç noktasını değiştirmez. Test ikilisi geçici loopback porta bağlanır ve `MARATON_MODELS_CONFIG` ile ayrı bir models.toml yükler. Bu ortam değişkeni yoksa Core üretim dosyasını okur. Override yine loopback, `Qwen3.5-9B` ve `llama-cpp` kilidine tabidir.
 
@@ -172,6 +172,13 @@ Birim ve bütünleşme testleri GUI oturumu gerektirmez. Varsayılan `cargo test
 
 ```bash
 MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
+```
+
+Ayrı UID collector kuruluysa canlı test öncesi oturumda `maraton-collector` grubu görünmeli ve şu ortam ayarlanmalıdır:
+
+```bash
+export MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock
+export MARATON_GUI_COLLECTOR_UID=$(id -u maraton-collector)
 ```
 
 Oturum varken collector hatası bu canlı testi düşürür. GUI oturumu yokken canlı test başarılı sayılamaz ve atlanmış canlı test, geçmiş birim testi değildir. Fake observer testi canlı test sayılmaz. Screenshot içeriği loglanmaz. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.

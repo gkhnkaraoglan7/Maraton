@@ -1,6 +1,7 @@
 //! Bağımsız doğrulama ve kanıt motoru. Modelin tamamlandı demesi başarı sayılmaz.
 
 mod audit;
+mod collector_ipc;
 mod collectors;
 mod engine;
 mod error;
@@ -11,6 +12,12 @@ mod store;
 mod types;
 
 pub use audit::VerificationAuditRecord;
+pub use collector_ipc::{
+    ensure_private_storage_dir, handle_client_connection, peer_credentials, run_collector_server,
+    CollectorHealth, CollectorRequest, CollectorResponse, CollectorServerConfig,
+    GuiCollectorClient, PeerCred, StoredObservation, DEFAULT_GUI_COLLECTOR_SOCKET,
+    GUI_COLLECTOR_PROTOCOL_VERSION, GUI_COLLECTOR_SOCKET_ENV, GUI_COLLECTOR_UID_ENV,
+};
 pub use collectors::{
     resolve_in_scope, BrowserEvidenceCollector, BrowserEvidenceModel, CommandEvidenceCollector,
     EvidenceCollector, FileEvidenceCollector, GuiEvidenceCollector, GuiEvidenceModel,

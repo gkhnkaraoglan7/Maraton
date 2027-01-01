@@ -175,19 +175,19 @@ Durum: `implemented`.
 
 ## GUI gözlem dosya güvenliği
 
-Gerçek UID sınırı: GUI evidence dosyaları bu süreçte ana uygulama ile aynı host UID'sine aittir. Ayrı collector kullanıcısı, portal broker ve descriptor-only dosya alanı bu makinede uygulanmamıştır. `0700` dizin aynı UID saldırısına karşı yeterli değildir.
+Ayrı UID sınırı: `maraton-gui-collector` `maraton-collector` kullanıcısı altında çalışır. Kalıcı depolama `/var/lib/maraton-gui-collector` `0700` ve collector UID'sine aittir. Ana uygulama bu dizini doğrudan okuyamaz veya yazamaz. IPC Unix soketi `/run/maraton-gui-collector/collector.sock` üzerindedir; sunucu istemci UID'sini SO_PEERCRED ile doğrular, istemci sunucunun ayrı UID'de çalışmasını ister. `0700` dizin aynı UID saldırısına karşı yeterli değildir; yerel aynı-UID yol hâlâ `MARATON_GUI_COLLECTOR_SOCKET` yokken kullanılır.
 
-İncelenen ayrı UID mimarisi: collector dosya alanı ayrı host UID'sinde tutulur, ana uygulama bu dizini doğrudan değiştiremez, portal erişimi kullanıcı oturumundaki broker'da kalır, helper yalnızca açık descriptor kullanır. Bu makinede `setuid`/`setpriv` EPERM verir, `sudo -n` etkileşimli kimlik ister, AppArmor unprivileged user namespace kısıtı vardır. `unshare --user` ve `bwrap --unshare-user` içerde farklı UID gösterse de host dosya sahibi değişmez; üst süreç aynı dosyayı yazabilir. Bu yüzden user namespace veya bubblewrap izolasyon gibi sunulmaz. Ayrı UID collector GNOME/Wayland portal oturumuna otomatik erişmez; `/run/user/<uid>` `0700` olduğu için oturum broker'ı olmadan ayrı UID tasarımı da çalışmaz. Mevcut canlı yol portalı oturum UID'sindeki helper sürecinde tutar.
+İncelenen ayrı UID mimarisi: collector dosya alanı ayrı host UID'sinde tutulur, ana uygulama bu dizini doğrudan değiştiremez, portal erişimi oturum UID'sindeki helper'da kalır, helper yalnızca açık descriptor kullanır. User namespace veya bubblewrap host UID izolasyonu sağlamaz. Ayrı portal broker yoktur; canlı yol portalı oturum UID'sindeki helper sürecinde tutar.
 
 Süreç yetkileri:
-- Ana uygulama / Verification Engine: observation dizinini ve evidence dosyalarını oluşturur, okur, receipt yazar, aynı UID ile silebilir. Model, Tool Gateway veya kullanıcı girdisi dosya sahipliğini değiştirmez; ayrı collector politikası da yoktur.
+- Ana uygulama / Verification Engine: geçici observation dizinini oluşturur, helper'ı çalıştırır, receipt yazar. Collector ortamı ayarlıysa kalıcı screenshot'ı IPC ile ayrı UID daemon’a bırakır. Model, Tool Gateway veya kullanıcı girdisi collector UID'sini veya depolama politikasını değiştirmez.
 - Portal helper: oturum D-Bus/AT-SPI kullanır. Capture'ı yalnızca miras alınan descriptor'a yazar. Observation dizinine path ile girmez. Portalın Pictures/Resimler kaynağını silmez. Capture dosyasını path ile oluşturmaz veya silmez.
-- Ayrı UID collector: yok.
+- Ayrı UID collector: kendi `0700` dizinine yazar, okur ve siler; `--allow-uid` listesi dışındaki istemcileri reddeder.
 - Portal broker: yok; portal çağrısı helper içindedir.
 
 `fstatat()` ardından `unlinkat()` atomik inode silmesi değildir. Temizlik, açık descriptor kimliğini okuyup adın hâlâ aynı inode'a işaret ettiğini kontrol eder; kontrol ile `unlinkat` arasındaki yarış aynı UID saldırganı için kapanmaz. Cleanup hatası `evidence_cleanup_failed` audit kaydına yazılır. Drop içindeki temizlik hatası süreç içi kayıtta tutulur ve sonraki Engine açılışında veya collect sonunda audit'e alınır. Restart sonrası yarım observation dizinleri, kayıp screenshot ve receipt bağı kopuk kayıtlar orphan olarak tespit edilir; otomatik silinmez.
 
-Test durumu: aynı UID saldırgan süreci observation screenshot'ını değiştirebilir; bu çalışan saldırı testidir. Aynı UID koruma testi bu değişikliği reddetmelidir ve mevcut mimaride başarısızdır. Farklı UID testi gerçek UID değişimi ister; yetki yoksa `UNVERIFIED` kalır, `0700` bit kontrolü başarı sayılmaz.
+Test durumu: yerel aynı-UID yolda saldırgan süreci observation screenshot'ını değiştirebilir; bu çalışan saldırı testidir. Ayrı UID collector kurulumu sonrası `installed_separate_uid_collector_blocks_same_uid_host_access` host UID'nin collector deposuna doğrudan erişemediğini doğrular. Yerel `gui_evidence` koruma testleri collector ortamı olmadan yerel yola bakar. `0700` bit kontrolü başarı sayılmaz.
 
 Bu yol Computer Use değildir; mouse ve klavye Faz 12'dedir. Faz 8 `accepted` değildir.
 

@@ -1,8 +1,9 @@
 use maraton_verification::{
-    gui_session_available, VerificationEngine, VerificationRequest, VerificationRule,
-    VerificationStatus,
+    gui_session_available, sha256_hex, GuiCollectorClient, VerificationEngine, VerificationRequest,
+    VerificationRule, VerificationStatus, GUI_COLLECTOR_SOCKET_ENV,
 };
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 fn temp_root(name: &str) -> PathBuf {
@@ -53,7 +54,8 @@ fn live_gui_observation_binds_window_and_screenshot_or_fails_closed() {
         .content_ref
         .clone()
         .expect("screenshot content_ref");
-    assert!(root.join(&screenshot_ref).is_file());
+    let _collector_cleanup = CollectorObservationCleanup::from_ref(&screenshot_ref);
+    assert_live_screenshot(&root, &screenshot_ref, screenshot_hash);
     assert_eq!(evidence.task_id, "task-live");
     assert_eq!(evidence.collector_id, "gui-evidence-collector");
 
@@ -80,4 +82,59 @@ fn live_gui_observation_binds_window_and_screenshot_or_fails_closed() {
     });
     assert_eq!(failed.status, VerificationStatus::Failed);
     assert!(!failed.verified_success);
+}
+
+fn assert_live_screenshot(root: &std::path::Path, screenshot_ref: &str, screenshot_hash: &str) {
+    if let Some(observation_id) = GuiCollectorClient::parse_collector_ref(screenshot_ref) {
+        assert!(
+            std::env::var_os(GUI_COLLECTOR_SOCKET_ENV).is_some(),
+            "collector:// referansı ayrı UID collector ortamı olmadan üretilemez"
+        );
+        let client = GuiCollectorClient::from_env()
+            .expect("collector ortamı okunmalı")
+            .expect("MARATON_GUI_COLLECTOR_SOCKET ayarlı olmalı");
+        let bytes = client
+            .read_screenshot(observation_id)
+            .expect("canlı screenshot ayrı UID collector üzerinden okunmalı");
+        assert_eq!(sha256_hex(&bytes), screenshot_hash);
+        let local_copy = root
+            .join("evidence")
+            .join("gui")
+            .join(observation_id)
+            .join("screenshot.png");
+        assert!(
+            !local_copy.is_file(),
+            "ayrı UID collector aktifken kalıcı screenshot yerel observation dizininde durmamalı"
+        );
+        if std::path::Path::new("/var/lib/maraton-gui-collector").exists() {
+            let err = fs::read_dir("/var/lib/maraton-gui-collector").unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        }
+        return;
+    }
+    assert!(root.join(screenshot_ref).is_file());
+}
+
+struct CollectorObservationCleanup {
+    observation_id: Option<String>,
+}
+
+impl CollectorObservationCleanup {
+    fn from_ref(screenshot_ref: &str) -> Self {
+        Self {
+            observation_id: GuiCollectorClient::parse_collector_ref(screenshot_ref)
+                .map(ToOwned::to_owned),
+        }
+    }
+}
+
+impl Drop for CollectorObservationCleanup {
+    fn drop(&mut self) {
+        let Some(observation_id) = self.observation_id.as_deref() else {
+            return;
+        };
+        if let Ok(Some(client)) = GuiCollectorClient::from_env() {
+            let _ = client.delete_observation(observation_id);
+        }
+    }
 }
