@@ -363,7 +363,7 @@ impl BrowserRuntime {
             .wd(
                 reqwest::Method::POST,
                 &format!("/session/{}/timeouts", self.session_id.as_ref().unwrap()),
-                Some(json!({"implicit": 0, "pageLoad": 15000, "script": 10000})),
+                Some(json!({"implicit": 0, "pageLoad": 8000, "script": 10000})),
                 cancel,
             )
             .await;
@@ -469,6 +469,7 @@ impl BrowserRuntime {
     async fn navigate(&mut self, url: &str, cancel: &ExecutionCancel) -> Result<Value, String> {
         self.ensure_session(cancel).await?;
         let safe = validate_navigation_url(url, &self.policy)?;
+        preflight_redirects(&safe, &self.policy, cancel).await?;
         match self
             .session_wd(
                 reqwest::Method::POST,
@@ -1563,4 +1564,59 @@ fn observation_content(
         }
         _ => Err("gözlem aracı değil".into()),
     }
+}
+
+async fn preflight_redirects(
+    initial_url: &str,
+    policy: &UrlPolicy,
+    cancel: &ExecutionCancel,
+) -> Result<(), String> {
+    let client = match Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return Ok(()),
+    };
+    let mut current = match reqwest::Url::parse(initial_url) {
+        Ok(url) => url,
+        Err(_) => return Ok(()),
+    };
+    for _ in 0..10 {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err("cancelled".into()),
+            result = client.head(current.clone()).send() => match result {
+                Ok(resp) => resp,
+                Err(_) => return Ok(()),
+            },
+        };
+        if !response.status().is_redirection() {
+            return Ok(());
+        }
+        let Some(location) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return Ok(());
+        };
+        let next = match current.join(location) {
+            Ok(url) => url,
+            Err(_) => {
+                // Validate raw header value so malformed or non-HTTP schemes fail closed.
+                validate_navigation_url(location, policy)?;
+                return Ok(());
+            }
+        };
+        let safe_next = validate_navigation_url(next.as_str(), policy)?;
+        current = match reqwest::Url::parse(&safe_next) {
+            Ok(url) => url,
+            Err(_) => return Ok(()),
+        };
+    }
+    Ok(())
 }
