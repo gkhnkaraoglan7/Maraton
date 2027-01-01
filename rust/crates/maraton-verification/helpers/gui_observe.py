@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -132,6 +133,18 @@ def require_observation_id(observation_id: str) -> None:
         fail("observation kimliği geçersiz")
 
 
+def capture_link_count_ok(fd: int, meta: os.stat_result) -> bool:
+    if not stat_is_reg(meta):
+        return False
+    try:
+        target = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return False
+    if target.startswith("/memfd:"):
+        return meta.st_nlink == 0
+    return meta.st_nlink == 1
+
+
 def write_inherited_capture(fd_spec: str, data: bytes) -> None:
     if not fd_spec.startswith("/proc/self/fd/"):
         fail("capture descriptor geçersiz")
@@ -147,7 +160,7 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
         fail("capture descriptor açılamadı")
     try:
         meta = os.fstat(fd)
-        if not stat_is_reg(meta) or meta.st_nlink != 1:
+        if not capture_link_count_ok(fd, meta):
             fail("capture düzenli tek bağlantılı dosya değil")
         if meta.st_uid != os.getuid():
             fail("capture sahibi geçersiz")
@@ -163,12 +176,25 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
             written += chunk
         os.fsync(fd)
         written_meta = os.fstat(fd)
-        if written_meta.st_size != len(data) or written_meta.st_nlink != 1:
+        if written_meta.st_size != len(data) or not capture_link_count_ok(fd, written_meta):
             fail("capture yazımı doğrulanamadı")
     except OSError:
         fail("screenshot hedefi yazılamadı")
     finally:
         os.close(fd)
+
+
+def acquire_portal_screenshot_lock() -> int:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    directory = runtime if runtime else "/tmp"
+    path = os.path.join(directory, f"maraton-gui-portal-{os.getuid()}.lock")
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        fail("portal screenshot kilidi alınamadı")
+    return fd
 
 
 def capture_screenshot(observation_id: str, capture_fd: str) -> None:
@@ -179,36 +205,44 @@ def capture_screenshot(observation_id: str, capture_fd: str) -> None:
     except Exception as exc:  # noqa: BLE001
         fail(f"portal screenshot bağımlılığı yok: {exc}")
 
-    DBusGMainLoop(set_as_default=True)
-    bus = dbus.SessionBus()
-    portal = bus.get_object(
-        "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
-    )
-    iface = dbus.Interface(portal, "org.freedesktop.portal.Screenshot")
-    result: dict[str, object] = {}
-    loop = GLib.MainLoop()
+    lock_fd = acquire_portal_screenshot_lock()
+    try:
+        DBusGMainLoop(set_as_default=True)
+        bus = dbus.SessionBus()
+        portal = bus.get_object(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+        )
+        iface = dbus.Interface(portal, "org.freedesktop.portal.Screenshot")
+        result: dict[str, object] = {}
+        loop = GLib.MainLoop()
 
-    def on_response(response, results):  # noqa: ANN001
-        result["response"] = int(response)
-        result["uri"] = str(results.get("uri", ""))
-        loop.quit()
+        def on_response(response, results):  # noqa: ANN001
+            result["response"] = int(response)
+            result["uri"] = str(results.get("uri", ""))
+            loop.quit()
 
-    handle = iface.Screenshot("", {"interactive": dbus.Boolean(False)})
-    request = bus.get_object("org.freedesktop.portal.Desktop", handle)
-    request.connect_to_signal(
-        "Response", on_response, dbus_interface="org.freedesktop.portal.Request"
-    )
-    GLib.timeout_add_seconds(12, loop.quit)
-    loop.run()
-    response = result.get("response")
-    if response == 1:
-        fail("portal screenshot izni reddedildi")
-    if response != 0 or not result.get("uri"):
-        fail("portal screenshot başarısız")
-    source = portal_source(str(result["uri"]))
-    data, _source_meta = read_nofollow(source)
-    write_inherited_capture(capture_fd, data)
-    require_observation_id(observation_id)
+        handle = iface.Screenshot("", {"interactive": dbus.Boolean(False)})
+        request = bus.get_object("org.freedesktop.portal.Desktop", handle)
+        request.connect_to_signal(
+            "Response", on_response, dbus_interface="org.freedesktop.portal.Request"
+        )
+        GLib.timeout_add_seconds(12, loop.quit)
+        loop.run()
+        response = result.get("response")
+        if response == 1:
+            fail("portal screenshot izni reddedildi")
+        if response != 0 or not result.get("uri"):
+            fail("portal screenshot başarısız")
+        source = portal_source(str(result["uri"]))
+        data, _source_meta = read_nofollow(source)
+        write_inherited_capture(capture_fd, data)
+        require_observation_id(observation_id)
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
 
 
 def main() -> None:

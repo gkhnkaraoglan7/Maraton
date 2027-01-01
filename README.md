@@ -125,10 +125,10 @@ cd rust && cargo test --workspace
 Birim ve bütünleşme testleri GUI oturumu gerektirmez. Canlı GUI collector testi varsayılan `cargo test` içinde `ignored` / `SKIPPED` olarak kalır ve başarılı canlı test sayılmaz. GNOME/Wayland canlı doğrulaması ayrı komutla çalışır:
 
 ```bash
-MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
+MARATON_GUI_LIVE=1 MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock MARATON_GUI_COLLECTOR_UID=$(id -u maraton-collector) cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
 ```
 
-GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Capture helper'a açık descriptor ile verilir; helper observation dizinine path ile yazmaz ve portal kaynağını silmez. Ayrı collector UID'si yoktur. Aynı UID saldırgan süreci observation dosyasını değiştirebilir. Farklı UID reddi bu makinede yetki olmadığı için doğrulanmamıştır. Önceden var olan dizin veya dosya silinmez. Restart sonrası yarım observation'lar tespit edilir. Faz 8 `accepted` veya `live_verified` değildir. Faz 12 başlatılmadı.
+GUI oturumu yokken bu canlı test başarılı iddia edilmez. Üretim `collect_gui` yolu `MARATON_GUI_COLLECTOR_SOCKET` yoksa fail-closed reddeder. Oturum varken collector hatası testi düşürür. Capture helper'a açık descriptor veya anonim `memfd` ile verilir; helper observation dizinine path ile yazmaz ve portal kaynağını silmez. Kalıcı screenshot ayrı UID `maraton-gui-collector` deposundadır; host UID bu dizini doğrudan okuyamaz. Canlı testler yerel helper yolunu ve test sürecinin başlattığı portal broker + `memfd` yolunu kapsar. Portal broker systemd kullanıcı servisi isteğe bağlıdır. Önceden var olan dizin veya dosya silinmez. Restart sonrası yarım observation'lar tespit edilir. Faz 8 `accepted` veya `live_verified` değildir. Faz 12 başlatılmadı.
 
 ## Belgeler
 

@@ -529,11 +529,28 @@ pub(crate) fn read_gui_screenshot(
     read_png_from_owned_file(&mut file)
 }
 
+fn fd_is_anonymous_memfd(file: &File) -> bool {
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .ok()
+        .is_some_and(|target| target.to_string_lossy().starts_with("/memfd:"))
+}
+
+fn capture_link_count_ok(file: &File, opened: &fs::Metadata) -> bool {
+    if !opened.is_file() {
+        return false;
+    }
+    if fd_is_anonymous_memfd(file) {
+        opened.nlink() == 0
+    } else {
+        opened.nlink() == 1
+    }
+}
+
 fn read_png_from_owned_file(file: &mut File) -> Result<Vec<u8>, VerificationError> {
     let opened = file
         .metadata()
         .map_err(|_| VerificationError::Io("GUI capture doğrulanamadı".into()))?;
-    if !opened.is_file() || opened.nlink() != 1 {
+    if !capture_link_count_ok(file, &opened) {
         return Err(VerificationError::Security(
             "GUI capture düzenli tek bağlantılı dosya değil".into(),
         ));
@@ -1808,5 +1825,38 @@ mod tests {
             !path.exists(),
             "paylaşılan dizinde fstatat sonrası unlinkat yarışı replacement dosyayı silebilir"
         );
+    }
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn memfd_png_read_accepts_anonymous_zero_nlink() {
+        let mut capture = create_private_memfd("maraton-gui-capture-test", TINY_PNG).unwrap();
+        let meta = capture.metadata().unwrap();
+        assert_eq!(meta.nlink(), 0, "Linux memfd nlink değeri 0 olmalıdır");
+        let bytes = read_png_from_owned_file(&mut capture)
+            .expect("anonim memfd capture nlink=0 olsa da okunmalı");
+        assert_eq!(bytes, TINY_PNG);
+    }
+
+    #[test]
+    fn unlinked_regular_png_with_zero_nlink_is_rejected() {
+        let dir = temp_dir("unlinked-nlink");
+        let path = dir.join("gone.png");
+        fs::write(&path, TINY_PNG).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o600);
+        fs::set_permissions(&path, permissions).unwrap();
+        let mut file = File::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+        let err = read_png_from_owned_file(&mut file).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
     }
 }

@@ -717,6 +717,10 @@ fn helper_has_no_path_based_capture_create_or_unlink() {
     assert!(!source.contains("os.remove"));
     assert!(!source.contains("os.unlinkat"));
     assert!(source.contains("def write_inherited_capture"));
+    assert!(source.contains("def capture_link_count_ok"));
+    assert!(source.contains("/memfd:"));
+    assert!(source.contains("def acquire_portal_screenshot_lock"));
+    assert!(source.contains("fcntl.flock"));
     assert!(source.contains("screenshot_name"));
     assert!(!source.contains("screenshot_path"));
 }
@@ -1717,4 +1721,127 @@ fn cleanup_failure_does_not_verify() {
     });
     assert_ne!(result.status, VerificationStatus::Verified);
     assert!(!result.verified_success);
+}
+
+#[test]
+fn helper_writes_png_to_anonymous_memfd_capture() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::io::FromRawFd;
+    let helper = helper_module_path();
+    let name = std::ffi::CString::new("maraton-gui-helper-memfd-test").unwrap();
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0, "memfd oluşturulamadı");
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert!(fd_flags >= 0);
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let capture = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut permissions = capture.metadata().unwrap().permissions();
+    permissions.set_mode(0o600);
+    capture.set_permissions(permissions).unwrap();
+    assert_eq!(
+        capture.metadata().unwrap().nlink(),
+        0,
+        "Linux memfd nlink değeri 0 olmalıdır"
+    );
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys
+helper_path, fd_spec, png_hex = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_inherited_capture(fd_spec, bytes.fromhex(png_hex))
+print("memfd-write-ok")
+"#,
+        )
+        .arg(&helper)
+        .arg(format!("/proc/self/fd/{}", capture.as_raw_fd()))
+        .arg(
+            TINY_PNG
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        )
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("memfd-write-ok"),
+        "helper anonim memfd capture yazamadı: stdout={stdout} stderr={stderr}"
+    );
+    use std::io::{Read, Seek, SeekFrom};
+    let mut capture = capture;
+    capture.seek(SeekFrom::Start(0)).unwrap();
+    let mut written = Vec::new();
+    capture.read_to_end(&mut written).unwrap();
+    assert_eq!(
+        written, TINY_PNG,
+        "helper memfd capture içeriği yazılan PNG ile aynı olmalı"
+    );
+}
+
+#[test]
+fn helper_rejects_unlinked_regular_capture_with_zero_nlink() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = temp_root("unlinked-helper-capture");
+    let path = root.join("gone.png");
+    fs::write(&path, b"").unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o600);
+    fs::set_permissions(&path, permissions).unwrap();
+    let capture = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    use std::os::fd::AsRawFd;
+    let fd = capture.as_raw_fd();
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert!(fd_flags >= 0);
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        capture.metadata().unwrap().nlink(),
+        0,
+        "silinmiş regular file nlink değeri 0 olmalıdır"
+    );
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys
+helper_path, fd_spec, png_hex = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_inherited_capture(fd_spec, bytes.fromhex(png_hex))
+print("unlinked-write-ok")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(format!("/proc/self/fd/{fd}"))
+        .arg(
+            TINY_PNG
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        )
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stdout.contains("capture düzenli tek bağlantılı dosya değil"),
+        "unlinked regular capture kabul edilmemeli: stdout={stdout} stderr={stderr}"
+    );
 }
