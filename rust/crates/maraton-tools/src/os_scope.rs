@@ -798,7 +798,32 @@ fn secret_value_end(text: &str, start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, MetadataExt};
+    use std::process::Command;
+
+    struct NestedMountGuard {
+        path: PathBuf,
+    }
+
+    impl Drop for NestedMountGuard {
+        fn drop(&mut self) {
+            let _ = Command::new("sudo")
+                .args(["-n", "umount"])
+                .arg(&self.path)
+                .status();
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn try_mount_tmpfs(path: &Path) -> bool {
+        fs::create_dir_all(path).is_ok()
+            && Command::new("sudo")
+                .args(["-n", "mount", "-t", "tmpfs", "tmpfs"])
+                .arg(path)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -897,18 +922,12 @@ mod tests {
     #[test]
     fn nested_mount_crossing_is_rejected() {
         let proc_dev = match fs::metadata("/proc") {
-            Ok(meta) => {
-                use std::os::unix::fs::MetadataExt;
-                meta.dev()
-            }
+            Ok(meta) => meta.dev(),
             Err(err) => {
                 panic!("nested mount test ortamı /proc metadata okuyamadı: {err}");
             }
         };
-        let root_dev = {
-            use std::os::unix::fs::MetadataExt;
-            fs::metadata("/").unwrap().dev()
-        };
+        let root_dev = fs::metadata("/").unwrap().dev();
         if proc_dev == root_dev {
             panic!(
                 "nested mount test ortamı izin vermiyor: /proc ile / aynı filesystem; test çalıştırılmadı"
@@ -917,24 +936,48 @@ mod tests {
         let scope = ProjectScope::new("/").expect("kök mount noktası proje kökü olabilir");
         let err = scope.open_dir("proc").unwrap_err();
         assert_eq!(err, "mount_crossing");
-        let tmp_dev = {
-            use std::os::unix::fs::MetadataExt;
-            fs::metadata("/tmp").map(|meta| meta.dev()).ok()
-        };
-        if tmp_dev == Some(root_dev) {
-            panic!(
-                "nested mount test ortamı /tmp geçişini doğrulayamadı: /tmp aynı filesystem; ek kanıt yok"
+
+        let isolated = temp_root("nested-mount");
+        let nested = isolated.join("nested");
+        if try_mount_tmpfs(&nested) {
+            let _guard = NestedMountGuard {
+                path: nested.clone(),
+            };
+            assert_ne!(
+                fs::metadata(&nested).unwrap().dev(),
+                fs::metadata(&isolated).unwrap().dev(),
+                "tmpfs nested mount ayrı filesystem olmalı"
             );
+            let isolated_scope = ProjectScope::new(&isolated).unwrap();
+            let nested_err = isolated_scope.open_dir("nested").unwrap_err();
+            assert_eq!(nested_err, "mount_crossing");
+            fs::create_dir(isolated.join("same")).unwrap();
+            isolated_scope
+                .open_dir("same")
+                .expect("aynı filesystem alt dizini açılabilmeli");
+        } else {
+            let second_mount = ["tmp", "run", "sys", "dev/shm"]
+                .into_iter()
+                .find(|name| {
+                    fs::metadata(format!("/{name}"))
+                        .map(|meta| meta.dev() != root_dev)
+                        .unwrap_or(false)
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "nested mount test ortamı ikinci geçişi doğrulayamadı: tmpfs kurulamadı ve /tmp, /run, /sys, /dev/shm aynı filesystem"
+                    )
+                });
+            let second_err = scope.open_dir(second_mount).unwrap_err();
+            assert_eq!(second_err, "mount_crossing");
         }
-        if tmp_dev.is_some() {
-            let tmp_err = scope.open_dir("tmp").unwrap_err();
-            assert_eq!(tmp_err, "mount_crossing");
-        }
+
         let same = scope.open_dir("usr");
         assert!(
             same.is_ok(),
             "aynı filesystem alt dizini açılabilmeli: {same:?}"
         );
+        let _ = fs::remove_dir_all(&isolated);
     }
 
     #[test]
