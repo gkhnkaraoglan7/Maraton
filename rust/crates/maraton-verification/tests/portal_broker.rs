@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -105,6 +105,22 @@ fn fake_observation(window: &str, session: &str) -> GuiObservation {
     }
 }
 
+fn read_broker_error_frame(stream: &mut UnixStream) -> BrokerResponse {
+    let mut len_buf = [0u8; 4];
+    stream.read_exact(&mut len_buf).unwrap();
+    let len = u32::from_be_bytes(len_buf) as usize;
+    let mut header = vec![0u8; len];
+    stream.read_exact(&mut header).unwrap();
+    let mut plen_buf = [0u8; 4];
+    stream.read_exact(&mut plen_buf).unwrap();
+    let plen = u32::from_be_bytes(plen_buf) as usize;
+    if plen > 0 {
+        let mut payload = vec![0u8; plen];
+        stream.read_exact(&mut payload).unwrap();
+    }
+    serde_json::from_slice(&header).unwrap()
+}
+
 fn read_broker_request(stream: &mut UnixStream) -> BrokerRequest {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf).unwrap();
@@ -139,6 +155,8 @@ fn write_broker_response(stream: &mut UnixStream, resp: &BrokerResponse, payload
 struct BrokerServer {
     socket_path: PathBuf,
     stop: Arc<AtomicBool>,
+    accepted: Arc<(Mutex<u64>, Condvar)>,
+    handled: Arc<(Mutex<u64>, Condvar)>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -150,6 +168,10 @@ impl BrokerServer {
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
+        let accepted = Arc::new((Mutex::new(0), Condvar::new()));
+        let handled = Arc::new((Mutex::new(0), Condvar::new()));
+        let accepted_clone = Arc::clone(&accepted);
+        let handled_clone = Arc::clone(&handled);
         let config = PortalBrokerConfig {
             socket_path: socket_path.clone(),
             allowed_client_uids: allowed_uids,
@@ -160,9 +182,21 @@ impl BrokerServer {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
+                        {
+                            let (lock, cv) = &*accepted_clone;
+                            let mut count = lock.lock().unwrap_or_else(|err| err.into_inner());
+                            *count += 1;
+                            cv.notify_all();
+                        }
                         let _ = handle_broker_connection(stream, &config, |_obs_id| {
                             Ok(fake_observation(window, &sha256_hex(b"test-session")))
                         });
+                        {
+                            let (lock, cv) = &*handled_clone;
+                            let mut count = lock.lock().unwrap_or_else(|err| err.into_inner());
+                            *count += 1;
+                            cv.notify_all();
+                        }
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -174,8 +208,26 @@ impl BrokerServer {
         Self {
             socket_path,
             stop,
+            accepted,
+            handled,
             handle: Some(handle),
         }
+    }
+
+    fn wait_for_count(pair: &(Mutex<u64>, Condvar), expected: u64) {
+        let (lock, cv) = pair;
+        let mut count = lock.lock().unwrap_or_else(|err| err.into_inner());
+        while *count < expected {
+            count = cv.wait(count).unwrap_or_else(|err| err.into_inner());
+        }
+    }
+
+    fn wait_for_accepted(&self, expected: u64) {
+        Self::wait_for_count(&self.accepted, expected);
+    }
+
+    fn wait_for_handled(&self, expected: u64) {
+        Self::wait_for_count(&self.handled, expected);
     }
 }
 
@@ -334,9 +386,37 @@ fn portal_broker_rejects_unauthorized_client_uid() {
     let mut allowed = HashSet::new();
     allowed.insert(my_uid().saturating_add(1));
     let server = BrokerServer::start("unauth", allowed, "Maraton");
+
+    let mut stream = UnixStream::connect(&server.socket_path).unwrap();
+    server.wait_for_accepted(1);
+    let response = read_broker_error_frame(&mut stream);
+    match response {
+        BrokerResponse::Error { code, message } => {
+            assert_eq!(code, "security");
+            assert!(
+                message.contains("yetkisiz"),
+                "yetkisiz UID reddi Security mesajı taşımalı: {message}"
+            );
+        }
+        other => panic!("yetkisiz UID bağlantısı Security çerçevesi almalı: {other:?}"),
+    }
+    server.wait_for_handled(1);
+    let mut trailing = [0u8; 1];
+    let closed = stream.read(&mut trailing).unwrap();
+    assert_eq!(
+        closed, 0,
+        "yetkisiz UID bağlantısı Security yanıtından sonra kapanmalı"
+    );
+    drop(stream);
+
     let client = GuiPortalBrokerClient::new(server.socket_path.clone(), None);
     let err = client.health().unwrap_err();
-    assert!(matches!(err, VerificationError::Security(_)));
+    assert!(
+        matches!(err, VerificationError::Security(_)),
+        "üretim broker istemcisi yetkisiz UID için Security dönmeli: {err}"
+    );
+    server.wait_for_accepted(2);
+    server.wait_for_handled(2);
 }
 
 #[test]
@@ -844,15 +924,115 @@ fn broker_down_is_fail_closed_when_core_observer_unavailable() {
 }
 
 #[test]
+fn broker_stop_after_collect_rejects_previously_collected_evidence() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let session = sha256_hex(b"broker-session-before-stop");
+    let broker = ScriptedBrokerServer::start("broker-stop-after", session.clone(), session);
+    let collector = CollectorServer::start("broker-stop-after-collector", allowed);
+    let root = temp_dir("broker-stop-after-root");
+    let broker_socket = broker.socket_path.clone();
+
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
+            .unwrap();
+    assert!(!UnavailableCoreGuiObserver.live_available());
+    engine
+        .apply_gui_runtime_config(&production_broker_config(&collector, &broker))
+        .unwrap();
+    attach_live_test_clients(&mut engine, &collector, &broker);
+
+    let evidence = engine
+        .collect_gui("task-broker-stop-after")
+        .expect("broker ve collector çalışırken GUI kanıtı collect edilmeli");
+    assert!(
+        evidence
+            .content_ref
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("collector://gui/"),
+        "collect edilen kanıt collector referansı taşımalı"
+    );
+    let evidence_id = evidence.evidence_id.clone();
+    let verified_before_stop = engine.verify(&VerificationRequest {
+        task_id: "task-broker-stop-after".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence_id.clone()],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_eq!(
+        verified_before_stop.status,
+        VerificationStatus::Verified,
+        "broker çalışırken collect edilen kanıt doğrulanmalı: {}",
+        verified_before_stop.reason
+    );
+    assert!(verified_before_stop.verified_success);
+
+    drop(broker);
+
+    let collector_client =
+        GuiCollectorClient::for_testing(collector.socket_path.clone(), Some(my_uid()), false);
+    collector_client
+        .health()
+        .expect("broker kapandıktan sonra collector çalışmaya devam etmeli");
+
+    let broker_health = GuiPortalBrokerClient::new(broker_socket, Some(my_uid())).health();
+    let broker_err = broker_health.expect_err("kapanmış broker health yanıtı vermemeli");
+    assert!(
+        matches!(broker_err, VerificationError::Io(_)),
+        "broker health erişilemez olmalı: {broker_err}"
+    );
+    let broker_err_text = broker_err.to_string();
+    assert!(
+        broker_err_text.contains("bağlanamadı") || broker_err_text.contains("portal broker"),
+        "başarısızlık broker health erişilememesinden gelmeli: {broker_err_text}"
+    );
+
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-broker-stop-after".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_ne!(
+        result.status,
+        VerificationStatus::Verified,
+        "broker kapandıktan sonra eski GUI kanıtı Verified olmamalı: {}",
+        result.reason
+    );
+    assert!(!result.verified_success);
+    assert!(
+        result.reason.contains("bağlanamadı")
+            || result.reason.contains("portal broker")
+            || result.reason.contains("kullanılamıyor")
+            || result.reason.contains("doğrulanmamış GUI collector kökeni"),
+        "verify başarısızlığı broker health yokken oturum bağının yeniden kurulamamasından gelmeli: {}",
+        result.reason
+    );
+}
+
+#[test]
 fn production_without_broker_does_not_fall_back_to_local_helper() {
     let mut allowed = HashSet::new();
     allowed.insert(my_uid());
     let collector = CollectorServer::start("no-broker-configured-collector", allowed);
     let root = temp_dir("no-broker-configured-root");
+    let observer = FakeGuiObserver::ready(fake_observation(
+        "Local Helper Window",
+        &sha256_hex(b"local-helper-session"),
+    ));
+    assert!(
+        observer.live_available(),
+        "erken live_available=false kontrolü production fallback korumasını maskelememeli"
+    );
 
-    let mut engine =
-        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
-            .unwrap();
+    let mut engine = VerificationEngine::open_with_gui_observer(&root, Arc::new(observer)).unwrap();
     let cfg = maraton_verification::GuiRuntimeConfig {
         collector_socket: Some(collector.socket_path.clone()),
         collector_uid: Some(my_uid().saturating_add(1)),
@@ -872,13 +1052,13 @@ fn production_without_broker_does_not_fall_back_to_local_helper() {
 
     let err = engine.collect_gui("task-no-broker-prod").unwrap_err();
     assert!(
-        matches!(
-            err,
-            VerificationError::Security(_)
-                | VerificationError::NotImplemented
-                | VerificationError::Rejected(_)
-        ),
-        "broker yapılandırılmamış üretim yolu yerel helper'a düşmemeli: {err}"
+        matches!(err, VerificationError::Security(_)),
+        "production koruması yerel helper fallback'i Security ile reddetmeli: {err}"
+    );
+    let err_text = err.to_string();
+    assert!(
+        err_text.contains("yerel helper fallback reddedildi"),
+        "collect production helper korumasına ulaşmalı: {err_text}"
     );
     assert!(
         !root.join("evidence").join("gui").exists(),
@@ -890,7 +1070,7 @@ fn production_without_broker_does_not_fall_back_to_local_helper() {
         actual_result: "model tamam dedi".into(),
         evidence_ids: vec![],
         rules: vec![VerificationRule::GuiState {
-            expected_window: "Broker Session Window".into(),
+            expected_window: "Local Helper Window".into(),
         }],
     });
     assert_ne!(result.status, VerificationStatus::Verified);
