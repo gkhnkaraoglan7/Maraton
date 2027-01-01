@@ -588,25 +588,54 @@ fn skill_lifecycle_and_experience_not_skill() {
         .all(|item| item.memory_id == skill.memory_id));
 }
 
+fn python_src_dir() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for ancestor in manifest.ancestors() {
+        let candidate = ancestor.join("src");
+        if candidate
+            .join("maraton")
+            .join("memory")
+            .join("engine.py")
+            .is_file()
+        {
+            return candidate;
+        }
+    }
+    panic!(
+        "Python kaynak dizini bulunamadı; CARGO_MANIFEST_DIR={}",
+        manifest.display()
+    );
+}
+
 #[test]
 fn python_database_roundtrip_read() {
     let root = temp_root();
     let db = root.join("index").join("maraton_memory.sqlite3");
     fs::create_dir_all(db.parent().unwrap()).unwrap();
-    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src");
-    let status = std::process::Command::new("python3")
+    let src_dir = python_src_dir();
+    let output = std::process::Command::new("python3")
         .env("PYTHONPATH", &src_dir)
         .arg("-c")
         .arg(format!(
-            "from maraton.memory.engine import MemoryEngine\n\
+            "import sys\n\
+             sys.path.insert(0, r'{src}')\n\
+             from maraton.memory.engine import MemoryEngine\n\
              e=MemoryEngine(root=r'{root}')\n\
              e.create_memory(category='user', title='python', content='rustokuma', memory_id='mem-py-1')\n\
              e.close()\n",
+            src = src_dir.display(),
             root = root.display()
         ))
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(
+        output.status.success(),
+        "python bellek yazımı başarısız: src={} status={:?} stdout={} stderr={}",
+        src_dir.display(),
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let engine = MemoryEngine::open_with_db(&root, Some(&db)).unwrap();
     let loaded = engine.get_memory("mem-py-1", false, false).unwrap();
     assert_eq!(loaded.content, "rustokuma");
