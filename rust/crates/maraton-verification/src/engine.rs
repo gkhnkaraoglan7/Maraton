@@ -31,9 +31,13 @@ pub struct VerificationEngine {
     gui_observer: Arc<dyn GuiObserver>,
     gui_collector_client: Option<crate::collector_ipc::GuiCollectorClient>,
     gui_portal_broker_client: Option<crate::portal_broker::GuiPortalBrokerClient>,
+    gui_production: bool,
+    gui_screenshot_byte_limit: usize,
     execution_root: PathBuf,
     #[cfg(any(test, feature = "test-support"))]
     allow_insecure_local_gui_storage: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    allow_local_gui_helper: bool,
     #[cfg(any(test, feature = "test-support"))]
     fail_gui_collected_audit: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -48,6 +52,48 @@ impl VerificationEngine {
         Self::open_with_file_scope(root, &root.join("workspace"))
     }
 
+    pub fn open_production(root: &Path) -> Result<Self, VerificationError> {
+        Self::open_production_with_file_scope(root, &root.join("workspace"))
+    }
+
+    pub fn open_production_with_file_scope(
+        root: &Path,
+        file_scope: &Path,
+    ) -> Result<Self, VerificationError> {
+        let mut engine = Self::open_with_file_scope(root, file_scope)?;
+        let local = root.join("config").join("maraton.toml");
+        let config = if local.is_file() {
+            crate::gui_config::load_gui_runtime_config(Some(&local))?
+        } else {
+            crate::gui_config::load_gui_runtime_config(None)?
+        };
+        engine.apply_gui_runtime_config(&config)?;
+        Ok(engine)
+    }
+
+    pub fn apply_gui_runtime_config(
+        &mut self,
+        config: &crate::gui_config::GuiRuntimeConfig,
+    ) -> Result<(), VerificationError> {
+        if let (Some(collector_uid), Some(broker_uid)) = (config.collector_uid, config.broker_uid) {
+            if collector_uid == broker_uid {
+                return Err(VerificationError::Security(
+                    "GUI collector ve portal broker aynı UID olamaz".into(),
+                ));
+            }
+        }
+        self.gui_collector_client = config.collector_socket.as_ref().map(|socket| {
+            crate::collector_ipc::GuiCollectorClient::new(socket.clone(), config.collector_uid)
+        });
+        self.gui_portal_broker_client = config.broker_socket.as_ref().map(|socket| {
+            crate::portal_broker::GuiPortalBrokerClient::new(socket.clone(), config.broker_uid)
+                .with_timeout(config.observation_timeout())
+        });
+        self.gui_production = true;
+        self.gui_screenshot_byte_limit = config.screenshot_byte_limit;
+        Ok(())
+    }
+
     pub fn open_with_file_scope(root: &Path, file_scope: &Path) -> Result<Self, VerificationError> {
         std::fs::create_dir_all(file_scope)
             .map_err(|err| VerificationError::Storage(err.to_string()))?;
@@ -60,9 +106,13 @@ impl VerificationEngine {
             gui_observer: default_observer(),
             gui_collector_client: crate::collector_ipc::GuiCollectorClient::from_env()?,
             gui_portal_broker_client: crate::portal_broker::GuiPortalBrokerClient::from_env()?,
+            gui_production: false,
+            gui_screenshot_byte_limit: crate::gui::GUI_SCREENSHOT_BYTE_LIMIT,
             execution_root: root.to_path_buf(),
             #[cfg(any(test, feature = "test-support"))]
             allow_insecure_local_gui_storage: false,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_local_gui_helper: false,
             #[cfg(any(test, feature = "test-support"))]
             fail_gui_collected_audit: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -204,6 +254,11 @@ impl VerificationEngine {
         self.allow_insecure_local_gui_storage = true;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn allow_local_gui_helper_for_tests(&mut self) {
+        self.allow_local_gui_helper = true;
+    }
+
     pub fn file_scope_root(&self) -> &Path {
         self.file_collector.scope_root()
     }
@@ -272,6 +327,11 @@ impl VerificationEngine {
         let observation_id = self.next_gui_observation_id()?;
         crate::gui::validate_observation_id(&observation_id)?;
         if let Some(client) = self.gui_collector_client.clone() {
+            if self.gui_production && client.expected_uid().is_none() {
+                let err = VerificationError::Security("GUI collector UID yapılandırılmamış".into());
+                self.audit(task_id, "evidence_rejected", &err.to_string())?;
+                return Err(err);
+            }
             return self.collect_gui_via_remote_collector(task_id, &observation_id, client);
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -396,6 +456,24 @@ impl VerificationEngine {
         client: crate::collector_ipc::GuiCollectorClient,
     ) -> Result<Evidence, VerificationError> {
         let observation = if let Some(broker) = self.gui_portal_broker_client.clone() {
+            if self.gui_production && broker.expected_uid().is_none() {
+                let err =
+                    VerificationError::Security("GUI portal broker UID yapılandırılmamış".into());
+                self.audit(task_id, "evidence_rejected", &err.to_string())?;
+                return Err(err);
+            }
+            match broker.health() {
+                Ok(health) if !self.gui_production || health.session_available => {}
+                Ok(_) => {
+                    let err = VerificationError::NotImplemented;
+                    self.audit(task_id, "evidence_rejected", "GUI oturumu yok")?;
+                    return Err(err);
+                }
+                Err(error) => {
+                    self.audit_gui_observe_error(task_id, &error)?;
+                    return Err(error);
+                }
+            }
             match broker.capture_observation(observation_id) {
                 Ok(observation) => observation,
                 Err(error) => {
@@ -404,6 +482,17 @@ impl VerificationEngine {
                 }
             }
         } else {
+            #[cfg(any(test, feature = "test-support"))]
+            let allow_helper = self.allow_local_gui_helper;
+            #[cfg(not(any(test, feature = "test-support")))]
+            let allow_helper = false;
+            if !allow_helper {
+                let err = VerificationError::Security(
+                    "GUI portal broker yapılandırılmamış; yerel helper fallback reddedildi".into(),
+                );
+                self.audit(task_id, "evidence_rejected", &err.to_string())?;
+                return Err(err);
+            }
             let gui_dir = self.execution_root.join("evidence").join("gui");
             let mut workspace =
                 match crate::gui::ObservationWorkspace::create(&gui_dir, observation_id) {
@@ -426,6 +515,11 @@ impl VerificationEngine {
             self.cleanup_gui_workspace(task_id, &mut workspace)?;
             observation
         };
+        if observation.screenshot_png.len() > self.gui_screenshot_byte_limit {
+            let err = VerificationError::Rejected("GUI screenshot boyut sınırını aşıyor".into());
+            self.audit(task_id, "evidence_rejected", &err.to_string())?;
+            return Err(err);
+        }
         if observation.session_id_hash != self.gui_observer.session_binding() {
             self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor")?;
             return Err(VerificationError::Rejected(

@@ -6,6 +6,7 @@ mod collectors;
 mod engine;
 mod error;
 mod gui;
+mod gui_config;
 mod hash;
 mod portal_broker;
 mod provenance;
@@ -32,6 +33,10 @@ pub use gui::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use gui::{FakeGuiObserver, HelperLaunchObserver};
+pub use gui_config::{
+    default_app_config_path, load_gui_runtime_config, GuiRuntimeConfig,
+    GUI_OBSERVATION_TIMEOUT_MS_DEFAULT, MARATON_APP_CONFIG_ENV,
+};
 pub use hash::sha256_hex;
 pub use portal_broker::{
     default_portal_broker_socket, handle_broker_connection, run_portal_broker_server, BrokerHealth,

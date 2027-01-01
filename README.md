@@ -65,10 +65,10 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | File Evidence Collector | geliştirme kapsamında; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Command Evidence Collector | gerçek terminal.run yürütmesinden kanıt üretir; Faz 8 kapanışı yok |
 | Browser Evidence Collector | gerçek Firefox sayfa gözleminden kanıt üretir; Faz 8 kapanışı yok |
-| GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; ayrı UID daemon ve oturum UID portal broker; üretimde collector yoksa fail-closed; Faz 8 kapanışı yok |
+| GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; ayrı UID daemon ve oturum UID portal broker; üretimde collector/broker yoksa fail-closed; Faz 8 kapanışı yok |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
 | Canlı browser doğrulaması | gerçek gözlem + BrowserSnapshot kuralı çalışır; Faz 8 kapanışı yok |
-| Canlı GUI doğrulaması | GNOME/Wayland gözlemi denendi; diğer masaüstleri canlı doğrulanmadı; Faz 8 `live_verified` kapanışı yok |
+| Canlı GUI doğrulaması | GNOME/Wayland gözlemi denendi; XFCE/X11 nested denemede Screenshot portalı yoktu ve fail-closed kaldı; KDE/wlroots denenmedi; Faz 8 `live_verified` kapanışı yok |
 | Canlı komut doğrulaması | gerçek yürütme kanıtı ile CommandOutput kuralı çalışır; Faz 8 kapanışı yok |
 | Yerel API sunucusu | not_implemented |
 | Host kontrolü | not_implemented |
@@ -128,7 +128,7 @@ Birim ve bütünleşme testleri GUI oturumu gerektirmez. Canlı GUI collector te
 MARATON_GUI_LIVE=1 MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock MARATON_GUI_COLLECTOR_UID=$(id -u maraton-collector) cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
 ```
 
-GUI oturumu yokken bu canlı test başarılı iddia edilmez. Üretim `collect_gui` yolu `MARATON_GUI_COLLECTOR_SOCKET` yoksa fail-closed reddeder. Oturum varken collector hatası testi düşürür. Capture helper'a açık descriptor veya anonim `memfd` ile verilir; helper observation dizinine path ile yazmaz ve portal kaynağını silmez. Kalıcı screenshot ayrı UID `maraton-gui-collector` deposundadır; host UID bu dizini doğrudan okuyamaz. Canlı testler yerel helper yolunu ve test sürecinin başlattığı portal broker + `memfd` yolunu kapsar. Portal broker systemd kullanıcı servisi isteğe bağlıdır. Önceden var olan dizin veya dosya silinmez. Restart sonrası yarım observation'lar tespit edilir. Faz 8 `accepted` veya `live_verified` değildir. Faz 12 başlatılmadı.
+GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturumsuz fail-closed ayrı komuttur: `env -u DISPLAY -u WAYLAND_DISPLAY MARATON_GUI_NO_SESSION=1 cargo test -p maraton-verification --test gui_no_session --offline -- --ignored --nocapture`. Üretim `collect_gui` yolu `config/maraton.toml` `[gui]` değerlerini kullanır; collector veya portal broker yoksa fail-closed reddeder ve yerel helper'a sessizce düşmez. Ortam değişkenleri belgelenmiş override'dır. Capture helper'a açık descriptor veya mühürlü anonim `memfd` ile verilir; helper observation dizinine path ile yazmaz ve portal kaynağını silmez. Kalıcı screenshot ayrı UID `maraton-gui-collector` deposundadır; host UID bu dizini doğrudan okuyamaz. Canlı testler yerel helper yolunu, test sürecinin başlattığı portal broker + `memfd` yolunu ve kurulu `systemd --user` broker servisini ayrı raporlar. Kurulum: `./deploy/install-gui-portal-broker.sh`. Önceden var olan dizin veya dosya silinmez. Restart sonrası yarım observation'lar tespit edilir. Faz 8 `accepted` veya `live_verified` değildir. Faz 12 başlatılmadı.
 
 ## Belgeler
 

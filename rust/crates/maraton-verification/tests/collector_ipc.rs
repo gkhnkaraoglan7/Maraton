@@ -221,6 +221,7 @@ fn engine_collect_and_verify_via_collector_ipc() {
     )
     .unwrap();
     engine.set_gui_collector_client(Some(client.clone()));
+    engine.allow_local_gui_helper_for_tests();
 
     let evidence = engine.collect_gui("task-ipc").unwrap();
     assert!(evidence

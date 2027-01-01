@@ -102,7 +102,7 @@ fn collect_command(root: &Path, request: &FfiRequest) -> Result<Value, String> {
             &request.argv,
             request.allow_loopback_for_tests,
         );
-        return collect_existing_evidence(root, &request.task_id, "command_output");
+        collect_existing_evidence(root, &request.task_id, "command_output")
     }
     #[cfg(feature = "test-support")]
     {
@@ -176,7 +176,7 @@ fn collect_browser(root: &Path, request: &FfiRequest) -> Result<Value, String> {
             &request.executable,
             &request.argv,
         );
-        return collect_existing_evidence(root, &request.task_id, "browser_snapshot");
+        collect_existing_evidence(root, &request.task_id, "browser_snapshot")
     }
     #[cfg(feature = "test-support")]
     {
@@ -400,7 +400,7 @@ fn reset_trusted_root_for_tests() {
 }
 
 fn open_engine(root: &Path) -> Result<VerificationEngine, String> {
-    VerificationEngine::open_with_file_scope(root, root).map_err(|err| err.to_string())
+    VerificationEngine::open_production_with_file_scope(root, root).map_err(|err| err.to_string())
 }
 
 #[cfg(feature = "test-support")]

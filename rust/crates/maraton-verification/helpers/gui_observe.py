@@ -133,16 +133,71 @@ def require_observation_id(observation_id: str) -> None:
         fail("observation kimliği geçersiz")
 
 
-def capture_link_count_ok(fd: int, meta: os.stat_result) -> bool:
-    if not stat_is_reg(meta):
-        return False
+F_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
+MEMFD_REQUIRED_SEALS = (
+    getattr(fcntl, "F_SEAL_WRITE", 0x0008)
+    | getattr(fcntl, "F_SEAL_GROW", 0x0004)
+    | getattr(fcntl, "F_SEAL_SHRINK", 0x0002)
+    | getattr(fcntl, "F_SEAL_SEAL", 0x0001)
+)
+
+
+def fd_is_anonymous_memfd(fd: int) -> bool:
     try:
         target = os.readlink(f"/proc/self/fd/{fd}")
     except OSError:
         return False
-    if target.startswith("/memfd:"):
+    return target.startswith("/memfd:")
+
+
+def memfd_seals(fd: int) -> int:
+    try:
+        return int(fcntl.fcntl(fd, F_GET_SEALS))
+    except OSError:
+        fail("capture seal durumu okunamadı")
+    return 0
+
+
+def capture_link_count_ok(fd: int, meta: os.stat_result) -> bool:
+    if not stat_is_reg(meta):
+        return False
+    if fd_is_anonymous_memfd(fd):
         return meta.st_nlink == 0
     return meta.st_nlink == 1
+
+
+def capture_memfd_unsealed(fd: int) -> bool:
+    if not fd_is_anonymous_memfd(fd):
+        return True
+    try:
+        seals = int(fcntl.fcntl(fd, F_GET_SEALS))
+    except OSError:
+        return False
+    return seals == 0
+
+
+def capture_memfd_fully_sealed(fd: int) -> bool:
+    if not fd_is_anonymous_memfd(fd):
+        return False
+    try:
+        seals = int(fcntl.fcntl(fd, F_GET_SEALS))
+    except OSError:
+        return False
+    return seals & MEMFD_REQUIRED_SEALS == MEMFD_REQUIRED_SEALS
+
+
+def capture_writable_for_helper(fd: int) -> bool:
+    if not fd_is_anonymous_memfd(fd):
+        return True
+    return capture_memfd_unsealed(fd)
+
+
+def capture_readable_after_seal(fd: int, meta: os.stat_result) -> bool:
+    if not capture_link_count_ok(fd, meta):
+        return False
+    if fd_is_anonymous_memfd(fd):
+        return capture_memfd_fully_sealed(fd)
+    return True
 
 
 def write_inherited_capture(fd_spec: str, data: bytes) -> None:
@@ -162,6 +217,8 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
         meta = os.fstat(fd)
         if not capture_link_count_ok(fd, meta):
             fail("capture düzenli tek bağlantılı dosya değil")
+        if not capture_writable_for_helper(fd):
+            fail("capture mühürlü veya yazılamaz")
         if meta.st_uid != os.getuid():
             fail("capture sahibi geçersiz")
         if (meta.st_mode & 0o777) != 0o600:
@@ -178,21 +235,97 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
         written_meta = os.fstat(fd)
         if written_meta.st_size != len(data) or not capture_link_count_ok(fd, written_meta):
             fail("capture yazımı doğrulanamadı")
+        if not capture_writable_for_helper(fd):
+            fail("capture yazımı sonrası mühür durumu geçersiz")
     except OSError:
         fail("screenshot hedefi yazılamadı")
     finally:
         os.close(fd)
 
 
-def acquire_portal_screenshot_lock() -> int:
+def _trusted_runtime_dir() -> str:
     runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
-    directory = runtime if runtime else "/tmp"
-    path = os.path.join(directory, f"maraton-gui-portal-{os.getuid()}.lock")
+    if runtime:
+        if not os.path.isabs(runtime) or runtime != os.path.normpath(runtime):
+            fail("XDG_RUNTIME_DIR geçersiz")
+        try:
+            meta = os.lstat(runtime)
+        except OSError:
+            fail("XDG_RUNTIME_DIR doğrulanamadı")
+        if stat_is_lnk(meta) or not stat_is_dir(meta):
+            fail("XDG_RUNTIME_DIR güvenilir dizin değil")
+        if meta.st_uid != os.getuid() or (meta.st_mode & 0o777) != 0o700:
+            fail("XDG_RUNTIME_DIR sahipliği veya izni geçersiz")
+        return runtime
+    fallback = f"/tmp/maraton-gui-runtime-{os.getuid()}"
     try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
-        os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
     except OSError:
+        fail("geçici GUI runtime dizini oluşturulamadı")
+    try:
+        meta = os.lstat(fallback)
+    except OSError:
+        fail("geçici GUI runtime dizini doğrulanamadı")
+    if stat_is_lnk(meta) or not stat_is_dir(meta):
+        fail("geçici GUI runtime dizini güvenilir değil")
+    if meta.st_uid != os.getuid() or (meta.st_mode & 0o777) != 0o700:
+        fail("geçici GUI runtime dizini sahipliği veya izni geçersiz")
+    return fallback
+
+
+def stat_is_dir(meta: os.stat_result) -> bool:
+    return (meta.st_mode & 0o170000) == 0o040000
+
+
+def stat_is_lnk(meta: os.stat_result) -> bool:
+    return (meta.st_mode & 0o170000) == 0o120000
+
+
+def acquire_portal_screenshot_lock() -> int:
+    directory = _trusted_runtime_dir()
+    path = os.path.join(directory, f"maraton-gui-portal-{os.getuid()}.lock")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    created = False
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | cloexec | nofollow, 0o600)
+        created = True
+    except FileExistsError:
+        try:
+            fd = os.open(path, os.O_RDWR | cloexec | nofollow)
+        except OSError:
+            fail("portal screenshot kilidi açılamadı")
+    except OSError:
+        fail("portal screenshot kilidi açılamadı")
+    try:
+        if created:
+            os.fchmod(fd, 0o600)
+        meta = os.fstat(fd)
+        named = os.lstat(path)
+        if stat_is_lnk(named) or not stat_is_reg(meta) or not stat_is_reg(named):
+            fail("portal screenshot kilit dosyası geçersiz")
+        if meta.st_nlink != 1 or named.st_nlink != 1:
+            fail("portal screenshot kilit bağlantı sayısı geçersiz")
+        if meta.st_uid != os.getuid() or named.st_uid != os.getuid():
+            fail("portal screenshot kilit sahibi geçersiz")
+        if (meta.st_mode & 0o777) != 0o600 or (named.st_mode & 0o777) != 0o600:
+            fail("portal screenshot kilit izni 0600 değil")
+        if meta.st_ino != named.st_ino or meta.st_dev != named.st_dev:
+            fail("portal screenshot kilit inode uyuşmuyor")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        locked = os.fstat(fd)
+        named_after = os.lstat(path)
+        if locked.st_ino != named_after.st_ino or locked.st_dev != named_after.st_dev:
+            fail("portal screenshot kilit yarışı reddedildi")
+        if locked.st_nlink != 1 or named_after.st_nlink != 1:
+            fail("portal screenshot kilit bağlantı sayısı geçersiz")
+    except SystemExit:
+        os.close(fd)
+        raise
+    except OSError:
+        os.close(fd)
         fail("portal screenshot kilidi alınamadı")
     return fd
 
@@ -207,27 +340,32 @@ def capture_screenshot(observation_id: str, capture_fd: str) -> None:
 
     lock_fd = acquire_portal_screenshot_lock()
     try:
-        DBusGMainLoop(set_as_default=True)
-        bus = dbus.SessionBus()
-        portal = bus.get_object(
-            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
-        )
-        iface = dbus.Interface(portal, "org.freedesktop.portal.Screenshot")
         result: dict[str, object] = {}
-        loop = GLib.MainLoop()
+        try:
+            DBusGMainLoop(set_as_default=True)
+            bus = dbus.SessionBus()
+            portal = bus.get_object(
+                "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+            )
+            iface = dbus.Interface(portal, "org.freedesktop.portal.Screenshot")
+            loop = GLib.MainLoop()
 
-        def on_response(response, results):  # noqa: ANN001
-            result["response"] = int(response)
-            result["uri"] = str(results.get("uri", ""))
-            loop.quit()
+            def on_response(response, results):  # noqa: ANN001
+                result["response"] = int(response)
+                result["uri"] = str(results.get("uri", ""))
+                loop.quit()
 
-        handle = iface.Screenshot("", {"interactive": dbus.Boolean(False)})
-        request = bus.get_object("org.freedesktop.portal.Desktop", handle)
-        request.connect_to_signal(
-            "Response", on_response, dbus_interface="org.freedesktop.portal.Request"
-        )
-        GLib.timeout_add_seconds(12, loop.quit)
-        loop.run()
+            handle = iface.Screenshot("", {"interactive": dbus.Boolean(False)})
+            request = bus.get_object("org.freedesktop.portal.Desktop", handle)
+            request.connect_to_signal(
+                "Response", on_response, dbus_interface="org.freedesktop.portal.Request"
+            )
+            GLib.timeout_add_seconds(12, loop.quit)
+            loop.run()
+        except SystemExit:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            fail(f"portal screenshot başarısız: {exc}")
         response = result.get("response")
         if response == 1:
             fail("portal screenshot izni reddedildi")

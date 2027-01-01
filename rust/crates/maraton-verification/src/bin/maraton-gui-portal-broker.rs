@@ -12,8 +12,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn main() {
-    let mut socket_path = default_portal_broker_socket()
-        .unwrap_or_else(|| PathBuf::from("/tmp/maraton-portal-broker/broker.sock"));
+    let mut socket_path = default_portal_broker_socket().unwrap_or_else(|| {
+        eprintln!("XDG_RUNTIME_DIR yok; portal broker fail-closed");
+        std::process::exit(1);
+    });
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+        eprintln!("GUI oturumu yok; portal broker fail-closed");
+        std::process::exit(1);
+    }
     let mut allowed_client_uids = HashSet::new();
     let mut socket_mode: u32 = 0o600;
 

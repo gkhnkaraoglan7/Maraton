@@ -721,6 +721,9 @@ fn helper_has_no_path_based_capture_create_or_unlink() {
     assert!(source.contains("/memfd:"));
     assert!(source.contains("def acquire_portal_screenshot_lock"));
     assert!(source.contains("fcntl.flock"));
+    assert!(source.contains("O_NOFOLLOW"));
+    assert!(source.contains("F_GET_SEALS"));
+    assert!(source.contains("def capture_readable_after_seal"));
     assert!(source.contains("screenshot_name"));
     assert!(!source.contains("screenshot_path"));
 }
@@ -1724,13 +1727,84 @@ fn cleanup_failure_does_not_verify() {
 }
 
 #[test]
+fn helper_missing_portal_screenshot_fails_closed_with_json() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::FromRawFd;
+    let helper = helper_module_path();
+    let runtime = temp_root("helper-missing-screenshot");
+    let mut permissions = fs::metadata(&runtime).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&runtime, permissions).unwrap();
+    let name = std::ffi::CString::new("maraton-gui-helper-missing-screenshot").unwrap();
+    let fd =
+        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    assert!(fd >= 0, "memfd oluşturulamadı");
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert!(fd_flags >= 0);
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let capture = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut capture_permissions = capture.metadata().unwrap().permissions();
+    capture_permissions.set_mode(0o600);
+    capture.set_permissions(capture_permissions).unwrap();
+    let output = Command::new("/usr/bin/dbus-run-session")
+        .arg("--")
+        .arg("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys
+helper_path, fd_spec = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.observe_windows = lambda: ("MARATON-XFCE-GTK", ["MARATON-XFCE-GTK"], ["dialog:MARATON-XFCE-GTK"])
+sys.argv = ["gui_observe.py", "gui-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fd_spec]
+mod.main()
+"#,
+        )
+        .arg(&helper)
+        .arg(format!("/proc/self/fd/{}", capture.as_raw_fd()))
+        .env("DISPLAY", ":99")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("XDG_CURRENT_DESKTOP", "XFCE")
+        .env("XDG_SESSION_DESKTOP", "xfce")
+        .env("XDG_SESSION_TYPE", "x11")
+        .env("XDG_RUNTIME_DIR", runtime.to_str().unwrap())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "Screenshot arayüzü yokken helper başarılı olmamalı: stdout={stdout} stderr={stderr}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|_| {
+        panic!("helper JSON fail-closed üretmeli: stdout={stdout} stderr={stderr}")
+    });
+    assert_eq!(parsed.get("ok"), Some(&serde_json::Value::Bool(false)));
+    let error = parsed
+        .get("error")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    assert!(
+        error.contains("portal") || error.contains("screenshot") || error.contains("Screenshot"),
+        "fail-closed hata portal/screenshot belirtmeli: {error}"
+    );
+}
+
+#[test]
 fn helper_writes_png_to_anonymous_memfd_capture() {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::io::FromRawFd;
     let helper = helper_module_path();
     let name = std::ffi::CString::new("maraton-gui-helper-memfd-test").unwrap();
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    let fd =
+        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
     assert!(fd >= 0, "memfd oluşturulamadı");
     let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     assert!(fd_flags >= 0);
@@ -1843,5 +1917,413 @@ print("unlinked-write-ok")
     assert!(
         !output.status.success() && stdout.contains("capture düzenli tek bağlantılı dosya değil"),
         "unlinked regular capture kabul edilmemeli: stdout={stdout} stderr={stderr}"
+    );
+}
+
+fn inheritable_memfd(label: &str, sealable: bool) -> std::fs::File {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::FromRawFd;
+    let name = std::ffi::CString::new(label).unwrap();
+    let mut flags = libc::MFD_CLOEXEC;
+    if sealable {
+        flags |= libc::MFD_ALLOW_SEALING;
+    }
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), flags) };
+    assert!(fd >= 0, "memfd oluşturulamadı");
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let capture = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut permissions = capture.metadata().unwrap().permissions();
+    permissions.set_mode(0o600);
+    capture.set_permissions(permissions).unwrap();
+    let _ = capture.as_raw_fd();
+    capture
+}
+
+fn run_helper_write(capture: &std::fs::File, png: &[u8]) -> std::process::Output {
+    use std::os::fd::AsRawFd;
+    Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys
+helper_path, fd_spec, png_hex = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_inherited_capture(fd_spec, bytes.fromhex(png_hex))
+print("helper-write-ok")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(format!("/proc/self/fd/{}", capture.as_raw_fd()))
+        .arg(
+            png.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        )
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn helper_write_then_parent_seals_memfd() {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+    let capture = inheritable_memfd("maraton-gui-helper-seal", true);
+    let output = run_helper_write(&capture, TINY_PNG);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("helper-write-ok"),
+        "helper mühürlenebilir memfd'ye yazamadı: stdout={stdout} stderr={stderr}"
+    );
+    let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    for seal in [
+        libc::F_SEAL_WRITE,
+        libc::F_SEAL_GROW,
+        libc::F_SEAL_SHRINK,
+        libc::F_SEAL_SEAL,
+    ] {
+        assert_eq!(
+            unsafe { libc::fcntl(capture.as_raw_fd(), libc::F_ADD_SEALS, seal) },
+            0,
+            "helper sonrası seal uygulanabilmeli"
+        );
+    }
+    let seals = unsafe { libc::fcntl(capture.as_raw_fd(), libc::F_GET_SEALS) };
+    assert_eq!(seals & required, required);
+    let mut capture = capture;
+    capture.seek(SeekFrom::Start(0)).unwrap();
+    let mut written = Vec::new();
+    capture.read_to_end(&mut written).unwrap();
+    assert_eq!(written, TINY_PNG);
+    capture.seek(SeekFrom::Start(0)).unwrap();
+    use std::io::Write;
+    assert!(capture.write_all(b"nope").is_err());
+}
+
+#[test]
+fn helper_rejects_already_sealed_memfd() {
+    use std::os::fd::AsRawFd;
+    let capture = inheritable_memfd("maraton-gui-helper-presealed", true);
+    let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    assert_eq!(
+        unsafe { libc::fcntl(capture.as_raw_fd(), libc::F_ADD_SEALS, required) },
+        0
+    );
+    let output = run_helper_write(&capture, TINY_PNG);
+    assert!(
+        !output.status.success(),
+        "önceden mühürlü memfd'ye helper yazamamalı"
+    );
+}
+
+#[test]
+fn helper_rejects_closed_capture_descriptor() {
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys
+helper_path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.write_inherited_capture("/proc/self/fd/999999", b"\x89PNG\r\n\x1a\n")
+print("closed-write-ok")
+"#,
+        )
+        .arg(helper_module_path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && !stdout.contains("closed-write-ok"),
+        "kapatılmış descriptor reddedilmeli: stdout={stdout}"
+    );
+}
+
+fn run_lock_helper(env: &[(&str, &str)], body: &str) -> std::process::Output {
+    let mut command = Command::new("/usr/bin/python3");
+    command.arg("-c").arg(body).arg(helper_module_path());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn portal_lock_rejects_symlink() {
+    use std::os::unix::fs::symlink;
+    let runtime = temp_root("lock-symlink");
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&runtime).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&runtime, permissions).unwrap();
+    let target = runtime.join("real.lock");
+    fs::write(&target, b"").unwrap();
+    let link = runtime.join(format!("maraton-gui-portal-{}.lock", libc_uid()));
+    symlink(&target, &link).unwrap();
+    let output = run_lock_helper(
+        &[("XDG_RUNTIME_DIR", runtime.to_str().unwrap())],
+        r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = mod.acquire_portal_screenshot_lock()
+print("lock-ok", fd)
+"#,
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && !stdout.contains("lock-ok"),
+        "symlink lock reddedilmeli: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn portal_lock_rejects_wrong_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = temp_root("lock-mode");
+    let mut permissions = fs::metadata(&runtime).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&runtime, permissions).unwrap();
+    let path = runtime.join(format!("maraton-gui-portal-{}.lock", libc_uid()));
+    fs::write(&path, b"").unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&path, permissions).unwrap();
+    let output = run_lock_helper(
+        &[("XDG_RUNTIME_DIR", runtime.to_str().unwrap())],
+        r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = mod.acquire_portal_screenshot_lock()
+print("lock-ok", fd)
+"#,
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && !stdout.contains("lock-ok"),
+        "bozuk izinli lock reddedilmeli: stdout={stdout}"
+    );
+}
+
+#[test]
+fn portal_lock_released_after_failed_holder() {
+    let runtime = temp_root("lock-release");
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&runtime).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&runtime, permissions).unwrap();
+    let first = run_lock_helper(
+        &[("XDG_RUNTIME_DIR", runtime.to_str().unwrap())],
+        r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = mod.acquire_portal_screenshot_lock()
+raise SystemExit(3)
+"#,
+    );
+    assert!(!first.status.success());
+    let second = run_lock_helper(
+        &[("XDG_RUNTIME_DIR", runtime.to_str().unwrap())],
+        r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = mod.acquire_portal_screenshot_lock()
+print("lock-ok", fd)
+"#,
+    );
+    let stdout = String::from_utf8_lossy(&second.stdout);
+    assert!(
+        second.status.success() && stdout.contains("lock-ok"),
+        "önceki başarısız işlem kilidi bırakmalı: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+}
+
+#[test]
+fn collect_gui_fails_closed_without_portal_broker_when_collector_configured() {
+    let root = temp_root("fail-closed-no-broker");
+    let mut allowed = std::collections::HashSet::new();
+    allowed.insert(libc_uid());
+    let mut engine = VerificationEngine::open_with_gui_observer(
+        &root,
+        Arc::new(FakeGuiObserver::ready(observation("Maraton"))),
+    )
+    .unwrap();
+    engine.set_gui_collector_client(Some(maraton_verification::GuiCollectorClient::for_testing(
+        root.join("missing-collector.sock"),
+        Some(libc_uid()),
+        false,
+    )));
+    let err = engine.collect_gui("task-no-broker").unwrap_err();
+    assert!(
+        matches!(err, maraton_verification::VerificationError::Security(_)),
+        "broker yokken yerel helper fallback reddedilmeli: {err}"
+    );
+    assert!(
+        !root.join("evidence").join("gui").exists(),
+        "broker yokken yerel evidence/gui oluşmamalı"
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-no-broker".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
+    let audits = engine.audit_records().unwrap();
+    assert!(audits
+        .iter()
+        .any(|record| record.event == "evidence_rejected"));
+    let _ = allowed;
+}
+
+#[test]
+fn helper_rejects_unsealable_memfd_without_allow_sealing() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::FromRawFd;
+    let name = std::ffi::CString::new("maraton-gui-unsealable").unwrap();
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0);
+    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let capture = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut permissions = capture.metadata().unwrap().permissions();
+    permissions.set_mode(0o600);
+    capture.set_permissions(permissions).unwrap();
+    let output = run_helper_write(&capture, TINY_PNG);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && stdout.contains("capture mühürlü veya yazılamaz"),
+        "MFD_ALLOW_SEALING olmayan memfd yazılamamalı: stdout={stdout}"
+    );
+}
+
+#[test]
+fn helper_read_policy_requires_full_memfd_seals() {
+    use std::os::fd::AsRawFd;
+    let capture = inheritable_memfd("maraton-gui-read-seals", true);
+    let output = run_helper_write(&capture, TINY_PNG);
+    assert!(output.status.success());
+    let unsealed = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, os, sys
+helper_path, fd_spec = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = os.open(fd_spec, os.O_RDONLY)
+meta = os.fstat(fd)
+print("readable" if mod.capture_readable_after_seal(fd, meta) else "rejected")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(format!("/proc/self/fd/{}", capture.as_raw_fd()))
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&unsealed.stdout).contains("rejected"),
+        "mühürsüz memfd okuma politikası reddetmeli"
+    );
+    let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    assert_eq!(
+        unsafe { libc::fcntl(capture.as_raw_fd(), libc::F_ADD_SEALS, required) },
+        0
+    );
+    let sealed = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, os, sys
+helper_path, fd_spec = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("gui_observe", helper_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = os.open(fd_spec, os.O_RDONLY)
+meta = os.fstat(fd)
+print("readable" if mod.capture_readable_after_seal(fd, meta) else "rejected")
+"#,
+        )
+        .arg(helper_module_path())
+        .arg(format!("/proc/self/fd/{}", capture.as_raw_fd()))
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&sealed.stdout).contains("readable"),
+        "tam mühürlü memfd okuma politikası kabul etmeli: {}",
+        String::from_utf8_lossy(&sealed.stdout)
+    );
+}
+
+#[test]
+fn portal_lock_serializes_two_waiters() {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = temp_root("lock-parallel");
+    let mut permissions = fs::metadata(&runtime).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&runtime, permissions).unwrap();
+    let first = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = mod.acquire_portal_screenshot_lock()
+print("held", flush=True)
+time.sleep(1.0)
+print("released", flush=True)
+"#,
+        )
+        .arg(helper_module_path())
+        .env("XDG_RUNTIME_DIR", runtime.to_str().unwrap())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let second = run_lock_helper(
+        &[("XDG_RUNTIME_DIR", runtime.to_str().unwrap())],
+        r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+fd = mod.acquire_portal_screenshot_lock()
+print("lock-ok", fd)
+"#,
+    );
+    let first_out = first.wait_with_output().unwrap();
+    let first_stdout = String::from_utf8_lossy(&first_out.stdout);
+    let second_stdout = String::from_utf8_lossy(&second.stdout);
+    assert!(first_stdout.contains("held") && first_stdout.contains("released"));
+    assert!(
+        second.status.success() && second_stdout.contains("lock-ok"),
+        "ikinci kilit bekleyip alınmalı: {second_stdout}"
     );
 }

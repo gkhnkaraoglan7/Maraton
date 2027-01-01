@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -80,6 +80,7 @@ pub struct BrokerHealth {
 pub struct GuiPortalBrokerClient {
     socket_path: PathBuf,
     expected_uid: Option<u32>,
+    timeout: Duration,
 }
 
 impl GuiPortalBrokerClient {
@@ -87,7 +88,17 @@ impl GuiPortalBrokerClient {
         Self {
             socket_path,
             expected_uid,
+            timeout: IPC_TIMEOUT,
         }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    pub fn expected_uid(&self) -> Option<u32> {
+        self.expected_uid
     }
 
     pub fn from_env() -> Result<Option<Self>, VerificationError> {
@@ -120,8 +131,8 @@ impl GuiPortalBrokerClient {
                 self.socket_path.display()
             ))
         })?;
-        let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(self.timeout));
+        let _ = stream.set_write_timeout(Some(self.timeout));
         let cred = peer_credentials(&stream)?;
         if let Some(expected) = self.expected_uid {
             if cred.uid != expected {
@@ -241,19 +252,15 @@ pub struct PortalBrokerConfig {
 }
 
 pub fn run_portal_broker_server(config: PortalBrokerConfig) -> Result<(), VerificationError> {
+    if !gui_session_available() {
+        return Err(VerificationError::NotImplemented);
+    }
     if let Some(parent) = config.socket_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|err| VerificationError::Io(format!("broker dizini hatası: {err}")))?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-                .map_err(|err| VerificationError::Io(format!("broker dizin izni hatası: {err}")))?;
+            prepare_broker_runtime_dir(parent)?;
         }
     }
-    if config.socket_path.exists() {
-        fs::remove_file(&config.socket_path).map_err(|err| {
-            VerificationError::Io(format!("eski broker socket silinemedi: {err}"))
-        })?;
-    }
+    remove_stale_broker_socket(&config.socket_path)?;
     let listener = UnixListener::bind(&config.socket_path)
         .map_err(|err| VerificationError::Io(format!("broker bind başarısız: {err}")))?;
     fs::set_permissions(
@@ -419,6 +426,71 @@ fn read_frame<T: for<'de> Deserialize<'de>>(
 
 fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
+}
+
+fn prepare_broker_runtime_dir(parent: &Path) -> Result<(), VerificationError> {
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(VerificationError::Security(
+                    "broker runtime dizini güvenilir değil".into(),
+                ));
+            }
+            if meta.uid() != current_uid() {
+                return Err(VerificationError::Security(
+                    "broker runtime dizini sahibi geçersiz".into(),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(parent)
+                .map_err(|err| VerificationError::Io(format!("broker dizini hatası: {err}")))?;
+        }
+        Err(err) => {
+            return Err(VerificationError::Io(format!(
+                "broker dizini hatası: {err}"
+            )));
+        }
+    }
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+        .map_err(|err| VerificationError::Io(format!("broker dizin izni hatası: {err}")))?;
+    let meta = fs::symlink_metadata(parent)
+        .map_err(|err| VerificationError::Io(format!("broker dizini hatası: {err}")))?;
+    if meta.file_type().is_symlink()
+        || !meta.is_dir()
+        || meta.uid() != current_uid()
+        || (meta.mode() & 0o777) != 0o700
+    {
+        return Err(VerificationError::Security(
+            "broker runtime dizini doğrulanamadı".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn remove_stale_broker_socket(socket_path: &Path) -> Result<(), VerificationError> {
+    let meta = match fs::symlink_metadata(socket_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(VerificationError::Io(format!(
+                "eski broker socket okunamadı: {err}"
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+        return Err(VerificationError::Security(
+            "eski broker socket yolu güvenilir değil".into(),
+        ));
+    }
+    if meta.uid() != current_uid() {
+        return Err(VerificationError::Security(
+            "eski broker socket sahibi geçersiz".into(),
+        ));
+    }
+    fs::remove_file(socket_path)
+        .map_err(|err| VerificationError::Io(format!("eski broker socket silinemedi: {err}")))?;
+    Ok(())
 }
 
 fn error_code(err: &VerificationError) -> &'static str {

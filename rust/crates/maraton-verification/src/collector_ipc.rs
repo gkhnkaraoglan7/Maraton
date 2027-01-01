@@ -23,7 +23,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -164,6 +164,10 @@ impl GuiCollectorClient {
 
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
+    }
+
+    pub fn expected_uid(&self) -> Option<u32> {
+        self.expected_uid
     }
 
     pub fn collector_ref(observation_id: &str) -> String {
@@ -395,9 +399,27 @@ pub fn run_collector_server(config: CollectorServerConfig) -> Result<(), Verific
                 .map_err(|err| VerificationError::Io(format!("socket dizini açılamadı: {err}")))?;
         }
     }
-    if config.socket_path.exists() {
-        fs::remove_file(&config.socket_path)
-            .map_err(|err| VerificationError::Io(format!("eski socket silinemedi: {err}")))?;
+    match fs::symlink_metadata(&config.socket_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+                return Err(VerificationError::Security(
+                    "eski collector socket yolu güvenilir değil".into(),
+                ));
+            }
+            if meta.uid() != current_uid() {
+                return Err(VerificationError::Security(
+                    "eski collector socket sahibi geçersiz".into(),
+                ));
+            }
+            fs::remove_file(&config.socket_path)
+                .map_err(|err| VerificationError::Io(format!("eski socket silinemedi: {err}")))?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(VerificationError::Io(format!(
+                "eski collector socket okunamadı: {err}"
+            )));
+        }
     }
     let listener = UnixListener::bind(&config.socket_path)
         .map_err(|err| VerificationError::Io(format!("socket bind başarısız: {err}")))?;

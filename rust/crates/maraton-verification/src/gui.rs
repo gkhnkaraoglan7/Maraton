@@ -227,9 +227,13 @@ fn observe_via_owned_capture(
     Ok(observation)
 }
 
+const MEMFD_REQUIRED_SEALS: i32 =
+    libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+
 fn create_private_memfd(label: &str, bytes: &[u8]) -> Result<File, VerificationError> {
     let name = c_name(label)?;
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    let fd =
+        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
     if fd < 0 {
         return Err(VerificationError::Io("memfd oluşturulamadı".into()));
     }
@@ -244,6 +248,50 @@ fn create_private_memfd(label: &str, bytes: &[u8]) -> Result<File, VerificationE
     Ok(file)
 }
 
+fn memfd_seals(file: &File) -> Result<i32, VerificationError> {
+    let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+    if seals < 0 {
+        return Err(VerificationError::Security(
+            "GUI memfd seal durumu okunamadı".into(),
+        ));
+    }
+    Ok(seals)
+}
+
+fn seal_capture_memfd(file: &File) -> Result<(), VerificationError> {
+    if !fd_is_anonymous_memfd(file) {
+        return Err(VerificationError::Security(
+            "GUI capture anonim memfd değil".into(),
+        ));
+    }
+    for seal in [
+        libc::F_SEAL_WRITE,
+        libc::F_SEAL_GROW,
+        libc::F_SEAL_SHRINK,
+        libc::F_SEAL_SEAL,
+    ] {
+        let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seal) };
+        if rc < 0 {
+            return Err(VerificationError::Security(
+                "GUI memfd mühürlenemedi".into(),
+            ));
+        }
+    }
+    let seals = memfd_seals(file)?;
+    if seals & MEMFD_REQUIRED_SEALS != MEMFD_REQUIRED_SEALS {
+        return Err(VerificationError::Security(
+            "GUI memfd beklenen seal kümesine sahip değil".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn memfd_has_required_seals(file: &File) -> bool {
+    memfd_seals(file)
+        .ok()
+        .is_some_and(|seals| seals & MEMFD_REQUIRED_SEALS == MEMFD_REQUIRED_SEALS)
+}
+
 /// Execute the read-only Python GUI observer using anonymous `memfd` descriptors
 /// for both the helper script and the capture buffer so no observation files are
 /// created on disk.
@@ -253,6 +301,7 @@ pub(crate) fn observe_via_memfd(observation_id: &str) -> Result<GuiObservation, 
         return Err(VerificationError::NotImplemented);
     }
     let helper = create_private_memfd("maraton-gui-helper", HELPER_SOURCE.as_bytes())?;
+    seal_capture_memfd(&helper)?;
     let mut capture = create_private_memfd("maraton-gui-capture", b"")?;
     keep_fd_inheritable(&helper)?;
     keep_fd_inheritable(&capture)?;
@@ -325,6 +374,7 @@ pub(crate) fn observe_via_memfd(observation_id: &str) -> Result<GuiObservation, 
             "helper screenshot adı geçersiz".into(),
         ));
     }
+    seal_capture_memfd(&capture)?;
     let screenshot_png = read_png_from_owned_file(&mut capture)?;
     let observation = GuiObservation {
         session_id_hash: session_id_hash(),
@@ -540,7 +590,7 @@ fn capture_link_count_ok(file: &File, opened: &fs::Metadata) -> bool {
         return false;
     }
     if fd_is_anonymous_memfd(file) {
-        opened.nlink() == 0
+        opened.nlink() == 0 && memfd_has_required_seals(file)
     } else {
         opened.nlink() == 1
     }
@@ -1501,7 +1551,9 @@ pub fn default_observer() -> Arc<dyn GuiObserver> {
 mod tests {
     use super::*;
     use crate::hash::sha256_hex;
+    use std::os::fd::FromRawFd;
     use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::net::UnixStream;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1835,14 +1887,123 @@ mod tests {
         0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
+    fn apply_required_memfd_seals(file: &File) {
+        seal_capture_memfd(file).expect("test memfd mühürlenebilmeli");
+    }
+
     #[test]
     fn memfd_png_read_accepts_anonymous_zero_nlink() {
         let mut capture = create_private_memfd("maraton-gui-capture-test", TINY_PNG).unwrap();
         let meta = capture.metadata().unwrap();
         assert_eq!(meta.nlink(), 0, "Linux memfd nlink değeri 0 olmalıdır");
+        apply_required_memfd_seals(&capture);
         let bytes = read_png_from_owned_file(&mut capture)
-            .expect("anonim memfd capture nlink=0 olsa da okunmalı");
+            .expect("mühürlü anonim memfd capture nlink=0 olsa da okunmalı");
         assert_eq!(bytes, TINY_PNG);
+    }
+
+    #[test]
+    fn unsealed_memfd_png_is_rejected() {
+        let mut capture = create_private_memfd("maraton-gui-unsealed", TINY_PNG).unwrap();
+        let err = read_png_from_owned_file(&mut capture).unwrap_err();
+        assert!(
+            matches!(err, VerificationError::Security(_)),
+            "mühürsüz memfd reddedilmeli: {err}"
+        );
+    }
+
+    #[test]
+    fn memfd_with_incomplete_seals_is_rejected() {
+        let capture = create_private_memfd("maraton-gui-partial-seal", TINY_PNG).unwrap();
+        let rc = unsafe {
+            libc::fcntl(
+                capture.as_raw_fd(),
+                libc::F_ADD_SEALS,
+                libc::F_SEAL_GROW | libc::F_SEAL_SHRINK,
+            )
+        };
+        assert_eq!(rc, 0, "kısmi seal uygulanabilmeli");
+        let mut capture = capture;
+        let err = read_png_from_owned_file(&mut capture).unwrap_err();
+        assert!(
+            matches!(err, VerificationError::Security(_)),
+            "eksik seal kümesi reddedilmeli: {err}"
+        );
+    }
+
+    #[test]
+    fn sealed_memfd_cannot_be_rewritten() {
+        let mut capture = create_private_memfd("maraton-gui-sealed-write", TINY_PNG).unwrap();
+        apply_required_memfd_seals(&capture);
+        let seals = unsafe { libc::fcntl(capture.as_raw_fd(), libc::F_GET_SEALS) };
+        let required =
+            libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+        assert_eq!(seals & required, required);
+        capture.seek(SeekFrom::Start(0)).unwrap();
+        assert!(
+            capture.write_all(b"mutated").is_err(),
+            "seal sonrası memfd içeriği değiştirilememeli"
+        );
+        let bytes = read_png_from_owned_file(&mut capture).unwrap();
+        assert_eq!(bytes, TINY_PNG);
+    }
+
+    #[test]
+    fn invalid_png_on_sealed_memfd_is_rejected() {
+        let mut capture = create_private_memfd("maraton-gui-bad-png", b"not-a-png").unwrap();
+        apply_required_memfd_seals(&capture);
+        let err = read_png_from_owned_file(&mut capture).unwrap_err();
+        assert!(matches!(err, VerificationError::Rejected(_)));
+    }
+
+    #[test]
+    fn oversized_png_on_sealed_memfd_is_rejected() {
+        let mut huge = TINY_PNG.to_vec();
+        huge.resize(GUI_SCREENSHOT_BYTE_LIMIT + 1, 0);
+        let mut capture = create_private_memfd("maraton-gui-huge-png", &huge).unwrap();
+        apply_required_memfd_seals(&capture);
+        let err = read_png_from_owned_file(&mut capture).unwrap_err();
+        assert!(matches!(err, VerificationError::Rejected(_)));
+    }
+
+    #[test]
+    fn closed_capture_descriptor_is_rejected() {
+        let capture = create_private_memfd("maraton-gui-closed", TINY_PNG).unwrap();
+        apply_required_memfd_seals(&capture);
+        let fd = capture.as_raw_fd();
+        drop(capture);
+        let borrowed = unsafe { File::from_raw_fd(fd) };
+        let mut borrowed = std::mem::ManuallyDrop::new(borrowed);
+        let err = read_png_from_owned_file(&mut borrowed).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                VerificationError::Io(_) | VerificationError::Security(_)
+            ),
+            "kapatılmış descriptor reddedilmeli: {err}"
+        );
+    }
+
+    #[test]
+    fn non_regular_descriptor_is_rejected() {
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        let mut file = unsafe { File::from_raw_fd(reader.as_raw_fd()) };
+        std::mem::forget(reader);
+        let err = read_png_from_owned_file(&mut file).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+    }
+
+    #[test]
+    fn capture_with_wrong_mode_is_rejected() {
+        let dir = temp_dir("wrong-mode");
+        let path = dir.join("shot.png");
+        fs::write(&path, TINY_PNG).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o644);
+        fs::set_permissions(&path, permissions).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let err = read_png_from_owned_file(&mut file).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
     }
 
     #[test]

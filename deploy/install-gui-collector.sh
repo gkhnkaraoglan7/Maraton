@@ -45,12 +45,29 @@ sed "s/__ALLOWED_UID__/${CLIENT_UID}/g" "${SCRIPT_DIR}/maraton-gui-collector.ser
 chmod 0644 /etc/systemd/system/maraton-gui-collector.service
 
 systemctl daemon-reload
-systemctl enable --now maraton-gui-collector.service
+systemctl enable maraton-gui-collector.service
+systemctl restart maraton-gui-collector.service
 systemctl --no-pager status maraton-gui-collector.service
 
 COLLECTOR_UID="$(id -u maraton-collector)"
+python3 - "${REPO_ROOT}/config/maraton.toml" "${COLLECTOR_UID}" <<'PY'
+import pathlib, re, sys
+path = pathlib.Path(sys.argv[1])
+value = sys.argv[2]
+text = path.read_text()
+pattern = re.compile(r"^collector_uid\s*=.*$", re.M)
+line = f"collector_uid = {value}"
+if pattern.search(text):
+    text = pattern.sub(line, text)
+elif "[gui]" in text:
+    text = text.replace("[gui]\n", f"[gui]\n{line}\n", 1)
+else:
+    raise SystemExit("config/maraton.toml içinde [gui] bölümü yok")
+path.write_text(text)
+PY
 echo ""
 echo "Kurulum tamamlandı."
+echo "Yapılandırma: collector_uid=${COLLECTOR_UID} config/maraton.toml içine yazıldı."
 echo "Ortam değişkenleri:"
 echo "  export MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock"
 echo "  export MARATON_GUI_COLLECTOR_UID=${COLLECTOR_UID}"

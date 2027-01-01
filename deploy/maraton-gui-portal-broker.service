@@ -2,17 +2,17 @@
 Description=MARATON Session-UID GUI Portal Broker
 After=graphical-session.target
 PartOf=graphical-session.target
+ConditionEnvironment=XDG_RUNTIME_DIR
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/maraton-gui-portal-broker \
-    --socket %t/maraton-portal-broker/broker.sock \
-    --socket-mode 0600
+ExecStart=%h/.local/bin/maraton-gui-portal-broker --socket %t/maraton-portal-broker/broker.sock --socket-mode 0600
+ExecStopPost=__CLEANUP_SCRIPT__
+Restart=on-failure
+RestartSec=2
 NoNewPrivileges=true
 RestrictSUIDSGID=true
 LockPersonality=true
-Restart=on-failure
-RestartSec=2
 
 [Install]
 WantedBy=graphical-session.target

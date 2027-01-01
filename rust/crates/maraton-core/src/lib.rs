@@ -129,8 +129,9 @@ impl MaratonCore {
             MemoryHub::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?,
         );
         install_memory_search(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
-        let verifier = VerificationEngine::open_with_file_scope(project_root, project_root)
-            .map_err(|err| CoreError::Verification(err.to_string()))?;
+        let verifier =
+            VerificationEngine::open_production_with_file_scope(project_root, project_root)
+                .map_err(|err| CoreError::Verification(err.to_string()))?;
         Ok(Self {
             policy,
             gateway,
