@@ -44,20 +44,20 @@ jobs:
       - name: Install pytest
         run: python3 -m pip install --upgrade pytest
 
-      - name: Ensure ELF Firefox and geckodriver for headless browser tests
+      - name: Install Xvfb and ensure ELF Firefox + geckodriver for headless tests
         run: |
           set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth bzip2 xz-utils curl libgtk-3-0 libx11-xcb1 libdbus-glib-1-2 \
+            libxt6t64 libasound2t64 || \
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth bzip2 xz-utils curl libgtk-3-0 libx11-xcb1 libdbus-glib-1-2 \
+            libxt6 libasound2
           is_elf() {
             [ -f "$1" ] && [ "$(od -An -tx1 -N4 "$1" | tr -d ' ')" = "7f454c46" ]
           }
           if ! is_elf /usr/lib/firefox/firefox && ! is_elf /usr/bin/firefox; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends \
-              bzip2 xz-utils curl libgtk-3-0 libx11-xcb1 libdbus-glib-1-2 \
-              libxt6t64 libasound2t64 || \
-            sudo apt-get install -y --no-install-recommends \
-              bzip2 xz-utils curl libgtk-3-0 libx11-xcb1 libdbus-glib-1-2 \
-              libxt6 libasound2
             tmp_ff="$(mktemp -d)"
             curl -fsSL "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US" -o "$tmp_ff/firefox.tar.xz"
             sudo rm -rf /usr/lib/firefox
@@ -74,10 +74,8 @@ jobs:
             sudo chmod 0755 /usr/local/bin/geckodriver
             rm -rf "$tmp_gd"
           fi
-          echo "Firefox:"
-          ls -l /usr/lib/firefox/firefox /usr/bin/firefox /usr/local/bin/firefox 2>/dev/null || true
-          echo "geckodriver:"
           command -v geckodriver && geckodriver --version
+          ls -l /usr/lib/firefox/firefox /usr/bin/firefox /usr/local/bin/firefox 2>/dev/null || true
 
       - name: Fetch Cargo dependencies (enables --offline steps)
         working-directory: rust
@@ -91,38 +89,70 @@ jobs:
         working-directory: rust
         run: cargo clippy --workspace --all-targets --offline -- -D warnings
 
-      - name: Run collector_ipc tests (includes empty-allowlist guard)
-        working-directory: rust
-        run: cargo test -p maraton-verification --test collector_ipc --offline -- --nocapture
-
-      - name: Run gui_evidence tests (includes Scenario 5 checks)
-        working-directory: rust
-        run: cargo test -p maraton-verification --test gui_evidence --offline
-
-      - name: Run full Rust workspace tests
-        working-directory: rust
-        run: cargo test --workspace --offline
-
-      - name: Build release maraton-gui-collector and verify empty-allowlist refusal
+      - name: Build release maraton-gui-collector and verify empty-allowlist guard
         working-directory: rust
         run: |
           set -euo pipefail
           cargo build --release -p maraton-verification --bin maraton-gui-collector --offline
-          tmp_dir="$(mktemp -d)"
-          set +e
-          ./target/release/maraton-gui-collector \
-            --socket "$tmp_dir/collector.sock" \
-            --storage-dir "$tmp_dir/store" \
-            --socket-mode 0660 >"$tmp_dir/out" 2>"$tmp_dir/err"
-          rc=$?
-          set -e
-          echo "exit_code=$rc"
-          cat "$tmp_dir/err"
-          test "$rc" -eq 64
-          grep -q "en az bir --allow-uid gerekli" "$tmp_dir/err"
-          test ! -e "$tmp_dir/collector.sock"
-          test ! -e "$tmp_dir/store"
-          rm -rf "$tmp_dir"
+          CLIENT_UID="$(id -u)"
+          if ! id -u maraton-collector >/dev/null 2>&1; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin --user-group maraton-collector
+          fi
+          sudo usermod -aG maraton-collector "$USER"
+          sudo install -m 0755 -o root -g root ./target/release/maraton-gui-collector /usr/local/bin/maraton-gui-collector
+          sudo install -d -m 0750 -o maraton-collector -g maraton-collector /run/maraton-gui-collector
+          sudo install -d -m 0700 -o maraton-collector -g maraton-collector /var/lib/maraton-gui-collector
+
+          # Verify installed binary refuses empty allowlist as current user, root, and collector user
+          for runner_prefix in "" "sudo" "sudo -u maraton-collector"; do
+            tmp_dir="$(mktemp -d)"
+            chmod 0777 "$tmp_dir"
+            set +e
+            # shellcheck disable=SC2086
+            $runner_prefix /usr/local/bin/maraton-gui-collector \
+              --socket "$tmp_dir/collector.sock" \
+              --storage-dir "$tmp_dir/store" \
+              --socket-mode 0660 >"$tmp_dir/out" 2>"$tmp_dir/err"
+            rc=$?
+            set -e
+            echo "empty_allowlist prefix='$runner_prefix' exit_code=$rc stderr=$(cat "$tmp_dir/err")"
+            test "$rc" -eq 64
+            grep -q "en az bir --allow-uid gerekli" "$tmp_dir/err"
+            test ! -e "$tmp_dir/collector.sock"
+            test ! -e "$tmp_dir/store"
+            rm -rf "$tmp_dir"
+          done
+
+          # Start the real separate-UID collector daemon for IPC isolation verification
+          sudo -b -u maraton-collector /usr/local/bin/maraton-gui-collector \
+            --socket /run/maraton-gui-collector/collector.sock \
+            --storage-dir /var/lib/maraton-gui-collector \
+            --allow-uid "$CLIENT_UID" \
+            --socket-mode 0660 >/tmp/maraton-collector-ci.log 2>&1
+          for _ in $(seq 1 50); do
+            if [ -S /run/maraton-gui-collector/collector.sock ]; then
+              break
+            fi
+            sleep 0.1
+          done
+          test -S /run/maraton-gui-collector/collector.sock
+          stat -c '%n %a %U:%G' /run/maraton-gui-collector/collector.sock /var/lib/maraton-gui-collector
+
+      - name: Run collector_ipc tests (8/8 + installed separate-UID daemon check)
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          cargo test -p maraton-verification --test collector_ipc --offline -- --nocapture
+          COLLECTOR_UID="$(id -u maraton-collector)"
+          sg maraton-collector -c "export PATH='$PATH' CARGO_HOME='${CARGO_HOME:-$HOME/.cargo}' RUSTUP_HOME='${RUSTUP_HOME:-$HOME/.rustup}'; MARATON_GUI_COLLECTOR_SOCKET=/run/maraton-gui-collector/collector.sock MARATON_GUI_COLLECTOR_UID=${COLLECTOR_UID} cargo test -p maraton-verification --test collector_ipc --offline -- --ignored --nocapture"
+
+      - name: Run gui_evidence tests under Xvfb (includes Scenario 5 and separate-UID checks)
+        working-directory: rust
+        run: xvfb-run -a cargo test -p maraton-verification --test gui_evidence --offline
+
+      - name: Run full Rust workspace tests under Xvfb
+        working-directory: rust
+        run: xvfb-run -a cargo test --workspace --offline
 
       - name: Build maraton-verify-ffi (test-support)
         working-directory: rust
