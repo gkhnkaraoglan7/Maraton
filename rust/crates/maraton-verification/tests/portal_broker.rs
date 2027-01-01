@@ -1,7 +1,7 @@
 use maraton_verification::{
     ensure_private_storage_dir, handle_broker_connection, handle_client_connection, sha256_hex,
     BrokerRequest, BrokerResponse, CollectorServerConfig, FakeGuiObserver, GuiCollectorClient,
-    GuiObservation, GuiPortalBrokerClient, PortalBrokerConfig, VerificationEngine,
+    GuiObservation, GuiObserver, GuiPortalBrokerClient, PortalBrokerConfig, VerificationEngine,
     VerificationError, VerificationRequest, VerificationRule, VerificationStatus,
     GUI_PORTAL_BROKER_PROTOCOL_VERSION,
 };
@@ -9,11 +9,64 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+/// Core process has no local GUI session variables; live_available is always false.
+struct UnavailableCoreGuiObserver;
+
+impl GuiObserver for UnavailableCoreGuiObserver {
+    fn live_available(&self) -> bool {
+        false
+    }
+
+    fn session_binding(&self) -> String {
+        sha256_hex(b"core-process-has-no-gui-session")
+    }
+
+    fn observe(
+        &self,
+        _screenshot_dir: &Path,
+        _observation_id: &str,
+    ) -> Result<GuiObservation, VerificationError> {
+        Err(VerificationError::NotImplemented)
+    }
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn production_broker_config(
+    collector: &CollectorServer,
+    broker: &ScriptedBrokerServer,
+) -> maraton_verification::GuiRuntimeConfig {
+    maraton_verification::GuiRuntimeConfig {
+        collector_socket: Some(collector.socket_path.clone()),
+        collector_uid: Some(my_uid().saturating_add(1)),
+        broker_socket: Some(broker.socket_path.clone()),
+        broker_uid: Some(my_uid()),
+        observation_timeout_ms: 20_000,
+        screenshot_byte_limit: 16 * 1024 * 1024,
+    }
+}
+
+fn attach_live_test_clients(
+    engine: &mut VerificationEngine,
+    collector: &CollectorServer,
+    broker: &ScriptedBrokerServer,
+) {
+    engine.set_gui_portal_broker_client(Some(GuiPortalBrokerClient::new(
+        broker.socket_path.clone(),
+        Some(my_uid()),
+    )));
+    engine.set_gui_collector_client(Some(GuiCollectorClient::for_testing(
+        collector.socket_path.clone(),
+        Some(my_uid()),
+        false,
+    )));
+}
 
 const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -484,4 +537,291 @@ fn broker_invalid_or_unavailable_session_is_rejected() {
         err,
         VerificationError::NotImplemented | VerificationError::Security(_)
     ));
+}
+
+#[test]
+fn broker_backed_collect_succeeds_when_core_observer_is_unavailable() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let session = sha256_hex(b"broker-session-core-unavailable");
+    let broker = ScriptedBrokerServer::start("core-unavail", session.clone(), session.clone());
+    let collector = CollectorServer::start("core-unavail-collector", allowed);
+    let root = temp_dir("core-unavail-root");
+
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
+            .unwrap();
+    assert!(!UnavailableCoreGuiObserver.live_available());
+    engine
+        .apply_gui_runtime_config(&production_broker_config(&collector, &broker))
+        .unwrap();
+    attach_live_test_clients(&mut engine, &collector, &broker);
+
+    let evidence = engine
+        .collect_gui("task-core-unavail")
+        .expect("Core live_available=false iken broker health başarılıysa collect_gui çalışmalı");
+    assert_eq!(
+        evidence
+            .metadata
+            .get("session_id_hash")
+            .and_then(|v| v.as_str()),
+        Some(session.as_str())
+    );
+
+    let verified = engine.verify(&VerificationRequest {
+        task_id: "task-core-unavail".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence.evidence_id.clone()],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_eq!(
+        verified.status,
+        VerificationStatus::Verified,
+        "evaluate_gui_rule Core observer GUI ortamına bağlı kalmamalı: {}",
+        verified.reason
+    );
+    assert!(verified.verified_success);
+}
+
+#[test]
+fn core_without_gui_env_accepts_matching_broker_session_hash() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let saved_wayland = std::env::var_os("WAYLAND_DISPLAY");
+    let saved_display = std::env::var_os("DISPLAY");
+    std::env::remove_var("WAYLAND_DISPLAY");
+    std::env::remove_var("DISPLAY");
+
+    let result = std::panic::catch_unwind(|| {
+        assert!(
+            !maraton_verification::gui_session_available(),
+            "test Core ortamında GUI değişkenleri olmamalı"
+        );
+        let mut allowed = HashSet::new();
+        allowed.insert(my_uid());
+        let session = sha256_hex(b"broker-session-no-core-env");
+        let broker = ScriptedBrokerServer::start("no-core-env", session.clone(), session.clone());
+        let collector = CollectorServer::start("no-core-env-collector", allowed);
+        let root = temp_dir("no-core-env-root");
+
+        let mut engine = VerificationEngine::open(&root).unwrap();
+        engine
+            .apply_gui_runtime_config(&production_broker_config(&collector, &broker))
+            .unwrap();
+        attach_live_test_clients(&mut engine, &collector, &broker);
+
+        let evidence = engine.collect_gui("task-no-core-env").expect(
+            "Core GUI değişkenleri yokken broker health/capture hash eşleşirse collect kabul edilmeli",
+        );
+        assert_eq!(
+            evidence
+                .metadata
+                .get("session_id_hash")
+                .and_then(|v| v.as_str()),
+            Some(session.as_str())
+        );
+        let verified = engine.verify(&VerificationRequest {
+            task_id: "task-no-core-env".into(),
+            expected_result: "pencere".into(),
+            actual_result: "model tamam dedi".into(),
+            evidence_ids: vec![evidence.evidence_id],
+            rules: vec![VerificationRule::GuiState {
+                expected_window: "Broker Session Window".into(),
+            }],
+        });
+        assert_eq!(verified.status, VerificationStatus::Verified);
+        assert!(verified.verified_success);
+    });
+
+    if let Some(value) = saved_wayland {
+        std::env::set_var("WAYLAND_DISPLAY", value);
+    }
+    if let Some(value) = saved_display {
+        std::env::set_var("DISPLAY", value);
+    }
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+#[test]
+fn broker_session_unavailable_is_not_verified_when_core_observer_unavailable() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let session = sha256_hex(b"broker-session-missing");
+    let broker = ScriptedBrokerServer::start("no-broker-session", session.clone(), session);
+    broker.session_available.store(false, Ordering::Relaxed);
+    let collector = CollectorServer::start("no-broker-session-collector", allowed);
+    let root = temp_dir("no-broker-session-root");
+
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
+            .unwrap();
+    engine
+        .apply_gui_runtime_config(&production_broker_config(&collector, &broker))
+        .unwrap();
+    attach_live_test_clients(&mut engine, &collector, &broker);
+
+    let err = engine.collect_gui("task-broker-no-session").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            VerificationError::NotImplemented | VerificationError::Rejected(_)
+        ),
+        "broker oturumu yoksa fail-closed olmalı: {err}"
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-broker-no-session".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
+    assert!(matches!(
+        result.status,
+        VerificationStatus::NotImplemented | VerificationStatus::Failed
+    ));
+}
+
+#[test]
+fn broker_session_hash_change_fails_verification_with_unavailable_core_observer() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let session = sha256_hex(b"broker-session-stable");
+    let broker = ScriptedBrokerServer::start("hash-change", session.clone(), session);
+    let collector = CollectorServer::start("hash-change-collector", allowed);
+    let root = temp_dir("hash-change-root");
+
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
+            .unwrap();
+    engine
+        .apply_gui_runtime_config(&production_broker_config(&collector, &broker))
+        .unwrap();
+    attach_live_test_clients(&mut engine, &collector, &broker);
+
+    let evidence = engine.collect_gui("task-hash-change").unwrap();
+    *broker.health_session.lock().unwrap() = sha256_hex(b"rotated-after-collect");
+    let after_change = engine.verify(&VerificationRequest {
+        task_id: "task-hash-change".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![evidence.evidence_id],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_eq!(after_change.status, VerificationStatus::Failed);
+    assert!(!after_change.verified_success);
+}
+
+#[test]
+fn broker_down_is_fail_closed_when_core_observer_unavailable() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let session = sha256_hex(b"broker-will-stop");
+    let broker = ScriptedBrokerServer::start("broker-down", session.clone(), session);
+    let collector = CollectorServer::start("broker-down-collector", allowed);
+    let root = temp_dir("broker-down-root");
+    let dead_socket = broker.socket_path.clone();
+    drop(broker);
+
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
+            .unwrap();
+    let cfg = maraton_verification::GuiRuntimeConfig {
+        collector_socket: Some(collector.socket_path.clone()),
+        collector_uid: Some(my_uid().saturating_add(1)),
+        broker_socket: Some(dead_socket.clone()),
+        broker_uid: Some(my_uid()),
+        observation_timeout_ms: 20_000,
+        screenshot_byte_limit: 16 * 1024 * 1024,
+    };
+    engine.apply_gui_runtime_config(&cfg).unwrap();
+    engine.set_gui_portal_broker_client(Some(GuiPortalBrokerClient::new(
+        dead_socket,
+        Some(my_uid()),
+    )));
+    engine.set_gui_collector_client(Some(GuiCollectorClient::for_testing(
+        collector.socket_path.clone(),
+        Some(my_uid()),
+        false,
+    )));
+
+    let err = engine.collect_gui("task-broker-down").unwrap_err();
+    assert!(
+        !matches!(err, VerificationError::NotImplemented),
+        "broker kapalıyken Core oturum yokluğu NotImplemented ile maskelenmemeli: {err}"
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-broker-down".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
+}
+
+#[test]
+fn production_without_broker_does_not_fall_back_to_local_helper() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let collector = CollectorServer::start("no-broker-configured-collector", allowed);
+    let root = temp_dir("no-broker-configured-root");
+
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(UnavailableCoreGuiObserver))
+            .unwrap();
+    let cfg = maraton_verification::GuiRuntimeConfig {
+        collector_socket: Some(collector.socket_path.clone()),
+        collector_uid: Some(my_uid().saturating_add(1)),
+        broker_socket: None,
+        broker_uid: None,
+        observation_timeout_ms: 20_000,
+        screenshot_byte_limit: 16 * 1024 * 1024,
+    };
+    engine.apply_gui_runtime_config(&cfg).unwrap();
+    engine.set_gui_collector_client(Some(GuiCollectorClient::for_testing(
+        collector.socket_path.clone(),
+        Some(my_uid()),
+        false,
+    )));
+    engine.set_gui_portal_broker_client(None);
+    engine.allow_local_gui_helper_for_tests();
+
+    let err = engine.collect_gui("task-no-broker-prod").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            VerificationError::Security(_)
+                | VerificationError::NotImplemented
+                | VerificationError::Rejected(_)
+        ),
+        "broker yapılandırılmamış üretim yolu yerel helper'a düşmemeli: {err}"
+    );
+    assert!(
+        !root.join("evidence").join("gui").exists(),
+        "üretim yolu yerel helper workspace oluşturmamalı"
+    );
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-no-broker-prod".into(),
+        expected_result: "pencere".into(),
+        actual_result: "model tamam dedi".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Broker Session Window".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
 }

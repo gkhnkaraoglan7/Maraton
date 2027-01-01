@@ -61,15 +61,22 @@ impl VerificationEngine {
         file_scope: &Path,
     ) -> Result<Self, VerificationError> {
         let mut engine = Self::open_with_file_scope(root, file_scope)?;
+        let explicit_app = std::env::var_os(crate::gui_config::MARATON_APP_CONFIG_ENV)
+            .filter(|raw| !raw.is_empty())
+            .map(PathBuf::from);
         let local = root.join("config").join("maraton.toml");
-        let app_path = if local.is_file() {
-            Some(local.as_path())
+        let app_path = if let Some(explicit) = explicit_app {
+            Some(explicit)
+        } else if local.is_file() {
+            Some(local)
         } else {
             None
         };
         let runtime_path = crate::gui_config::default_gui_runtime_config_path();
-        let config =
-            crate::gui_config::load_gui_runtime_config_layers(app_path, runtime_path.as_deref())?;
+        let config = crate::gui_config::load_gui_runtime_config_layers(
+            app_path.as_deref(),
+            runtime_path.as_deref(),
+        )?;
         engine.apply_gui_runtime_config(&config)?;
         Ok(engine)
     }
@@ -318,15 +325,6 @@ impl VerificationEngine {
         if task_id.trim().is_empty() {
             return Err(VerificationError::Invalid("task_id zorunludur".into()));
         }
-        if !self.gui_observer.live_available() {
-            let reason = if crate::gui::gui_session_available() {
-                "GUI collector kullanılamıyor"
-            } else {
-                "GUI oturumu yok"
-            };
-            self.audit(task_id, "evidence_rejected", reason)?;
-            return Err(VerificationError::NotImplemented);
-        }
         let observation_id = self.next_gui_observation_id()?;
         crate::gui::validate_observation_id(&observation_id)?;
         if let Some(client) = self.gui_collector_client.clone() {
@@ -335,7 +333,28 @@ impl VerificationEngine {
                 self.audit(task_id, "evidence_rejected", &err.to_string())?;
                 return Err(err);
             }
+            if self.gui_portal_broker_client.is_none()
+                && !self.gui_production
+                && !self.gui_observer.live_available()
+            {
+                let reason = if crate::gui::gui_session_available() {
+                    "GUI collector kullanılamıyor"
+                } else {
+                    "GUI oturumu yok"
+                };
+                self.audit(task_id, "evidence_rejected", reason)?;
+                return Err(VerificationError::NotImplemented);
+            }
             return self.collect_gui_via_remote_collector(task_id, &observation_id, client);
+        }
+        if !self.gui_observer.live_available() {
+            let reason = if crate::gui::gui_session_available() {
+                "GUI collector kullanılamıyor"
+            } else {
+                "GUI oturumu yok"
+            };
+            self.audit(task_id, "evidence_rejected", reason)?;
+            return Err(VerificationError::NotImplemented);
         }
         #[cfg(any(test, feature = "test-support"))]
         let allow_local = self.allow_insecure_local_gui_storage;
@@ -504,7 +523,7 @@ impl VerificationEngine {
             let allow_helper = self.allow_local_gui_helper;
             #[cfg(not(any(test, feature = "test-support")))]
             let allow_helper = false;
-            if !allow_helper {
+            if self.gui_production || !allow_helper {
                 let err = VerificationError::Security(
                     "GUI portal broker yapılandırılmamış; yerel helper fallback reddedildi".into(),
                 );
@@ -1965,7 +1984,36 @@ impl VerificationEngine {
         expected_window: &str,
         evidence: &[Evidence],
     ) -> Result<Vec<String>, VerificationResult> {
-        if !self.gui_observer.live_available() {
+        let trusted: Vec<&Evidence> = evidence
+            .iter()
+            .filter(|item| {
+                item.evidence_type == EvidenceType::GuiState
+                    && item.task_id == task_id
+                    && item.provenance() == EvidenceProvenance::GuiCollector
+                    && item.provenance_matches_collector()
+            })
+            .collect();
+        let has_collector_evidence = !trusted.is_empty();
+        if let Some(broker) = &self.gui_portal_broker_client {
+            match broker.health() {
+                Ok(health) => {
+                    if self.gui_production && !health.session_available {
+                        return Err(VerificationResult::new(
+                            VerificationStatus::NotImplemented,
+                            "GUI oturumu yok; portal broker oturum bildirmiyor",
+                            Vec::new(),
+                        ));
+                    }
+                }
+                Err(error) => {
+                    return Err(VerificationResult::new(
+                        VerificationStatus::NotImplemented,
+                        format!("GUI portal broker kullanılamıyor: {error}"),
+                        Vec::new(),
+                    ));
+                }
+            }
+        } else if !has_collector_evidence && !self.gui_observer.live_available() {
             let reason = if crate::gui::gui_session_available() {
                 "GUI collector kullanılamıyor; canlı gözlem alınamadı"
             } else {
@@ -1977,15 +2025,6 @@ impl VerificationEngine {
                 Vec::new(),
             ));
         }
-        let trusted: Vec<&Evidence> = evidence
-            .iter()
-            .filter(|item| {
-                item.evidence_type == EvidenceType::GuiState
-                    && item.task_id == task_id
-                    && item.provenance() == EvidenceProvenance::GuiCollector
-                    && item.provenance_matches_collector()
-            })
-            .collect();
         if trusted.is_empty() {
             return Err(VerificationResult::new(
                 VerificationStatus::NotImplemented,

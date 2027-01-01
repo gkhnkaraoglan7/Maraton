@@ -1,6 +1,7 @@
 use maraton_verification::{
     load_gui_runtime_config, load_gui_runtime_config_layers, GuiRuntimeConfig, VerificationEngine,
-    VerificationError, DEFAULT_GUI_COLLECTOR_SOCKET, MARATON_GUI_RUNTIME_CONFIG_ENV,
+    VerificationError, DEFAULT_GUI_COLLECTOR_SOCKET, MARATON_APP_CONFIG_ENV,
+    MARATON_GUI_RUNTIME_CONFIG_ENV,
 };
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -249,4 +250,276 @@ screenshot_byte_limit = 16777216
     engine.apply_gui_runtime_config(&cfg_no_broker_uid).unwrap();
     let err = engine.collect_gui("task-no-broker-uid").unwrap_err();
     assert!(matches!(err, VerificationError::Security(_)));
+}
+
+fn restore_env(name: &str, previous: Option<std::ffi::OsString>) {
+    match previous {
+        Some(value) => std::env::set_var(name, value),
+        None => std::env::remove_var(name),
+    }
+}
+
+fn write_inert_runtime(dir: &std::path::Path) -> PathBuf {
+    let runtime = dir.join("gui-runtime.toml");
+    write_private(&runtime, "[gui]\n");
+    runtime
+}
+
+#[test]
+fn maraton_app_config_overrides_project_config() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("app-override");
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    fs::create_dir_all(dir.join("config")).unwrap();
+    write_private(
+        &dir.join("config/maraton.toml"),
+        r#"
+[gui]
+collector_socket = "/tmp/project-should-not-load.sock"
+observation_timeout_ms = 0
+screenshot_byte_limit = 16777216
+"#,
+    );
+    let override_path = dir.join("override.toml");
+    write_private(
+        &override_path,
+        r#"
+[gui]
+collector_socket = "/tmp/override-must-load.sock"
+broker_socket = "/tmp/override-broker.sock"
+observation_timeout_ms = 20000
+screenshot_byte_limit = 16777216
+"#,
+    );
+    let runtime = dir.join("inert-runtime.toml");
+    write_private(
+        &runtime,
+        r#"
+[gui]
+collector_uid = 994
+broker_uid = 1000
+"#,
+    );
+    let previous_app = std::env::var_os(MARATON_APP_CONFIG_ENV);
+    let previous_runtime = std::env::var_os(MARATON_GUI_RUNTIME_CONFIG_ENV);
+    std::env::set_var(MARATON_APP_CONFIG_ENV, &override_path);
+    std::env::set_var(MARATON_GUI_RUNTIME_CONFIG_ENV, &runtime);
+    let opened = VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    restore_env(MARATON_APP_CONFIG_ENV, previous_app);
+    restore_env(MARATON_GUI_RUNTIME_CONFIG_ENV, previous_runtime);
+    let mut engine = opened.expect("MARATON_APP_CONFIG proje config'inden öncelikli olmalı");
+    let err = engine.collect_gui("task-override-socket").unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("/tmp/override-broker.sock") || text.contains("override-broker"),
+        "override broker socket kullanılmalı: {text}"
+    );
+    assert!(
+        !text.contains("project-should-not-load"),
+        "proje config socket'i yüklenmemeli: {text}"
+    );
+}
+
+#[test]
+fn project_config_loads_when_maraton_app_config_absent() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("project-config");
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    fs::create_dir_all(dir.join("config")).unwrap();
+    write_private(
+        &dir.join("config/maraton.toml"),
+        r#"
+[gui]
+collector_socket = "/tmp/project-must-load.sock"
+broker_socket = "/tmp/project-broker.sock"
+observation_timeout_ms = 20000
+screenshot_byte_limit = 16777216
+"#,
+    );
+    let runtime = write_inert_runtime(&dir);
+    write_private(
+        &runtime,
+        r#"
+[gui]
+collector_uid = 994
+broker_uid = 1000
+"#,
+    );
+    let previous_app = std::env::var_os(MARATON_APP_CONFIG_ENV);
+    let previous_runtime = std::env::var_os(MARATON_GUI_RUNTIME_CONFIG_ENV);
+    std::env::remove_var(MARATON_APP_CONFIG_ENV);
+    std::env::set_var(MARATON_GUI_RUNTIME_CONFIG_ENV, &runtime);
+    let opened = VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    restore_env(MARATON_APP_CONFIG_ENV, previous_app);
+    restore_env(MARATON_GUI_RUNTIME_CONFIG_ENV, previous_runtime);
+    let mut engine = opened.expect("override yokken proje config'i yüklenmeli");
+    let err = engine.collect_gui("task-project-socket").unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("/tmp/project-broker.sock") || text.contains("project-broker"),
+        "proje broker socket kullanılmalı: {text}"
+    );
+}
+
+#[test]
+fn missing_explicit_maraton_app_config_fails_closed() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("missing-app-override");
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    fs::create_dir_all(dir.join("config")).unwrap();
+    write_private(
+        &dir.join("config/maraton.toml"),
+        r#"
+[gui]
+collector_socket = "/tmp/project-fallback.sock"
+observation_timeout_ms = 20000
+screenshot_byte_limit = 16777216
+"#,
+    );
+    let runtime = write_inert_runtime(&dir);
+    let missing = dir.join("does-not-exist-app.toml");
+    let previous_app = std::env::var_os(MARATON_APP_CONFIG_ENV);
+    let previous_runtime = std::env::var_os(MARATON_GUI_RUNTIME_CONFIG_ENV);
+    std::env::set_var(MARATON_APP_CONFIG_ENV, &missing);
+    std::env::set_var(MARATON_GUI_RUNTIME_CONFIG_ENV, &runtime);
+    let opened = VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    restore_env(MARATON_APP_CONFIG_ENV, previous_app);
+    restore_env(MARATON_GUI_RUNTIME_CONFIG_ENV, previous_runtime);
+    assert!(
+        opened.is_err(),
+        "açık MARATON_APP_CONFIG dosyası yokken sessiz fallback olmamalı"
+    );
+}
+
+#[test]
+fn broken_explicit_maraton_app_config_fails_closed() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("broken-app-override");
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    fs::create_dir_all(dir.join("config")).unwrap();
+    write_private(
+        &dir.join("config/maraton.toml"),
+        r#"
+[gui]
+collector_socket = "/tmp/project-fallback.sock"
+observation_timeout_ms = 20000
+screenshot_byte_limit = 16777216
+"#,
+    );
+    let runtime = write_inert_runtime(&dir);
+    let broken = dir.join("broken-app.toml");
+    write_private(&broken, "this is not toml [\n");
+    let previous_app = std::env::var_os(MARATON_APP_CONFIG_ENV);
+    let previous_runtime = std::env::var_os(MARATON_GUI_RUNTIME_CONFIG_ENV);
+    std::env::set_var(MARATON_APP_CONFIG_ENV, &broken);
+    std::env::set_var(MARATON_GUI_RUNTIME_CONFIG_ENV, &runtime);
+    let opened = VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    restore_env(MARATON_APP_CONFIG_ENV, previous_app);
+    restore_env(MARATON_GUI_RUNTIME_CONFIG_ENV, previous_runtime);
+    assert!(
+        opened.is_err(),
+        "bozuk MARATON_APP_CONFIG başka dosyaya düşmemeli"
+    );
+}
+
+#[test]
+fn missing_project_config_uses_compiled_default_resolution() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("no-project-config");
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    let runtime = write_inert_runtime(&dir);
+    write_private(
+        &runtime,
+        r#"
+[gui]
+collector_uid = 994
+broker_uid = 1000
+"#,
+    );
+    let previous_app = std::env::var_os(MARATON_APP_CONFIG_ENV);
+    let previous_runtime = std::env::var_os(MARATON_GUI_RUNTIME_CONFIG_ENV);
+    std::env::remove_var(MARATON_APP_CONFIG_ENV);
+    std::env::set_var(MARATON_GUI_RUNTIME_CONFIG_ENV, &runtime);
+    let opened = VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    restore_env(MARATON_APP_CONFIG_ENV, previous_app);
+    restore_env(MARATON_GUI_RUNTIME_CONFIG_ENV, previous_runtime);
+    let mut engine = opened.expect("proje config yokken derlenmiş/default çözümleme korunmalı");
+    let err = engine.collect_gui("task-compiled-default").unwrap_err();
+    let text = err.to_string();
+    assert!(
+        !text.contains("GUI yapılandırması okunamadı"),
+        "eksik proje config derlenmiş varsayılanı kırmamalı: {text}"
+    );
+}
+
+#[test]
+fn runtime_config_overrides_app_config_and_env_overrides_runtime() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("layer-precedence");
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    fs::create_dir_all(dir.join("config")).unwrap();
+    let override_path = dir.join("override.toml");
+    write_private(
+        &dir.join("config/maraton.toml"),
+        r#"
+[gui]
+collector_socket = "/tmp/project-layer.sock"
+observation_timeout_ms = 15000
+screenshot_byte_limit = 16777216
+"#,
+    );
+    write_private(
+        &override_path,
+        r#"
+[gui]
+collector_socket = "/tmp/app-layer.sock"
+broker_socket = "/tmp/app-layer-broker.sock"
+observation_timeout_ms = 16000
+screenshot_byte_limit = 16777216
+"#,
+    );
+    let runtime = dir.join("runtime-layer.toml");
+    write_private(
+        &runtime,
+        r#"
+[gui]
+collector_socket = "/tmp/runtime-layer.sock"
+broker_socket = "/tmp/runtime-layer-broker.sock"
+collector_uid = 994
+broker_uid = 1000
+observation_timeout_ms = 25000
+"#,
+    );
+    let previous_app = std::env::var_os(MARATON_APP_CONFIG_ENV);
+    let previous_runtime = std::env::var_os(MARATON_GUI_RUNTIME_CONFIG_ENV);
+    let previous_broker = std::env::var_os("MARATON_GUI_PORTAL_BROKER_SOCKET");
+    std::env::set_var(MARATON_APP_CONFIG_ENV, &override_path);
+    std::env::set_var(MARATON_GUI_RUNTIME_CONFIG_ENV, &runtime);
+    std::env::remove_var("MARATON_GUI_PORTAL_BROKER_SOCKET");
+    let opened = VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    let mut engine = opened.expect("katmanlı üretim config yüklenmeli");
+    let runtime_err = engine.collect_gui("task-runtime-layer").unwrap_err();
+    let runtime_text = runtime_err.to_string();
+    assert!(
+        runtime_text.contains("/tmp/runtime-layer-broker.sock")
+            || runtime_text.contains("runtime-layer-broker"),
+        "runtime config app config üzerine yazmalı: {runtime_text}"
+    );
+
+    std::env::set_var(
+        "MARATON_GUI_PORTAL_BROKER_SOCKET",
+        "/tmp/env-layer-broker.sock",
+    );
+    let reopened =
+        VerificationEngine::open_production_with_file_scope(&dir, &dir.join("workspace"));
+    restore_env(MARATON_APP_CONFIG_ENV, previous_app);
+    restore_env(MARATON_GUI_RUNTIME_CONFIG_ENV, previous_runtime);
+    restore_env("MARATON_GUI_PORTAL_BROKER_SOCKET", previous_broker);
+    let mut engine = reopened.expect("env override ile yeniden açılmalı");
+    let env_err = engine.collect_gui("task-env-layer").unwrap_err();
+    let env_text = env_err.to_string();
+    assert!(
+        env_text.contains("/tmp/env-layer-broker.sock") || env_text.contains("env-layer-broker"),
+        "ortam değişkeni runtime config üzerine yazmalı: {env_text}"
+    );
 }
