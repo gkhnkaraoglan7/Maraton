@@ -157,7 +157,13 @@ jobs:
 
       - name: Run full Rust workspace tests under Xvfb
         working-directory: rust
-        run: xvfb-run -a cargo test --workspace --offline
+        run: |
+          set -euo pipefail
+          # Warm Firefox shared libraries into page cache so the first browser.launch test does not hit the 20s cold-start timeout on shared CI VMs.
+          warm_profile="$(mktemp -d)"
+          timeout 45 firefox --headless --profile "$warm_profile" --screenshot /dev/null about:blank >/dev/null 2>&1 || true
+          rm -rf "$warm_profile"
+          xvfb-run -a cargo test --workspace --offline
 
       - name: Build maraton-verify-ffi (test-support)
         working-directory: rust
