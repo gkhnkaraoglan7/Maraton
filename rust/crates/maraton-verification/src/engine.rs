@@ -18,7 +18,6 @@ use maraton_tools::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -157,37 +156,45 @@ impl VerificationEngine {
         let observation_id = self.next_gui_observation_id()?;
         crate::gui::validate_observation_id(&observation_id)?;
         let gui_dir = self.execution_root.join("evidence").join("gui");
-        fs::create_dir_all(&gui_dir).map_err(|err| VerificationError::Io(err.to_string()))?;
-        let observation = match self.gui_observer.observe(&gui_dir, &observation_id) {
+        let mut workspace =
+            match crate::gui::ObservationWorkspace::create(&gui_dir, &observation_id) {
+                Ok(workspace) => workspace,
+                Err(error) => {
+                    self.audit(task_id, "evidence_rejected", &error.to_string())?;
+                    return Err(error);
+                }
+            };
+        let observation = match self.gui_observer.observe(workspace.path(), &observation_id) {
             Ok(observation) => observation,
             Err(error) => {
+                self.cleanup_gui_workspace(task_id, &mut workspace)?;
                 self.audit_gui_observe_error(task_id, &error)?;
                 return Err(error);
             }
         };
         if observation.session_id_hash != self.gui_observer.session_binding() {
+            self.cleanup_gui_workspace(task_id, &mut workspace)?;
             self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor")?;
             return Err(VerificationError::Rejected(
                 "GUI gözlemi mevcut oturuma ait değil".into(),
             ));
         }
         if let Err(error) = crate::gui::validate_observation(&observation) {
+            self.cleanup_gui_workspace(task_id, &mut workspace)?;
             self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
-        let screenshot_name = format!("{observation_id}.png");
-        let screenshot_path = gui_dir.join(&screenshot_name);
-        let mut screenshot = match crate::gui::write_exclusive_private_file(
-            &screenshot_path,
-            &observation.screenshot_png,
-        ) {
+        let mut screenshot = match workspace
+            .create_private_file(crate::gui::GUI_SCREENSHOT_NAME, &observation.screenshot_png)
+        {
             Ok(file) => file,
             Err(error) => {
+                self.cleanup_gui_workspace(task_id, &mut workspace)?;
                 self.audit(task_id, "evidence_rejected", &error.to_string())?;
                 return Err(error);
             }
         };
-        let screenshot_ref = format!("evidence/gui/{screenshot_name}");
+        let screenshot_ref = crate::gui::ObservationWorkspace::screenshot_ref(&observation_id);
         let collected = self.gui_collector.collect_from_observation(
             task_id,
             &observation_id,
@@ -197,7 +204,7 @@ impl VerificationEngine {
         let evidence = match collected {
             Ok(evidence) => evidence,
             Err(error) => {
-                self.cleanup_owned_screenshot(task_id, &mut screenshot)?;
+                self.cleanup_gui_workspace(task_id, &mut workspace)?;
                 self.audit(task_id, "evidence_rejected", &error.to_string())?;
                 return Err(error);
             }
@@ -210,7 +217,7 @@ impl VerificationEngine {
             &observation.session_id_hash,
             &observation.collected_at,
         ) {
-            self.cleanup_owned_screenshot(task_id, &mut screenshot)?;
+            self.cleanup_gui_workspace(task_id, &mut workspace)?;
             self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
@@ -219,7 +226,7 @@ impl VerificationEngine {
                 task_id,
                 &observation_id,
                 &evidence.evidence_id,
-                &mut screenshot,
+                &mut workspace,
             )?;
             self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
@@ -229,7 +236,7 @@ impl VerificationEngine {
                 task_id,
                 &observation_id,
                 &evidence.evidence_id,
-                &mut screenshot,
+                &mut workspace,
             )?;
             self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
@@ -239,12 +246,13 @@ impl VerificationEngine {
                 task_id,
                 &observation_id,
                 &evidence.evidence_id,
-                &mut screenshot,
+                &mut workspace,
             )?;
             self.audit(task_id, "evidence_rejected", &error.to_string())?;
             return Err(error);
         }
         screenshot.disarm();
+        workspace.keep();
         Ok(evidence)
     }
 
@@ -260,12 +268,12 @@ impl VerificationEngine {
         self.audit(task_id, "evidence_rejected", &detail)
     }
 
-    fn cleanup_owned_screenshot(
+    fn cleanup_gui_workspace(
         &mut self,
         task_id: &str,
-        screenshot: &mut crate::gui::ExclusiveFile,
+        workspace: &mut crate::gui::ObservationWorkspace,
     ) -> Result<(), VerificationError> {
-        if let Err(error) = screenshot.cleanup_now() {
+        if let Err(error) = workspace.cleanup_all() {
             self.audit(task_id, "evidence_cleanup_failed", &error.to_string())?;
             return Err(error);
         }
@@ -297,7 +305,7 @@ impl VerificationEngine {
         task_id: &str,
         observation_id: &str,
         evidence_id: &str,
-        screenshot: &mut crate::gui::ExclusiveFile,
+        workspace: &mut crate::gui::ObservationWorkspace,
     ) -> Result<(), VerificationError> {
         let mut rollback_error = None;
         #[cfg(any(test, feature = "test-support"))]
@@ -317,7 +325,7 @@ impl VerificationEngine {
         {
             rollback_error = Some(error);
         }
-        if let Err(cleanup_error) = screenshot.cleanup_now() {
+        if let Err(cleanup_error) = workspace.cleanup_all() {
             self.audit(
                 task_id,
                 "evidence_cleanup_failed",
@@ -1683,7 +1691,7 @@ impl VerificationEngine {
             .get("screenshot_ref")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let expected_ref = format!("evidence/gui/{observation_id}.png");
+        let expected_ref = crate::gui::ObservationWorkspace::screenshot_ref(observation_id);
         if screenshot_ref != expected_ref
             || screenshot_ref.contains("..")
             || Path::new(screenshot_ref).is_absolute()

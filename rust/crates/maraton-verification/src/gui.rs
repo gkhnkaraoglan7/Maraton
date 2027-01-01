@@ -3,23 +3,27 @@ use crate::hash::sha256_hex;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 pub const GUI_SCREENSHOT_BYTE_LIMIT: usize = 16 * 1024 * 1024;
 pub const GUI_EVIDENCE_MAX_AGE_SECS: i64 = 300;
+pub(crate) const GUI_CAPTURE_NAME: &str = "capture.png";
+pub(crate) const GUI_HELPER_NAME: &str = "observe_helper.py";
+pub(crate) const GUI_SCREENSHOT_NAME: &str = "screenshot.png";
 const HELPER_TIMEOUT: Duration = Duration::from_secs(20);
 const HELPER_SOURCE: &str = include_str!("../helpers/gui_observe.py");
 const PYTHON: &str = "/usr/bin/python3";
+const DIR_MODE: u32 = 0o700;
+const FILE_MODE: u32 = 0o600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuiObservation {
@@ -102,15 +106,13 @@ impl GuiObserver for HelperLaunchObserver {
 }
 
 fn observe_via_helper(
-    screenshot_dir: &Path,
+    workspace_dir: &Path,
     observation_id: &str,
 ) -> Result<GuiObservation, VerificationError> {
     validate_observation_id(observation_id)?;
-    fs::create_dir_all(screenshot_dir)
-        .map_err(|_| VerificationError::Io("GUI gözlem dizini hazırlanamadı".into()))?;
-    let capture_path = expected_capture_path(screenshot_dir, observation_id);
-    let mut capture = write_exclusive_private_file(&capture_path, b"")?;
-    match observe_via_owned_capture(screenshot_dir, observation_id, &capture_path, &mut capture) {
+    let workspace = ObservationWorkspace::attach(workspace_dir, observation_id)?;
+    let mut capture = workspace.create_private_file(GUI_CAPTURE_NAME, b"")?;
+    match observe_via_owned_capture(&workspace, observation_id, &mut capture) {
         Ok(observation) => {
             capture.cleanup_now()?;
             Ok(observation)
@@ -125,23 +127,18 @@ fn observe_via_helper(
 }
 
 fn observe_via_owned_capture(
-    screenshot_dir: &Path,
+    workspace: &ObservationWorkspace,
     observation_id: &str,
-    capture_path: &Path,
     capture: &mut ExclusiveFile,
 ) -> Result<GuiObservation, VerificationError> {
-    let helper = screenshot_dir.join(format!("observe_helper_{}.py", Uuid::new_v4().simple()));
-    let helper_owned = write_exclusive_private_file(&helper, HELPER_SOURCE.as_bytes())?;
-    let mut helper_guard = HelperFileGuard {
-        helper: helper_owned,
-    };
-    keep_fd_inheritable(&helper_guard.helper.file)?;
+    let mut helper = workspace.create_private_file(GUI_HELPER_NAME, HELPER_SOURCE.as_bytes())?;
+    keep_fd_inheritable(&helper.file)?;
     keep_fd_inheritable(capture.file())?;
-    let helper_fd = helper_guard.helper.file.as_raw_fd();
+    let helper_fd = helper.file.as_raw_fd();
     let capture_fd = capture.file().as_raw_fd();
     let mut child = Command::new(PYTHON)
         .arg(format!("/proc/self/fd/{helper_fd}"))
-        .arg(screenshot_dir)
+        .arg(workspace.path())
         .arg(observation_id)
         .arg(format!("/proc/self/fd/{capture_fd}"))
         .stdin(Stdio::null())
@@ -149,12 +146,10 @@ fn observe_via_owned_capture(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| VerificationError::Io("GUI gözlem yardımcısı başlatılamadı".into()))?;
-    if restore_fd_cloexec(&helper_guard.helper.file).is_err()
-        || restore_fd_cloexec(capture.file()).is_err()
-    {
+    if restore_fd_cloexec(&helper.file).is_err() || restore_fd_cloexec(capture.file()).is_err() {
         let _ = child.kill();
         let _ = child.wait();
-        helper_guard.cleanup_now()?;
+        helper.cleanup_now()?;
         return Err(VerificationError::Io("helper fd kapatılamadı".into()));
     }
     let stdout_pipe = child.stdout.take();
@@ -170,7 +165,7 @@ fn observe_via_owned_capture(
                 let _ = child.wait();
                 let _ = stdout_reader.join();
                 let _ = stderr_reader.join();
-                helper_guard.cleanup_now()?;
+                helper.cleanup_now()?;
                 return Err(VerificationError::Io(
                     "GUI gözlem yardımcısı zaman aşımına uğradı".into(),
                 ));
@@ -181,7 +176,7 @@ fn observe_via_owned_capture(
                 let _ = child.wait();
                 let _ = stdout_reader.join();
                 let _ = stderr_reader.join();
-                helper_guard.cleanup_now()?;
+                helper.cleanup_now()?;
                 return Err(VerificationError::Io(
                     "GUI gözlem yardımcısı beklenemedi".into(),
                 ));
@@ -190,7 +185,7 @@ fn observe_via_owned_capture(
     };
     let stdout = stdout_reader.join().unwrap_or_default();
     let _stderr = stderr_reader.join().unwrap_or_default();
-    helper_guard.cleanup_now()?;
+    helper.cleanup_now()?;
     if !status.success() {
         return Err(VerificationError::Io(helper_failure_message(&stdout)));
     }
@@ -216,8 +211,8 @@ fn observe_via_owned_capture(
             ));
         }
     };
-    validate_helper_capture_path(screenshot_dir, observation_id, &screenshot_path)?;
-    validate_owned_capture_identity(capture_path, capture.file())?;
+    validate_helper_capture_path(workspace.path(), observation_id, &screenshot_path)?;
+    validate_owned_capture_identity(workspace, capture.file())?;
     let screenshot_png = read_png_from_owned_file(capture.file_mut())?;
     let observation = GuiObservation {
         session_id_hash: session_id_hash(),
@@ -310,15 +305,13 @@ impl GuiObserver for FakeGuiObserver {
         observation_id: &str,
     ) -> Result<GuiObservation, VerificationError> {
         validate_observation_id(observation_id)?;
+        ObservationWorkspace::attach(screenshot_dir, observation_id)?;
         if let Some(reason) = &self.error {
             return Err(VerificationError::Io(reason.clone()));
         }
-        let observation = self
-            .observation
+        self.observation
             .clone()
-            .ok_or(VerificationError::NotImplemented)?;
-        fs::create_dir_all(screenshot_dir).map_err(|err| VerificationError::Io(err.to_string()))?;
-        Ok(observation)
+            .ok_or(VerificationError::NotImplemented)
     }
 }
 
@@ -338,9 +331,7 @@ pub fn session_id_hash() -> String {
 }
 
 fn current_uid() -> u32 {
-    fs::metadata("/proc/self")
-        .map(|meta| meta.uid())
-        .unwrap_or(u32::MAX)
+    unsafe { libc::getuid() }
 }
 
 pub fn validate_observation(observation: &GuiObservation) -> Result<(), VerificationError> {
@@ -402,58 +393,28 @@ pub fn validate_png_bytes(bytes: &[u8]) -> Result<(), VerificationError> {
 }
 
 pub fn read_png_nofollow(scope_dir: &Path, candidate: &Path) -> Result<Vec<u8>, VerificationError> {
-    let scope = scope_dir
-        .canonicalize()
-        .map_err(|err| VerificationError::Io(err.to_string()))?;
-    let meta = fs::symlink_metadata(candidate)
-        .map_err(|_| VerificationError::Rejected("GUI screenshot dosyası yok".into()))?;
-    if meta.file_type().is_symlink() {
+    let observation_id = candidate
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| VerificationError::Security("GUI screenshot yolu geçersiz".into()))?;
+    if candidate.file_name().and_then(|name| name.to_str()) != Some(GUI_SCREENSHOT_NAME) {
         return Err(VerificationError::Security(
-            "GUI screenshot symlink reddedildi".into(),
+            "GUI screenshot yolu geçersiz".into(),
         ));
     }
-    if !meta.file_type().is_file() {
-        return Err(VerificationError::Rejected(
-            "GUI screenshot düzenli dosya değil".into(),
-        ));
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc_o_nofollow())
-        .open(candidate)
-        .map_err(|err| {
-            if err.raw_os_error() == Some(libc_e_loop()) {
-                VerificationError::Security("GUI screenshot symlink reddedildi".into())
-            } else {
-                VerificationError::Io(err.to_string())
-            }
-        })?;
-    let opened = file
-        .metadata()
-        .map_err(|err| VerificationError::Io(err.to_string()))?;
-    if !opened.is_file() {
-        return Err(VerificationError::Rejected(
-            "GUI screenshot düzenli dosya değil".into(),
-        ));
-    }
-    let canonical = candidate
-        .canonicalize()
-        .map_err(|err| VerificationError::Io(err.to_string()))?;
-    if !canonical.starts_with(&scope) {
-        return Err(VerificationError::Security(
-            "screenshot yolu collector dizini dışında".into(),
-        ));
-    }
-    if opened.len() as usize > GUI_SCREENSHOT_BYTE_LIMIT {
-        return Err(VerificationError::Rejected(
-            "GUI screenshot boyut sınırını aşıyor".into(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|err| VerificationError::Io(err.to_string()))?;
-    validate_png_bytes(&bytes)?;
-    Ok(bytes)
+    read_gui_screenshot(scope_dir, observation_id)
+}
+
+pub(crate) fn read_gui_screenshot(
+    gui_dir: &Path,
+    observation_id: &str,
+) -> Result<Vec<u8>, VerificationError> {
+    validate_observation_id(observation_id)?;
+    let parent = open_verified_private_dir(gui_dir)?;
+    let workspace = open_child_private_dir(&parent, observation_id)?;
+    let mut file = open_child_private_file(&workspace, GUI_SCREENSHOT_NAME)?;
+    read_png_from_owned_file(&mut file)
 }
 
 fn read_png_from_owned_file(file: &mut File) -> Result<Vec<u8>, VerificationError> {
@@ -463,6 +424,11 @@ fn read_png_from_owned_file(file: &mut File) -> Result<Vec<u8>, VerificationErro
     if !opened.is_file() || opened.nlink() != 1 {
         return Err(VerificationError::Security(
             "GUI capture düzenli tek bağlantılı dosya değil".into(),
+        ));
+    }
+    if opened.uid() != current_uid() || (opened.mode() & 0o777) != FILE_MODE {
+        return Err(VerificationError::Security(
+            "GUI capture sahipliği veya izni geçersiz".into(),
         ));
     }
     if opened.len() as usize > GUI_SCREENSHOT_BYTE_LIMIT {
@@ -480,20 +446,19 @@ fn read_png_from_owned_file(file: &mut File) -> Result<Vec<u8>, VerificationErro
 }
 
 fn validate_owned_capture_identity(
-    capture_path: &Path,
+    workspace: &ObservationWorkspace,
     file: &File,
 ) -> Result<(), VerificationError> {
-    let path_meta = fs::symlink_metadata(capture_path)
-        .map_err(|_| VerificationError::Security("beklenen screenshot dosyası yok".into()))?;
-    if path_meta.file_type().is_symlink() {
+    let opened = file
+        .metadata()
+        .map_err(|_| VerificationError::Io("GUI capture doğrulanamadı".into()))?;
+    let named = fstatat_nofollow(workspace.dir.as_raw_fd(), GUI_CAPTURE_NAME)?;
+    if (named.st_mode & libc::S_IFMT) == libc::S_IFLNK {
         return Err(VerificationError::Security(
             "capture symlink reddedildi".into(),
         ));
     }
-    let opened = file
-        .metadata()
-        .map_err(|_| VerificationError::Io("GUI capture doğrulanamadı".into()))?;
-    if path_meta.dev() != opened.dev() || path_meta.ino() != opened.ino() {
+    if named.st_dev != opened.dev() || named.st_ino != opened.ino() {
         return Err(VerificationError::Security(
             "capture dosyası sahipliği değişti".into(),
         ));
@@ -506,14 +471,6 @@ fn validate_owned_capture_identity(
     Ok(())
 }
 
-fn libc_o_nofollow() -> i32 {
-    libc::O_NOFOLLOW
-}
-
-fn libc_e_loop() -> i32 {
-    libc::ELOOP
-}
-
 fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
     let mut bytes = Vec::new();
     if let Some(mut pipe) = pipe {
@@ -522,130 +479,542 @@ fn read_pipe(pipe: Option<impl Read>) -> Vec<u8> {
     bytes
 }
 
-struct HelperFileGuard {
-    helper: ExclusiveFile,
+fn c_name(name: &str) -> Result<CString, VerificationError> {
+    if name.is_empty() || name.contains('/') || name.contains('\0') {
+        return Err(VerificationError::Security("dosya adı geçersiz".into()));
+    }
+    CString::new(name).map_err(|_| VerificationError::Security("dosya adı geçersiz".into()))
 }
 
-impl HelperFileGuard {
-    fn cleanup_now(&mut self) -> Result<(), VerificationError> {
-        self.helper.cleanup_now()
+fn c_path(path: &Path) -> Result<CString, VerificationError> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| VerificationError::Security("dosya yolu geçersiz".into()))
+}
+
+fn open_dir_nofollow(path: &Path) -> Result<File, VerificationError> {
+    let path_c = c_path(path)?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    let fd = unsafe { libc::open(path_c.as_ptr(), flags) };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ELOOP) || err.raw_os_error() == Some(libc::ENOTDIR) {
+            return Err(VerificationError::Security(
+                "GUI dizini symlink veya dizin değil".into(),
+            ));
+        }
+        return Err(VerificationError::Io("GUI dizini açılamadı".into()));
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn fstat_fd(file: &File) -> Result<libc::stat, VerificationError> {
+    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    let rc = unsafe { libc::fstat(file.as_raw_fd(), &mut stat) };
+    if rc != 0 {
+        return Err(VerificationError::Io("GUI dosya kimliği okunamadı".into()));
+    }
+    Ok(stat)
+}
+
+fn fstatat_nofollow(dirfd: i32, name: &str) -> Result<libc::stat, VerificationError> {
+    let name_c = c_name(name)?;
+    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    let rc = unsafe { libc::fstatat(dirfd, name_c.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Err(VerificationError::Rejected("GUI dosyası yok".into()));
+        }
+        return Err(VerificationError::Io("GUI dizin girdisi okunamadı".into()));
+    }
+    Ok(stat)
+}
+
+fn verify_private_dir_stat(stat: &libc::stat) -> Result<(), VerificationError> {
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(VerificationError::Security(
+            "GUI yolu normal dizin değil".into(),
+        ));
+    }
+    if stat.st_uid != current_uid() {
+        return Err(VerificationError::Security(
+            "GUI dizini collector kullanıcısına ait değil".into(),
+        ));
+    }
+    if (stat.st_mode & 0o777) != DIR_MODE {
+        return Err(VerificationError::Security(
+            "GUI dizini izni 0700 değil".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn fchmod_file(file: &File, mode: u32) -> Result<(), VerificationError> {
+    let rc = unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) };
+    if rc != 0 {
+        return Err(VerificationError::Io("GUI izni ayarlanamadı".into()));
+    }
+    Ok(())
+}
+
+fn mkdir_if_missing(path: &Path) -> Result<(), VerificationError> {
+    let path_c = c_path(path)?;
+    let rc = unsafe { libc::mkdir(path_c.as_ptr(), DIR_MODE as libc::mode_t) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EEXIST) {
+        return Ok(());
+    }
+    Err(VerificationError::Io("GUI dizini oluşturulamadı".into()))
+}
+
+fn path_exists_nofollow(path: &Path) -> Result<bool, VerificationError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(VerificationError::Io("GUI dizin durumu okunamadı".into())),
     }
 }
 
-impl Drop for HelperFileGuard {
-    fn drop(&mut self) {
-        let _ = self.helper.cleanup_now();
+fn create_owned_private_dir(path: &Path) -> Result<File, VerificationError> {
+    mkdir_if_missing(path)?;
+    let dir = open_dir_nofollow(path)?;
+    let stat = fstat_fd(&dir)?;
+    if stat.st_uid != current_uid() {
+        return Err(VerificationError::Security(
+            "GUI dizini collector kullanıcısına ait değil".into(),
+        ));
     }
+    fchmod_file(&dir, DIR_MODE)?;
+    verify_private_dir_stat(&fstat_fd(&dir)?)?;
+    Ok(dir)
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct OwnedPath {
-    dir: PathBuf,
+fn tighten_owned_parent_dir(path: &Path) -> Result<File, VerificationError> {
+    if !path_exists_nofollow(path)? {
+        return create_owned_private_dir(path);
+    }
+    let dir = open_dir_nofollow(path)?;
+    let stat = fstat_fd(&dir)?;
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(VerificationError::Security(
+            "GUI yolu normal dizin değil".into(),
+        ));
+    }
+    if stat.st_uid != current_uid() {
+        return Err(VerificationError::Security(
+            "GUI dizini collector kullanıcısına ait değil".into(),
+        ));
+    }
+    if (stat.st_mode & 0o077) != 0 {
+        fchmod_file(&dir, DIR_MODE)?;
+    }
+    verify_private_dir_stat(&fstat_fd(&dir)?)?;
+    Ok(dir)
+}
+
+fn require_existing_private_dir(path: &Path) -> Result<File, VerificationError> {
+    open_verified_private_dir(path)
+}
+
+pub(crate) fn prepare_gui_parent(gui_dir: &Path) -> Result<(), VerificationError> {
+    let evidence = gui_dir
+        .parent()
+        .ok_or_else(|| VerificationError::Security("GUI üst dizini yok".into()))?;
+    let _ = tighten_owned_parent_dir(evidence)?;
+    if path_exists_nofollow(gui_dir)? {
+        let _ = require_existing_private_dir(gui_dir)?;
+    } else {
+        let _ = create_owned_private_dir(gui_dir)?;
+    }
+    Ok(())
+}
+
+fn open_verified_private_dir(path: &Path) -> Result<File, VerificationError> {
+    let dir = open_dir_nofollow(path)?;
+    verify_private_dir_stat(&fstat_fd(&dir)?)?;
+    Ok(dir)
+}
+
+fn open_child_private_dir(parent: &File, name: &str) -> Result<File, VerificationError> {
+    let name_c = c_name(name)?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), name_c.as_ptr(), flags) };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ELOOP) || err.raw_os_error() == Some(libc::ENOTDIR) {
+            return Err(VerificationError::Security(
+                "observation dizini symlink veya dizin değil".into(),
+            ));
+        }
+        return Err(VerificationError::Io("observation dizini açılamadı".into()));
+    }
+    let dir = unsafe { File::from_raw_fd(fd) };
+    verify_private_dir_stat(&fstat_fd(&dir)?)?;
+    Ok(dir)
+}
+
+fn open_child_private_file(dir: &File, name: &str) -> Result<File, VerificationError> {
+    let name_c = c_name(name)?;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name_c.as_ptr(), flags) };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return Err(VerificationError::Security(
+                "GUI screenshot symlink reddedildi".into(),
+            ));
+        }
+        return Err(VerificationError::Rejected(
+            "GUI screenshot dosyası yok".into(),
+        ));
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let opened = file
+        .metadata()
+        .map_err(|_| VerificationError::Io("GUI screenshot doğrulanamadı".into()))?;
+    if !opened.is_file() || opened.nlink() != 1 {
+        return Err(VerificationError::Security(
+            "GUI screenshot düzenli tek bağlantılı dosya değil".into(),
+        ));
+    }
+    Ok(file)
+}
+
+#[derive(Debug)]
+pub(crate) struct ObservationWorkspace {
+    parent: File,
+    dir: File,
+    path: PathBuf,
     name: CString,
     dev: u64,
     ino: u64,
+    keep: bool,
 }
 
-impl OwnedPath {
-    fn from_file(path: &Path, file: &File) -> Result<Self, VerificationError> {
-        let meta = file
-            .metadata()
-            .map_err(|_| VerificationError::Io("güvenli dosya doğrulanamadı".into()))?;
-        Self::from_identity(path, meta.dev(), meta.ino())
-    }
-
-    fn from_identity(path: &Path, dev: u64, ino: u64) -> Result<Self, VerificationError> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| VerificationError::Security("dosya dizini yok".into()))?
-            .to_path_buf();
-        let name = path
-            .file_name()
-            .ok_or_else(|| VerificationError::Security("dosya adı yok".into()))?;
-        let name = CString::new(name.as_bytes())
-            .map_err(|_| VerificationError::Security("dosya adı geçersiz".into()))?;
+impl ObservationWorkspace {
+    pub(crate) fn create(gui_dir: &Path, observation_id: &str) -> Result<Self, VerificationError> {
+        validate_observation_id(observation_id)?;
+        prepare_gui_parent(gui_dir)?;
+        let parent = open_verified_private_dir(gui_dir)?;
+        let name = c_name(observation_id)?;
+        let rc =
+            unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), DIR_MODE as libc::mode_t) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EEXIST) {
+                return Err(VerificationError::Security(
+                    "observation dizini zaten var".into(),
+                ));
+            }
+            return Err(VerificationError::Io(
+                "observation dizini oluşturulamadı".into(),
+            ));
+        }
+        let dir = open_child_private_dir_unverified_mode(&parent, observation_id)?;
+        fchmod_file(&dir, DIR_MODE)?;
+        let stat = fstat_fd(&dir)?;
+        verify_private_dir_stat(&stat)?;
         Ok(Self {
+            parent,
             dir,
+            path: gui_dir.join(observation_id),
             name,
-            dev,
-            ino,
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            keep: false,
         })
     }
 
-    pub(crate) fn unlink_if_owned(&self) -> Result<(), VerificationError> {
-        let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-        let dir_c = CString::new(self.dir.as_os_str().as_bytes())
-            .map_err(|_| VerificationError::Security("dosya dizini geçersiz".into()))?;
-        // SAFETY: dir_c is a valid C path for the owned parent directory.
-        let dir_fd = unsafe { libc::open(dir_c.as_ptr(), dir_flags) };
-        if dir_fd < 0 {
-            return Err(VerificationError::Io(
-                "GUI dosya dizini temizlik için açılamadı".into(),
+    pub(crate) fn attach(
+        workspace_dir: &Path,
+        observation_id: &str,
+    ) -> Result<Self, VerificationError> {
+        validate_observation_id(observation_id)?;
+        let parent_path = workspace_dir
+            .parent()
+            .ok_or_else(|| VerificationError::Security("observation üst dizini yok".into()))?;
+        if workspace_dir.file_name().and_then(|name| name.to_str()) != Some(observation_id) {
+            return Err(VerificationError::Security(
+                "observation dizini kimlikle eşleşmiyor".into(),
             ));
         }
-        let dir_file = unsafe { File::from_raw_fd(dir_fd) };
-        let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
-        // SAFETY: dir_file is an open directory fd; name is a CString file name;
-        // AT_SYMLINK_NOFOLLOW keeps the check on the directory entry itself.
+        let parent = open_verified_private_dir(parent_path)?;
+        let dir = open_child_private_dir(&parent, observation_id)?;
+        let stat = fstat_fd(&dir)?;
+        Ok(Self {
+            parent,
+            dir,
+            path: workspace_dir.to_path_buf(),
+            name: c_name(observation_id)?,
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            keep: true,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn screenshot_ref(observation_id: &str) -> String {
+        format!("evidence/gui/{observation_id}/{GUI_SCREENSHOT_NAME}")
+    }
+
+    pub(crate) fn create_private_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ExclusiveFile, VerificationError> {
+        self.verify_still_owned()?;
+        write_exclusive_at(&self.dir, name, bytes)
+    }
+
+    pub(crate) fn keep(&mut self) {
+        self.keep = true;
+    }
+
+    pub(crate) fn cleanup_all(&mut self) -> Result<(), VerificationError> {
+        if self.keep {
+            return Ok(());
+        }
+        self.verify_still_owned()?;
+        for name in [GUI_CAPTURE_NAME, GUI_HELPER_NAME, GUI_SCREENSHOT_NAME] {
+            unlink_known_name(&self.dir, name)?;
+        }
+        self.remove_dir()
+    }
+
+    fn verify_still_owned(&self) -> Result<(), VerificationError> {
+        let opened = fstat_fd(&self.dir)?;
+        verify_private_dir_stat(&opened)?;
+        if opened.st_dev != self.dev || opened.st_ino != self.ino {
+            return Err(VerificationError::Security(
+                "observation dizini kimliği değişti".into(),
+            ));
+        }
+        let named =
+            match fstatat_nofollow(self.parent.as_raw_fd(), self.name.to_str().unwrap_or("")) {
+                Ok(stat) => stat,
+                Err(_) => {
+                    return Err(VerificationError::Security(
+                        "observation dizini artık yok veya değişti".into(),
+                    ));
+                }
+            };
+        if (named.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+            return Err(VerificationError::Security(
+                "observation dizini symlink haline geldi".into(),
+            ));
+        }
+        if (named.st_mode & libc::S_IFMT) != libc::S_IFDIR
+            || named.st_dev != self.dev
+            || named.st_ino != self.ino
+        {
+            return Err(VerificationError::Security(
+                "observation dizini değiştirildi".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn remove_dir(&mut self) -> Result<(), VerificationError> {
+        self.verify_still_owned()?;
         let rc = unsafe {
-            libc::fstatat(
-                dir_file.as_raw_fd(),
+            libc::unlinkat(
+                self.parent.as_raw_fd(),
                 self.name.as_ptr(),
-                &mut stat,
-                libc::AT_SYMLINK_NOFOLLOW,
+                libc::AT_REMOVEDIR,
             )
         };
         if rc != 0 {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::ENOENT) {
+                self.keep = true;
                 return Ok(());
             }
             return Err(VerificationError::Io(
-                "GUI dosya kimliği temizlik sırasında okunamadı".into(),
+                "observation dizini temizlenemedi".into(),
             ));
         }
-        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
-            return Ok(());
-        }
-        if stat.st_dev as u64 != self.dev || stat.st_ino as u64 != self.ino {
-            return Ok(());
-        }
-        // SAFETY: unlinkat uses the same dirfd and name after inode match.
-        let unlinked = unsafe { libc::unlinkat(dir_file.as_raw_fd(), self.name.as_ptr(), 0) };
-        if unlinked != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ENOENT) {
-                return Ok(());
-            }
-            return Err(VerificationError::Io("GUI dosyası temizlenemedi".into()));
-        }
+        self.keep = true;
         Ok(())
     }
 }
 
+fn open_child_private_dir_unverified_mode(
+    parent: &File,
+    name: &str,
+) -> Result<File, VerificationError> {
+    let name_c = c_name(name)?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), name_c.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(VerificationError::Io("observation dizini açılamadı".into()));
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+impl Drop for ObservationWorkspace {
+    fn drop(&mut self) {
+        let _ = self.cleanup_all();
+    }
+}
+
+fn unlink_known_name(dir: &File, name: &str) -> Result<(), VerificationError> {
+    let named = match fstatat_nofollow(dir.as_raw_fd(), name) {
+        Ok(stat) => stat,
+        Err(VerificationError::Rejected(_)) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if (named.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+        return Err(VerificationError::Security(
+            "observation girdisi symlink; temizlik reddedildi".into(),
+        ));
+    }
+    if (named.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(VerificationError::Security(
+            "observation girdisi düzenli dosya değil; temizlik reddedildi".into(),
+        ));
+    }
+    if named.st_uid != current_uid() {
+        return Err(VerificationError::Security(
+            "observation girdisi başka kullanıcıya ait; temizlik reddedildi".into(),
+        ));
+    }
+    let name_c = c_name(name)?;
+    let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name_c.as_ptr(), 0) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(());
+        }
+        return Err(VerificationError::Io(
+            "observation dosyası temizlenemedi".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn write_exclusive_at(
+    dir: &File,
+    name: &str,
+    bytes: &[u8],
+) -> Result<ExclusiveFile, VerificationError> {
+    let name_c = c_name(name)?;
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name_c.as_ptr(),
+            flags,
+            FILE_MODE as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EEXIST) || err.raw_os_error() == Some(libc::ELOOP) {
+            return Err(VerificationError::Security(
+                "hedef dosya zaten var veya symlink".into(),
+            ));
+        }
+        return Err(VerificationError::Io("güvenli dosya oluşturulamadı".into()));
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    let dir_clone = dir
+        .try_clone()
+        .map_err(|_| VerificationError::Io("dizin descriptor kopyalanamadı".into()))?;
+    let mut cleanup = OwnedCleanup {
+        dir: dir_clone,
+        name: name_c,
+        dev: 0,
+        ino: 0,
+        armed: true,
+    };
+    let opened = match file.metadata() {
+        Ok(meta) => meta,
+        Err(_) => {
+            cleanup.cleanup_now()?;
+            return Err(VerificationError::Io("güvenli dosya doğrulanamadı".into()));
+        }
+    };
+    cleanup.dev = opened.dev();
+    cleanup.ino = opened.ino();
+    if let Err(_err) = fchmod_file(&file, FILE_MODE)
+        .and_then(|_| {
+            file.write_all(bytes)
+                .map_err(|_| VerificationError::Io("güvenli dosya yazılamadı".into()))
+        })
+        .and_then(|_| {
+            file.sync_all()
+                .map_err(|_| VerificationError::Io("güvenli dosya yazılamadı".into()))
+        })
+    {
+        cleanup.cleanup_now().map_err(|cleanup_error| {
+            VerificationError::Io(format!(
+                "güvenli dosya yazılamadı; temizlik başarısız: {cleanup_error}"
+            ))
+        })?;
+        return Err(VerificationError::Io("güvenli dosya yazılamadı".into()));
+    }
+    let opened = file
+        .metadata()
+        .map_err(|_| VerificationError::Io("güvenli dosya doğrulanamadı".into()))?;
+    if !opened.is_file()
+        || opened.nlink() != 1
+        || opened.uid() != current_uid()
+        || (opened.mode() & 0o777) != FILE_MODE
+    {
+        cleanup.cleanup_now().map_err(|cleanup_error| {
+            VerificationError::Io(format!(
+                "hedef düzenli tek bağlantılı dosya değil; temizlik başarısız: {cleanup_error}"
+            ))
+        })?;
+        return Err(VerificationError::Security(
+            "hedef düzenli tek bağlantılı dosya değil".into(),
+        ));
+    }
+    Ok(ExclusiveFile { file, cleanup })
+}
+
+#[cfg(test)]
+pub(crate) fn write_exclusive_private_file(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<ExclusiveFile, VerificationError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| VerificationError::Security("dosya dizini yok".into()))?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| VerificationError::Security("dosya adı yok".into()))?;
+    let dir = open_dir_nofollow(parent)?;
+    write_exclusive_at(&dir, name, bytes)
+}
+
 pub(crate) struct OwnedCleanup {
-    owned: Option<OwnedPath>,
+    dir: File,
+    name: CString,
+    dev: u64,
+    ino: u64,
+    armed: bool,
 }
 
 impl OwnedCleanup {
-    pub(crate) fn from_created(path: &Path, file: &File) -> Result<Self, VerificationError> {
-        Ok(Self {
-            owned: Some(OwnedPath::from_file(path, file)?),
-        })
-    }
-
     pub(crate) fn cleanup_now(&mut self) -> Result<(), VerificationError> {
-        if let Some(owned) = self.owned.take() {
-            if let Err(error) = owned.unlink_if_owned() {
-                self.owned = Some(owned);
-                return Err(error);
-            }
+        if !self.armed {
+            return Ok(());
         }
+        unlink_if_owned(&self.dir, &self.name, self.dev, self.ino)?;
+        self.armed = false;
         Ok(())
     }
 
     pub(crate) fn disarm(&mut self) {
-        self.owned = None;
+        self.armed = false;
     }
 }
 
@@ -653,6 +1022,54 @@ impl Drop for OwnedCleanup {
     fn drop(&mut self) {
         let _ = self.cleanup_now();
     }
+}
+
+fn unlink_if_owned(
+    dir: &File,
+    name: &CString,
+    dev: u64,
+    ino: u64,
+) -> Result<(), VerificationError> {
+    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    let rc = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(());
+        }
+        return Err(VerificationError::Io(
+            "GUI dosya kimliği temizlik sırasında okunamadı".into(),
+        ));
+    }
+    if (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+        return Err(VerificationError::Security(
+            "temizlik symlink girdiyi reddetti".into(),
+        ));
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(VerificationError::Security(
+            "temizlik düzenli olmayan girdiyi reddetti".into(),
+        ));
+    }
+    if stat.st_dev != dev || stat.st_ino != ino {
+        return Ok(());
+    }
+    let unlinked = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+    if unlinked != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(());
+        }
+        return Err(VerificationError::Io("GUI dosyası temizlenemedi".into()));
+    }
+    Ok(())
 }
 
 impl Drop for ExclusiveFile {
@@ -699,114 +1116,50 @@ pub(crate) fn validate_observation_id(observation_id: &str) -> Result<(), Verifi
     }
 }
 
-pub(crate) fn expected_capture_path(screenshot_dir: &Path, observation_id: &str) -> PathBuf {
-    screenshot_dir.join(format!("{observation_id}.capture.png"))
+pub(crate) fn expected_capture_path(workspace_dir: &Path) -> PathBuf {
+    workspace_dir.join(GUI_CAPTURE_NAME)
 }
 
 pub(crate) fn validate_helper_capture_path(
-    screenshot_dir: &Path,
+    workspace_dir: &Path,
     observation_id: &str,
     reported: &Path,
 ) -> Result<(), VerificationError> {
     validate_observation_id(observation_id)?;
-    let expected = expected_capture_path(screenshot_dir, observation_id);
+    if workspace_dir.file_name().and_then(|name| name.to_str()) != Some(observation_id) {
+        return Err(VerificationError::Security(
+            "helper çalışma dizini observation kimliğiyle eşleşmiyor".into(),
+        ));
+    }
+    let expected = expected_capture_path(workspace_dir);
     let reported_name = reported.file_name().and_then(|name| name.to_str());
-    let expected_name = expected.file_name().and_then(|name| name.to_str());
-    if reported_name != expected_name {
+    if reported_name != Some(GUI_CAPTURE_NAME) {
         return Err(VerificationError::Security(
             "helper screenshot yolu observation kimliğiyle eşleşmiyor".into(),
         ));
     }
-    let scope = screenshot_dir
-        .canonicalize()
-        .map_err(|_| VerificationError::Io("GUI gözlem dizini doğrulanamadı".into()))?;
-    let reported_canon = reported
-        .canonicalize()
-        .map_err(|_| VerificationError::Security("helper screenshot yolu geçersiz".into()))?;
-    let expected_canon = expected
-        .canonicalize()
-        .map_err(|_| VerificationError::Security("beklenen screenshot dosyası yok".into()))?;
-    if reported_canon != expected_canon || !reported_canon.starts_with(&scope) {
+    let parent = open_verified_private_dir(
+        workspace_dir
+            .parent()
+            .ok_or_else(|| VerificationError::Security("observation üst dizini yok".into()))?,
+    )?;
+    let workspace = open_child_private_dir(&parent, observation_id)?;
+    let named = fstatat_nofollow(workspace.as_raw_fd(), GUI_CAPTURE_NAME)?;
+    if (named.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(VerificationError::Security(
-            "helper screenshot yolu collector dizini dışında".into(),
+            "beklenen screenshot dosyası yok".into(),
         ));
     }
+    let _ = expected;
     Ok(())
-}
-
-pub(crate) fn write_exclusive_private_file(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<ExclusiveFile, VerificationError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc_o_nofollow())
-        .open(path)
-        .map_err(|err| {
-            if err.raw_os_error() == Some(libc::EEXIST) || err.raw_os_error() == Some(libc::ELOOP) {
-                VerificationError::Security("hedef dosya zaten var veya symlink".into())
-            } else {
-                VerificationError::Io("güvenli dosya oluşturulamadı".into())
-            }
-        })?;
-    let mut cleanup = OwnedCleanup::from_created(path, &file)?;
-    if let Err(_err) = force_private_mode(&file)
-        .and_then(|_| {
-            file.write_all(bytes)
-                .map_err(|_| VerificationError::Io("güvenli dosya yazılamadı".into()))
-        })
-        .and_then(|_| {
-            file.sync_all()
-                .map_err(|_| VerificationError::Io("güvenli dosya yazılamadı".into()))
-        })
-    {
-        cleanup.cleanup_now().map_err(|cleanup_error| {
-            VerificationError::Io(format!(
-                "güvenli dosya yazılamadı; temizlik başarısız: {cleanup_error}"
-            ))
-        })?;
-        return Err(VerificationError::Io("güvenli dosya yazılamadı".into()));
-    }
-    let opened = file
-        .metadata()
-        .map_err(|_| VerificationError::Io("güvenli dosya doğrulanamadı".into()))?;
-    if !opened.is_file() || opened.nlink() != 1 {
-        cleanup.cleanup_now().map_err(|cleanup_error| {
-            VerificationError::Io(format!(
-                "hedef düzenli tek bağlantılı dosya değil; temizlik başarısız: {cleanup_error}"
-            ))
-        })?;
-        return Err(VerificationError::Security(
-            "hedef düzenli tek bağlantılı dosya değil".into(),
-        ));
-    }
-    Ok(ExclusiveFile { file, cleanup })
-}
-
-fn force_private_mode(file: &File) -> Result<(), VerificationError> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut permissions = file
-        .metadata()
-        .map_err(|_| VerificationError::Io("güvenli dosya doğrulanamadı".into()))?
-        .permissions();
-    permissions.set_mode(0o600);
-    file.set_permissions(permissions)
-        .map_err(|_| VerificationError::Io("güvenli dosya izni ayarlanamadı".into()))
 }
 
 fn keep_fd_inheritable(file: &File) -> Result<(), VerificationError> {
     let fd = file.as_raw_fd();
-    // SAFETY: fd is an open File owned by this process; F_GETFD/F_SETFD do not
-    // close the descriptor and only adjust close-on-exec.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
         return Err(VerificationError::Io("helper fd okunamadı".into()));
     }
-    // SAFETY: same open File; clearing FD_CLOEXEC is required so the child can
-    // execute /proc/self/fd/N without reopening the helper path.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
         return Err(VerificationError::Io("helper fd hazırlanamadı".into()));
     }
@@ -815,12 +1168,10 @@ fn keep_fd_inheritable(file: &File) -> Result<(), VerificationError> {
 
 fn restore_fd_cloexec(file: &File) -> Result<(), VerificationError> {
     let fd = file.as_raw_fd();
-    // SAFETY: fd is an open File owned by this process.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
         return Err(VerificationError::Io("helper fd okunamadı".into()));
     }
-    // SAFETY: restore FD_CLOEXEC after the child inherited the descriptor.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
         return Err(VerificationError::Io("helper fd kapatılamadı".into()));
     }
@@ -855,11 +1206,29 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
+        let mut permissions = fs::metadata(&dir).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&dir, permissions).unwrap();
         dir
     }
 
     fn file_hash(path: &Path) -> String {
         sha256_hex(&fs::read(path).unwrap())
+    }
+
+    fn gui_parent(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        let evidence = root.join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        let mut permissions = fs::metadata(&evidence).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&evidence, permissions).unwrap();
+        let gui = evidence.join("gui");
+        fs::create_dir(&gui).unwrap();
+        let mut permissions = fs::metadata(&gui).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&gui, permissions).unwrap();
+        gui
     }
 
     #[test]
@@ -968,16 +1337,20 @@ mod tests {
 
     #[test]
     fn helper_capture_path_must_match_observation_id() {
-        let dir = temp_dir("capture-path");
+        let gui = gui_parent("capture-path");
         let observation_id = "gui-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-        let expected = expected_capture_path(&dir, observation_id);
-        fs::write(&expected, b"png").unwrap();
-        validate_helper_capture_path(&dir, observation_id, &expected).unwrap();
-        let other = dir.join("gui-ffffffffffffffffffffffffffffffff.capture.png");
-        fs::write(&other, b"other").unwrap();
-        let err = validate_helper_capture_path(&dir, observation_id, &other).unwrap_err();
+        let mut workspace = ObservationWorkspace::create(&gui, observation_id).unwrap();
+        let expected = expected_capture_path(workspace.path());
+        let mut created = workspace
+            .create_private_file(GUI_CAPTURE_NAME, b"png")
+            .unwrap();
+        created.disarm();
+        validate_helper_capture_path(workspace.path(), observation_id, &expected).unwrap();
+        let other = workspace.path().join("other.capture.png");
+        let err =
+            validate_helper_capture_path(workspace.path(), observation_id, &other).unwrap_err();
         assert!(matches!(err, VerificationError::Security(_)));
-        assert_eq!(file_hash(&other), sha256_hex(b"other"));
+        workspace.cleanup_all().unwrap();
     }
 
     #[test]
@@ -1011,5 +1384,117 @@ mod tests {
         fs::set_permissions(&dir, restore).unwrap();
         created.cleanup_now().unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn observation_workspace_is_exclusive_and_private() {
+        let gui = gui_parent("workspace-excl");
+        let observation_id = "gui-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut workspace = ObservationWorkspace::create(&gui, observation_id).unwrap();
+        let meta = fs::symlink_metadata(workspace.path()).unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert_eq!(meta.uid(), current_uid());
+        let err = ObservationWorkspace::create(&gui, observation_id).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        workspace.cleanup_all().unwrap();
+        assert!(!workspace.path().exists());
+        workspace.cleanup_all().unwrap();
+    }
+
+    #[test]
+    fn preexisting_observation_directory_is_not_overwritten() {
+        let gui = gui_parent("workspace-exists");
+        let observation_id = "gui-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let existing = gui.join(observation_id);
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("keep.txt"), b"preexisting-dir").unwrap();
+        let before = file_hash(&existing.join("keep.txt"));
+        let err = ObservationWorkspace::create(&gui, observation_id).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert_eq!(file_hash(&existing.join("keep.txt")), before);
+        assert_eq!(
+            fs::read(existing.join("keep.txt")).unwrap(),
+            b"preexisting-dir"
+        );
+    }
+
+    #[test]
+    fn symlink_observation_directory_is_rejected() {
+        let gui = gui_parent("workspace-symlink");
+        let observation_id = "gui-cccccccccccccccccccccccccccccccc";
+        let victim = gui.join("victim-dir");
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("keep.txt"), b"symlink-target-dir").unwrap();
+        let before = file_hash(&victim.join("keep.txt"));
+        symlink(&victim, gui.join(observation_id)).unwrap();
+        let err = ObservationWorkspace::create(&gui, observation_id).unwrap_err();
+        assert!(matches!(err, VerificationError::Security(_)));
+        assert!(fs::symlink_metadata(gui.join(observation_id))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(file_hash(&victim.join("keep.txt")), before);
+    }
+
+    #[test]
+    fn capture_file_mode_is_0600() {
+        let gui = gui_parent("capture-mode");
+        let observation_id = "gui-dddddddddddddddddddddddddddddddd";
+        let mut workspace = ObservationWorkspace::create(&gui, observation_id).unwrap();
+        let mut capture = workspace
+            .create_private_file(GUI_CAPTURE_NAME, b"")
+            .unwrap();
+        let mode = fs::metadata(workspace.path().join(GUI_CAPTURE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        capture.cleanup_now().unwrap();
+        workspace.cleanup_all().unwrap();
+    }
+
+    #[test]
+    fn cleanup_refuses_replaced_symlink_directory() {
+        let gui = gui_parent("workspace-replaced");
+        let observation_id = "gui-ffffffffffffffffffffffffffffffff";
+        let mut workspace = ObservationWorkspace::create(&gui, observation_id).unwrap();
+        let path = workspace.path().to_path_buf();
+        fs::remove_dir(&path).unwrap();
+        let victim = gui.join("replaced-victim");
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("keep.txt"), b"do-not-touch").unwrap();
+        symlink(&victim, &path).unwrap();
+        let err = workspace.cleanup_all().unwrap_err();
+        assert!(matches!(
+            err,
+            VerificationError::Security(_) | VerificationError::Io(_)
+        ));
+        assert_eq!(fs::read(victim.join("keep.txt")).unwrap(), b"do-not-touch");
+        workspace.keep();
+    }
+
+    #[test]
+    fn shared_dir_fstatat_unlinkat_can_delete_replaced_entry() {
+        let dir = temp_dir("toctou-shared");
+        let mut permissions = fs::metadata(&dir).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&dir, permissions).unwrap();
+        let path = dir.join("shared.bin");
+        fs::write(&path, b"owned").unwrap();
+        let owned = fs::metadata(&path).unwrap();
+        let dir_file = open_dir_nofollow(&dir).unwrap();
+        let named = fstatat_nofollow(dir_file.as_raw_fd(), "shared.bin").unwrap();
+        assert_eq!(named.st_ino, owned.ino());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        let name = c_name("shared.bin").unwrap();
+        let rc = unsafe { libc::unlinkat(dir_file.as_raw_fd(), name.as_ptr(), 0) };
+        assert_eq!(rc, 0);
+        assert!(
+            !path.exists(),
+            "paylaşılan dizinde fstatat sonrası unlinkat yarışı replacement dosyayı silebilir"
+        );
     }
 }

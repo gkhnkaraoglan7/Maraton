@@ -175,7 +175,7 @@ Durum: `implemented`.
 
 ## GUI gözlem dosya güvenliği
 
-Salt okunur GUI collector Linux üzerinde exclusive-create, `O_NOFOLLOW`, `0600`, descriptor yazımı ve inode eşleşmeli `unlinkat` kullanır. Önceden var olan capture dosyası veya symlink hata temizliğinde silinmez. Helper başka sürecin dosyasını `path.unlink()` ile silemez. Cleanup hatası `evidence_cleanup_failed` audit kaydına yazılır. Bu yol Computer Use değildir; mouse ve klavye Faz 12'dedir.
+Salt okunur GUI collector her observation için collector UID'sine ait `0700` çalışma dizini oluşturur. Capture ve helper dosyaları bu dizinde `openat`/`O_EXCL`/`O_NOFOLLOW`/`0600` ile tutulur. Helper capture'ı açık descriptor üzerinden yazar; path ile oluşturmaz veya silmez. Paylaşılan dizinde `fstatat` + `unlinkat` atomik kabul edilmez. Farklı UID süreçleri `0700` dizine giremez. Aynı UID süreçleri aynı filesystem yetkisine sahiptir; bu yol aynı UID saldırılarına karşı koruma iddia etmez. Cleanup hatası `evidence_cleanup_failed` audit kaydına yazılır. Bu yol Computer Use değildir; mouse ve klavye Faz 12'dedir.
 
 ## Bellek güvenliği
 

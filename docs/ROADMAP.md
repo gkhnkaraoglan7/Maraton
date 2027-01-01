@@ -70,7 +70,7 @@ Bu fazda canlı collector durumu:
 - File Evidence Collector: geliştirme kapsamında dosya varlığı, okuma, boyut, SHA-256 ve path scope kontrolü.
 - Process/Command: gerçek `terminal.run` yürütmesinden mühürlü makbuz ve Command Evidence üretilebilir; dış çağıranın verdiği komut çıktısı güvenilir kanıt sayılmaz; shell komutu çalıştırılmaz. Faz 8 kapanışı yoktur.
 - Browser: gerçek Firefox/WebDriver sayfa gözleminden mühürlü makbuz ve Browser Evidence üretilebilir; navigation tek başına kanıt sayılmaz; model URL iddiası kanıt değildir. Faz 8 kapanışı yoktur.
-- GUI: salt okunur gözlem collector'ı pencere durumu ve screenshot kanıtı üretir; mouse/klavye/ekran kontrolü yoktur. Capture dosyası collector descriptor'ı ve inode kimliğiyle sahiplenilir; önceden var olan dosya veya symlink hata temizliğinde silinmez. Faz 8 kapanışı ve `live_verified` işareti yoktur.
+- GUI: salt okunur gözlem collector'ı pencere durumu ve screenshot kanıtı üretir; mouse/klavye/ekran kontrolü yoktur. Her observation `0700` çalışma dizininde tutulur; capture collector descriptor'ı üzerinden yazılır. Önceden var olan dizin, dosya veya symlink hata temizliğinde silinmez. Farklı UID koruması dizin iznine dayanır; aynı UID sınırı belgelenmiştir. Faz 8 kapanışı ve `live_verified` işareti yoktur.
 - GUI test ayrımı: birim/bütünleşme testleri GUI oturumu istemez. Canlı GUI testi varsayılan `cargo test` içinde `ignored` / `SKIPPED` kalır; GNOME/Wayland canlı doğrulaması `MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored` ile çalışır. Atlanmış canlı test başarılı canlı doğrulama sayılmaz.
 - CLI doğrulama testleri geçici loopback port ve `MARATON_MODELS_CONFIG` kullanır. Üretim uç noktası `http://127.0.0.1:8080/v1` değişmez.
 

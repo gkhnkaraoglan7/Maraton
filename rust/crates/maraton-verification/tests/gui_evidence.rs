@@ -61,6 +61,25 @@ fn helper_module_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("helpers/gui_observe.py")
 }
 
+fn prepare_private_gui_dir(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let evidence = root.join("evidence");
+    fs::create_dir_all(&evidence).unwrap();
+    let mut permissions = fs::metadata(&evidence).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&evidence, permissions).unwrap();
+    let gui_dir = evidence.join("gui");
+    fs::create_dir_all(&gui_dir).unwrap();
+    let mut permissions = fs::metadata(&gui_dir).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&gui_dir, permissions).unwrap();
+    gui_dir
+}
+
+fn observation_workspace(gui_dir: &Path, observation_id: &str) -> PathBuf {
+    gui_dir.join(observation_id)
+}
+
 fn engine_with(root: &Path, observer: FakeGuiObserver) -> VerificationEngine {
     VerificationEngine::open_with_gui_observer(root, Arc::new(observer)).unwrap()
 }
@@ -431,13 +450,6 @@ fn helper_create_failure_leaves_no_orphan_receipt_or_evidence() {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with("observe_helper") || name.ends_with(".png")
-                    })
-            })
             .collect();
         assert!(
             leftovers.is_empty(),
@@ -475,7 +487,6 @@ fn screenshot_write_failure_leaves_no_orphan_receipt_or_evidence() {
         .unwrap()
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
         .collect();
     assert!(
         leftovers.is_empty(),
@@ -691,30 +702,32 @@ fn computer_use_is_not_part_of_gui_collector_phase() {
 }
 
 #[test]
+fn helper_has_no_path_based_capture_create_or_unlink() {
+    let source = fs::read_to_string(helper_module_path()).unwrap();
+    assert!(!source.contains("def write_exclusive"));
+    assert!(!source.contains("def unlink_owned"));
+    assert!(!source.contains("dest.mkdir"));
+    assert!(source.contains("def write_inherited_capture"));
+}
+
+#[test]
 fn preexisting_capture_file_hash_is_unchanged() {
     let root = temp_root("capture-exists");
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
+    let gui_dir = prepare_private_gui_dir(&root);
     let observation_id = "gui-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&workspace).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&workspace).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&workspace, permissions).unwrap();
+    let capture = workspace.join("capture.png");
     fs::write(&capture, b"original-capture-bytes").unwrap();
     let before = sha256_hex(&fs::read(&capture).unwrap());
-    let output = Command::new("/usr/bin/python3")
-        .arg("-c")
-        .arg(
-            r#"
-import importlib.util, pathlib, sys
-spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.write_exclusive(pathlib.Path(sys.argv[2]), b"forged-capture")
-"#,
-        )
-        .arg(helper_module_path())
-        .arg(&capture)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
     assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
     assert_eq!(fs::read(&capture).unwrap(), b"original-capture-bytes");
 }
@@ -722,33 +735,20 @@ mod.write_exclusive(pathlib.Path(sys.argv[2]), b"forged-capture")
 #[test]
 fn capture_symlink_target_hash_is_unchanged() {
     let root = temp_root("capture-symlink");
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
+    let gui_dir = prepare_private_gui_dir(&root);
     let victim = root.join("victim.bin");
     fs::write(&victim, b"original-symlink-target").unwrap();
     let before = sha256_hex(&fs::read(&victim).unwrap());
     let observation_id = "gui-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
-    std::os::unix::fs::symlink(&victim, &capture).unwrap();
-    let output = Command::new("/usr/bin/python3")
-        .arg("-c")
-        .arg(
-            r#"
-import importlib.util, pathlib, sys
-spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.write_exclusive(pathlib.Path(sys.argv[2]), b"forged-capture")
-"#,
-        )
-        .arg(helper_module_path())
-        .arg(&capture)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    std::os::unix::fs::symlink(&victim, &workspace).unwrap();
+    let mut engine =
+        VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.force_gui_observation_id(observation_id);
+    assert!(engine.collect_gui("task-gui").is_err());
     assert_eq!(sha256_hex(&fs::read(&victim).unwrap()), before);
     assert_eq!(fs::read(&victim).unwrap(), b"original-symlink-target");
-    assert!(fs::symlink_metadata(&capture)
+    assert!(fs::symlink_metadata(&workspace)
         .unwrap()
         .file_type()
         .is_symlink());
@@ -836,54 +836,26 @@ fn failed_concurrent_collector_does_not_remove_successful_screenshot() {
 #[test]
 fn concurrent_capture_cleanup_does_not_delete_other_observation_file() {
     let root = temp_root("capture-isolation");
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
-    let id_a = "gui-cccccccccccccccccccccccccccccccc";
-    let id_b = "gui-dddddddddddddddddddddddddddddddd";
-    let path_a = gui_dir.join(format!("{id_a}.capture.png"));
-    let path_b = gui_dir.join(format!("{id_b}.capture.png"));
-    let script = r#"
-import importlib.util, pathlib, sys
-spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.write_exclusive(pathlib.Path(sys.argv[2]), sys.argv[3].encode())
-"#;
-    let helper = helper_module_path();
-    let handle_a = {
-        let helper = helper.clone();
-        let path_a = path_a.clone();
-        thread::spawn(move || {
-            Command::new("/usr/bin/python3")
-                .arg("-c")
-                .arg(script)
-                .arg(helper)
-                .arg(path_a)
-                .arg("capture-a")
-                .status()
-                .unwrap()
-        })
-    };
-    let handle_b = {
-        let helper = helper.clone();
-        let path_b = path_b.clone();
-        thread::spawn(move || {
-            Command::new("/usr/bin/python3")
-                .arg("-c")
-                .arg(script)
-                .arg(helper)
-                .arg(path_b)
-                .arg("capture-b")
-                .status()
-                .unwrap()
-        })
-    };
-    assert!(handle_a.join().unwrap().success());
-    assert!(handle_b.join().unwrap().success());
+    let png_a = png_with_trailer(6);
+    let png_b = png_with_trailer(7);
+    let mut engine_a = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Window A", &png_a)),
+    );
+    let mut engine_b = engine_with(
+        &root,
+        FakeGuiObserver::ready(observation_with_png("Window B", &png_b)),
+    );
+    let kept_a = engine_a.collect_gui("task-a").unwrap();
+    let kept_b = engine_b.collect_gui("task-b").unwrap();
+    let path_a = root.join(kept_a.content_ref.clone().unwrap());
+    let path_b = root.join(kept_b.content_ref.clone().unwrap());
     let hash_b = sha256_hex(&fs::read(&path_b).unwrap());
-    fs::remove_file(&path_a).unwrap();
+    let mut engine_fail = engine_with(&root, FakeGuiObserver::failing("temizlik denemesi"));
+    assert!(engine_fail.collect_gui("task-fail").is_err());
     assert_eq!(sha256_hex(&fs::read(&path_b).unwrap()), hash_b);
-    assert_eq!(fs::read(&path_b).unwrap(), b"capture-b");
+    assert_eq!(fs::read(&path_a).unwrap(), png_a);
+    assert_eq!(fs::read(&path_b).unwrap(), png_b);
 }
 
 #[test]
@@ -906,11 +878,12 @@ fn final_gui_audit_failure_rolls_back_only_that_observation() {
     assert!(engine.collect_gui("task-fail").is_err());
     assert!(kept_path.is_file());
     assert_eq!(sha256_hex(&fs::read(&kept_path).unwrap()), kept_hash);
+    let kept_dir = kept_path.parent().unwrap().to_path_buf();
     let leftovers: Vec<_> = fs::read_dir(root.join("evidence").join("gui"))
         .unwrap()
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path != &kept_path)
+        .filter(|path| path != &kept_dir)
         .collect();
     assert!(
         leftovers.is_empty(),
@@ -952,9 +925,14 @@ fn final_gui_audit_failure_rolls_back_only_that_observation() {
 fn helper_engine_preexisting_capture_file_is_preserved() {
     let root = temp_root("engine-capture-exists");
     let observation_id = "gui-11111111111111111111111111111111";
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    let gui_dir = prepare_private_gui_dir(&root);
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&workspace).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&workspace).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&workspace, permissions).unwrap();
+    let capture = workspace.join("capture.png");
     fs::write(&capture, b"preexisting-capture-bytes").unwrap();
     let before = sha256_hex(&fs::read(&capture).unwrap());
     let mut engine =
@@ -975,18 +953,17 @@ fn helper_engine_preexisting_capture_file_is_preserved() {
 fn helper_engine_preexisting_capture_symlink_is_preserved() {
     let root = temp_root("engine-capture-symlink");
     let observation_id = "gui-22222222222222222222222222222222";
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
+    let gui_dir = prepare_private_gui_dir(&root);
     let victim = root.join("victim-capture.bin");
     fs::write(&victim, b"symlink-target-bytes").unwrap();
     let before = sha256_hex(&fs::read(&victim).unwrap());
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
-    std::os::unix::fs::symlink(&victim, &capture).unwrap();
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    std::os::unix::fs::symlink(&victim, &workspace).unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
-    assert!(fs::symlink_metadata(&capture)
+    assert!(fs::symlink_metadata(&workspace)
         .unwrap()
         .file_type()
         .is_symlink());
@@ -996,42 +973,44 @@ fn helper_engine_preexisting_capture_symlink_is_preserved() {
 }
 
 #[test]
-fn helper_write_failure_cleans_only_created_inode() {
+fn helper_write_failure_does_not_unlink_replacement() {
+    use std::os::unix::fs::PermissionsExt;
     let root = temp_root("helper-write-inode");
     let target = root.join("owned-write.bin");
-    let replacement = root.join("replacement.bin");
-    fs::write(&replacement, b"replacement-inode-bytes").unwrap();
-    let before = sha256_hex(&fs::read(&replacement).unwrap());
-    let _output = Command::new("/usr/bin/python3")
+    fs::write(&target, b"replacement-inode-bytes").unwrap();
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_mode(0o600);
+    fs::set_permissions(&target, permissions).unwrap();
+    let output = Command::new("/usr/bin/python3")
         .arg("-c")
         .arg(
             r#"
-import importlib.util, os, pathlib, sys
+import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-path = pathlib.Path(sys.argv[2])
-replacement = pathlib.Path(sys.argv[3])
-real_write = os.write
 def boom(fd, data):
-    os.replace(replacement, path)
     raise OSError("injected write failure")
 os.write = boom
+fd = os.open(sys.argv[2], os.O_RDWR)
 try:
-    mod.write_exclusive(path, b"created-by-helper")
-except SystemExit:
-    pass
-os.write = real_write
+    mod.write_inherited_capture(f"/proc/self/fd/{fd}", b"created-by-helper")
+except SystemExit as exc:
+    raise SystemExit(exc.code or 2)
+finally:
+    os.close(fd)
 "#,
         )
         .arg(helper_module_path())
         .arg(&target)
-        .arg(&replacement)
         .output()
         .unwrap();
-    assert!(target.is_file());
-    assert_eq!(sha256_hex(&fs::read(&target).unwrap()), before);
-    assert_eq!(fs::read(&target).unwrap(), b"replacement-inode-bytes");
+    assert!(
+        !output.status.success(),
+        "helper yazma hatası başarısız olmalı: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(target.is_file(), "helper yazma hatası dosyayı silmemeli");
 }
 
 #[test]
@@ -1050,7 +1029,6 @@ fn gui_rollback_failure_is_not_silenced() {
             entries
                 .filter_map(|entry| entry.ok())
                 .map(|entry| entry.path())
-                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
                 .collect()
         })
         .unwrap_or_default();
@@ -1086,9 +1064,14 @@ fn live_engine_preexisting_capture_file_is_preserved() {
     );
     let root = temp_root("live-capture-exists");
     let observation_id = "gui-33333333333333333333333333333333";
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    let gui_dir = prepare_private_gui_dir(&root);
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&workspace).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&workspace).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&workspace, permissions).unwrap();
+    let capture = workspace.join("capture.png");
     fs::write(&capture, b"live-preexisting-capture-bytes").unwrap();
     let before = sha256_hex(&fs::read(&capture).unwrap());
     let mut engine =
@@ -1117,19 +1100,18 @@ fn live_engine_preexisting_capture_symlink_is_preserved() {
     );
     let root = temp_root("live-capture-symlink");
     let observation_id = "gui-44444444444444444444444444444444";
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
+    let gui_dir = prepare_private_gui_dir(&root);
     let victim = root.join("live-victim-capture.bin");
     fs::write(&victim, b"live-symlink-target-bytes").unwrap();
     let before = sha256_hex(&fs::read(&victim).unwrap());
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
-    std::os::unix::fs::symlink(&victim, &capture).unwrap();
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    std::os::unix::fs::symlink(&victim, &workspace).unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(LiveGuiObserver::new()))
             .unwrap();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
-    assert!(fs::symlink_metadata(&capture)
+    assert!(fs::symlink_metadata(&workspace)
         .unwrap()
         .file_type()
         .is_symlink());
@@ -1141,14 +1123,24 @@ fn live_engine_preexisting_capture_symlink_is_preserved() {
 #[test]
 fn concurrent_foreign_capture_file_is_preserved() {
     let root = temp_root("foreign-capture");
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
+    let gui_dir = prepare_private_gui_dir(&root);
     let foreign_id = "gui-55555555555555555555555555555555";
-    let foreign = gui_dir.join(format!("{foreign_id}.capture.png"));
+    let foreign_dir = observation_workspace(&gui_dir, foreign_id);
+    fs::create_dir(&foreign_dir).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&foreign_dir).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&foreign_dir, permissions).unwrap();
+    let foreign = foreign_dir.join("capture.png");
     fs::write(&foreign, b"foreign-process-capture").unwrap();
     let before = sha256_hex(&fs::read(&foreign).unwrap());
     let observation_id = "gui-66666666666666666666666666666666";
-    let owned = gui_dir.join(format!("{observation_id}.capture.png"));
+    let owned_dir = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&owned_dir).unwrap();
+    let mut permissions = fs::metadata(&owned_dir).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&owned_dir, permissions).unwrap();
+    let owned = owned_dir.join("capture.png");
     fs::write(&owned, b"owned-preexisting").unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
@@ -1162,27 +1154,33 @@ fn concurrent_foreign_capture_file_is_preserved() {
 #[test]
 fn other_process_exclusive_create_keeps_existing_capture() {
     let root = temp_root("other-process-create");
-    let gui_dir = root.join("evidence").join("gui");
-    fs::create_dir_all(&gui_dir).unwrap();
+    let gui_dir = prepare_private_gui_dir(&root);
     let observation_id = "gui-77777777777777777777777777777777";
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&workspace).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&workspace).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&workspace, permissions).unwrap();
+    let capture = workspace.join("capture.png");
     fs::write(&capture, b"first-process-bytes").unwrap();
     let before = sha256_hex(&fs::read(&capture).unwrap());
-    let helper = helper_module_path();
     let capture_clone = capture.clone();
     let handle = thread::spawn(move || {
         Command::new("/usr/bin/python3")
             .arg("-c")
             .arg(
                 r#"
-import importlib.util, pathlib, sys
-spec = importlib.util.spec_from_file_location("gui_observe", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.write_exclusive(pathlib.Path(sys.argv[2]), b"second-process-bytes")
+import os, sys
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(sys.argv[1], flags, 0o600)
+except OSError:
+    raise SystemExit(2)
+os.write(fd, b"second-process-bytes")
+os.close(fd)
 "#,
             )
-            .arg(helper)
             .arg(capture_clone)
             .status()
             .unwrap()
@@ -1237,7 +1235,13 @@ fn failed_helper_collect_does_not_remove_other_observation_screenshot() {
     let kept_hash = sha256_hex(&fs::read(&kept_path).unwrap());
     let observation_id = "gui-88888888888888888888888888888888";
     let gui_dir = root.join("evidence").join("gui");
-    let capture = gui_dir.join(format!("{observation_id}.capture.png"));
+    let workspace = observation_workspace(&gui_dir, observation_id);
+    fs::create_dir(&workspace).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&workspace).unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&workspace, permissions).unwrap();
+    let capture = workspace.join("capture.png");
     fs::write(&capture, b"preexisting-other-flow").unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
@@ -1251,4 +1255,108 @@ fn failed_helper_collect_does_not_remove_other_observation_screenshot() {
         sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
         1
     );
+}
+
+#[test]
+fn observation_workspace_mode_owner_and_capture_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("workspace-mode");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let workspace = screenshot.parent().unwrap();
+    let gui_dir = workspace.parent().unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let dir_meta = fs::symlink_metadata(workspace).unwrap();
+    assert!(dir_meta.is_dir());
+    assert!(!dir_meta.file_type().is_symlink());
+    assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+    assert_eq!(dir_meta.uid(), libc_uid());
+    let shot_meta = fs::metadata(&screenshot).unwrap();
+    assert_eq!(shot_meta.permissions().mode() & 0o777, 0o600);
+    let gui_meta = fs::metadata(gui_dir).unwrap();
+    assert_eq!(gui_meta.permissions().mode() & 0o777, 0o700);
+    assert_eq!(gui_meta.uid(), dir_meta.uid());
+}
+
+fn libc_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+#[test]
+fn other_uid_permission_bits_protect_observation_workspace() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("other-uid");
+    let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
+    let evidence = engine.collect_gui("task-gui").unwrap();
+    let screenshot = root.join(evidence.content_ref.clone().unwrap());
+    let workspace = screenshot.parent().unwrap().to_path_buf();
+    let before = sha256_hex(&fs::read(&screenshot).unwrap());
+    let meta = fs::metadata(&workspace).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    assert_eq!(meta.permissions().mode() & 0o077, 0);
+    let output = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg(
+            r#"
+import os, sys
+path = sys.argv[1]
+secret = sys.argv[2]
+mode = os.stat(path).st_mode & 0o777
+owner = os.stat(path).st_uid
+assert mode == 0o700
+assert owner == os.getuid()
+# POSIX: group/other have no access bits, so a different UID cannot list or replace entries.
+assert (mode & 0o077) == 0
+try:
+    os.setuid(65534)
+    switched = os.getuid() != owner
+except OSError:
+    switched = False
+if switched:
+    try:
+        os.listdir(path)
+        raise SystemExit(1)
+    except PermissionError:
+        pass
+    try:
+        os.rename(secret, secret + ".moved")
+        raise SystemExit(2)
+    except PermissionError:
+        pass
+print("permission-isolated")
+"#,
+        )
+        .arg(&workspace)
+        .arg(&screenshot)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "farklı UID izin kontrolü başarısız: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(sha256_hex(&fs::read(&screenshot).unwrap()), before);
+}
+
+#[test]
+fn cleanup_failure_does_not_verify() {
+    let root = temp_root("cleanup-no-verify");
+    let mut engine = engine_with(
+        &root,
+        FakeGuiObserver::failing("GUI capture temizlenemedi: observation dizini temizlenemedi"),
+    );
+    assert!(engine.collect_gui("task-gui").is_err());
+    let result = engine.verify(&VerificationRequest {
+        task_id: "task-gui".into(),
+        expected_result: "pencere".into(),
+        actual_result: "açıldı".into(),
+        evidence_ids: vec![],
+        rules: vec![VerificationRule::GuiState {
+            expected_window: "Maraton".into(),
+        }],
+    });
+    assert_ne!(result.status, VerificationStatus::Verified);
+    assert!(!result.verified_success);
 }

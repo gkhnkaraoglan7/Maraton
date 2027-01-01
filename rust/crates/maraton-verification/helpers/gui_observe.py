@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -13,6 +14,7 @@ from urllib.parse import unquote, urlparse
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 SCREENSHOT_LIMIT = 16 * 1024 * 1024
 OBSERVATION_ID_RE = re.compile(r"^gui-[0-9a-f]{32}$")
+CAPTURE_NAME = "capture.png"
 
 
 def fail(message: str) -> None:
@@ -96,7 +98,7 @@ def stat_is_reg(meta: os.stat_result) -> bool:
     return (meta.st_mode & 0o170000) == 0o100000
 
 
-def read_nofollow(path: Path) -> bytes:
+def read_nofollow(path: Path) -> tuple[bytes, os.stat_result]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path, flags)
@@ -123,72 +125,28 @@ def read_nofollow(path: Path) -> bytes:
         fail("screenshot boyut sınırını aşıyor")
     if data[:8] != PNG_MAGIC:
         fail("screenshot PNG değil")
-    return data
+    return data, meta
 
 
-def capture_name(observation_id: str) -> str:
+def require_observation_id(observation_id: str) -> None:
     if not OBSERVATION_ID_RE.fullmatch(observation_id):
         fail("observation kimliği geçersiz")
-    return f"{observation_id}.capture.png"
 
 
-def unlink_owned(path: Path, fd: int) -> bool:
+def require_private_workspace(dest: Path) -> Path:
     try:
-        owned = os.fstat(fd)
+        meta = dest.lstat()
     except OSError:
-        return False
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-    dir_flags |= getattr(os, "O_NOFOLLOW", 0)
-    try:
-        dir_fd = os.open(path.parent, dir_flags)
-    except OSError:
-        return False
-    try:
-        current = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
-        if not stat_is_reg(current):
-            return True
-        if current.st_dev != owned.st_dev or current.st_ino != owned.st_ino:
-            return True
-        os.unlink(path.name, dir_fd=dir_fd)
-        return True
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(dir_fd)
-
-
-def write_exclusive(path: Path, data: bytes) -> None:
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    try:
-        fd = os.open(path, flags, 0o600)
-    except OSError:
-        fail("screenshot hedefi yazılamadı")
-    try:
-        written = 0
-        while written < len(data):
-            chunk = os.write(fd, data[written:])
-            if chunk <= 0:
-                raise OSError("short write")
-            written += chunk
-        os.fsync(fd)
-    except OSError:
-        cleaned = unlink_owned(path, fd)
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        if not cleaned:
-            fail("screenshot hedefi yazılamadı; temizlik başarısız")
-        fail("screenshot hedefi yazılamadı")
-    os.close(fd)
+        fail("observation çalışma dizini yok")
+    if stat.S_ISLNK(meta.st_mode) or dest.is_symlink():
+        fail("observation çalışma dizini symlink olamaz")
+    if not stat.S_ISDIR(meta.st_mode):
+        fail("observation çalışma dizini geçersiz")
+    if meta.st_uid != os.getuid():
+        fail("observation çalışma dizini sahibi geçersiz")
+    if (meta.st_mode & 0o777) != 0o700:
+        fail("observation çalışma dizini izni 0700 değil")
+    return dest
 
 
 def write_inherited_capture(fd_spec: str, data: bytes) -> None:
@@ -197,6 +155,8 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
     suffix = fd_spec.rsplit("/", 1)[-1]
     if not suffix.isdigit():
         fail("capture descriptor geçersiz")
+    if len(data) > SCREENSHOT_LIMIT:
+        fail("screenshot boyut sınırını aşıyor")
     flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(fd_spec, flags)
@@ -206,8 +166,10 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
         meta = os.fstat(fd)
         if not stat_is_reg(meta) or meta.st_nlink != 1:
             fail("capture düzenli tek bağlantılı dosya değil")
+        if meta.st_uid != os.getuid():
+            fail("capture sahibi geçersiz")
         if (meta.st_mode & 0o777) != 0o600:
-            os.fchmod(fd, 0o600)
+            fail("capture izni 0600 değil")
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)
         written = 0
@@ -217,10 +179,28 @@ def write_inherited_capture(fd_spec: str, data: bytes) -> None:
                 raise OSError("short write")
             written += chunk
         os.fsync(fd)
+        written_meta = os.fstat(fd)
+        if written_meta.st_size != len(data) or written_meta.st_nlink != 1:
+            fail("capture yazımı doğrulanamadı")
     except OSError:
         fail("screenshot hedefi yazılamadı")
     finally:
         os.close(fd)
+
+
+def unlink_portal_source_if_same(path: Path, owned: os.stat_result) -> None:
+    try:
+        current = path.lstat()
+    except OSError:
+        return
+    if not stat_is_reg(current) or path.is_symlink():
+        return
+    if current.st_dev != owned.st_dev or current.st_ino != owned.st_ino:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path:
@@ -231,11 +211,7 @@ def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path
     except Exception as exc:  # noqa: BLE001
         fail(f"portal screenshot bağımlılığı yok: {exc}")
 
-    if dest.is_symlink() or not dest.is_dir():
-        fail("screenshot hedef dizini geçersiz")
-    dest = dest.resolve()
-    if dest.is_symlink() or not dest.is_dir():
-        fail("screenshot hedef dizini geçersiz")
+    dest = require_private_workspace(dest)
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     portal = bus.get_object(
@@ -263,16 +239,14 @@ def capture_screenshot(dest: Path, observation_id: str, capture_fd: str) -> Path
     if response != 0 or not result.get("uri"):
         fail("portal screenshot başarısız")
     source = portal_source(str(result["uri"]))
-    data = read_nofollow(source)
+    data, source_meta = read_nofollow(source)
     write_inherited_capture(capture_fd, data)
     if source.parent.name in {"Resimler", "Pictures"} and source.name.startswith(
         "Screenshot"
     ):
-        try:
-            source.unlink(missing_ok=True)
-        except OSError:
-            pass
-    return dest / capture_name(observation_id)
+        unlink_portal_source_if_same(source, source_meta)
+    require_observation_id(observation_id)
+    return dest / CAPTURE_NAME
 
 
 def main() -> None:
@@ -281,10 +255,8 @@ def main() -> None:
     dest = Path(sys.argv[1])
     observation_id = sys.argv[2]
     capture_fd = sys.argv[3]
-    capture_name(observation_id)
-    dest.mkdir(parents=True, exist_ok=True)
-    if dest.is_symlink() or not dest.is_dir():
-        fail("hedef dizin geçersiz")
+    require_observation_id(observation_id)
+    dest = require_private_workspace(dest)
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         fail("GUI oturumu yok")
     focused, windows, elements = observe_windows()

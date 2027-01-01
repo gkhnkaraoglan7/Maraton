@@ -128,7 +128,7 @@ Birim ve bütünleşme testleri GUI oturumu gerektirmez. Canlı GUI collector te
 MARATON_GUI_LIVE=1 cargo test -p maraton-verification --test gui_live --offline -- --ignored --nocapture
 ```
 
-GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Capture sahipliği Linux descriptor/`dev`/`ino` temizliğine bağlıdır; önceden var olan dosya silinmez. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
+GUI oturumu yokken bu canlı test başarılı iddia edilmez. Oturum varken collector hatası testi düşürür. Her observation collector UID'sine ait `0700` çalışma dizininde tutulur; capture helper'a açık descriptor ile verilir. Farklı UID bu dizine giremez. Aynı UID süreçleri aynı yetkiye sahiptir. Önceden var olan dizin veya dosya silinmez. Bu ayrım Faz 8'i `accepted` veya `live_verified` yapmaz.
 
 ## Belgeler
 
