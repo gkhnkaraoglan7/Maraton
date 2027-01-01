@@ -8,7 +8,7 @@
 //!   using anonymous `memfd` descriptors (`0600`), creating no observation files on disk.
 //! - Authenticates IPC callers with `SO_PEERCRED` against an explicit UID allowlist.
 
-use crate::collector_ipc::peer_credentials;
+use crate::collector_ipc::{linger_rejected_ipc_connection, peer_credentials};
 use crate::error::VerificationError;
 use crate::gui::{
     gui_session_available, observe_via_memfd, session_id_hash, validate_observation,
@@ -150,7 +150,14 @@ impl GuiPortalBrokerClient {
         request: &BrokerRequest,
     ) -> Result<(BrokerResponse, Vec<u8>, u32), VerificationError> {
         let (mut stream, peer_uid) = self.connect()?;
-        write_frame(&mut stream, request, &[])?;
+        if let Err(write_err) = write_frame(&mut stream, request, &[]) {
+            if let Ok((BrokerResponse::Error { code, message }, _)) =
+                read_frame::<BrokerResponse>(&mut stream)
+            {
+                return Err(error_from_code(&code, &message));
+            }
+            return Err(write_err);
+        }
         let (response, payload): (BrokerResponse, Vec<u8>) = read_frame(&mut stream)?;
         if let BrokerResponse::Error { code, message } = &response {
             return Err(error_from_code(code, message));
@@ -296,6 +303,7 @@ where
             message: format!("yetkisiz portal broker istemci UID: {}", cred.uid),
         };
         let _ = write_frame(&mut stream, &resp, &[]);
+        linger_rejected_ipc_connection(stream);
         return Err(VerificationError::Security(format!(
             "yetkisiz portal broker istemci UID: {}",
             cred.uid

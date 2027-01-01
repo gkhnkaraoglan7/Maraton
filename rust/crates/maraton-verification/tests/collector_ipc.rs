@@ -5,13 +5,14 @@ use maraton_verification::{
 };
 use std::collections::HashSet;
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -140,6 +141,77 @@ fn collector_ipc_rejects_unauthorized_client_uid() {
     let client = GuiCollectorClient::for_testing(server.socket_path.clone(), None, false);
     let err = client.health().unwrap_err();
     assert!(matches!(err, VerificationError::Security(_)));
+}
+
+#[test]
+fn collector_ipc_unauthorized_uid_returns_security_when_client_write_is_delayed() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid().saturating_add(1));
+    let server = TestServer::start("unauth-uid-delay", allowed);
+    let client = GuiCollectorClient::for_testing(server.socket_path.clone(), None, false);
+
+    for round in 0..16 {
+        let mut stream = UnixStream::connect(&server.socket_path).unwrap();
+        thread::sleep(Duration::from_millis(25));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let write_result = (|| {
+            let header = br#"{"op":"health"}"#;
+            stream.write_all(&(header.len() as u32).to_be_bytes())?;
+            stream.write_all(header)?;
+            stream.write_all(&0u32.to_be_bytes())?;
+            stream.flush()
+        })();
+        assert!(
+            write_result.is_ok(),
+            "gecikmeli yetkisiz collector yazması bağlantı kapanışıyla düşmemeli (tur {round}): {write_result:?}"
+        );
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let len = u32::from_be_bytes(len_buf) as usize;
+        let mut header = vec![0u8; len];
+        stream.read_exact(&mut header).unwrap();
+        let mut plen_buf = [0u8; 4];
+        stream.read_exact(&mut plen_buf).unwrap();
+        let body = String::from_utf8(header).unwrap();
+        assert!(
+            body.contains("\"code\":\"security\"") || body.contains("yetkisiz"),
+            "gecikmeli yetkisiz collector istemcisi Security çerçevesi almalı (tur {round}): {body}"
+        );
+        drop(stream);
+        let err = client.health().unwrap_err();
+        assert!(
+            matches!(err, VerificationError::Security(_)),
+            "üretim collector istemcisi gecikmeli turdan sonra da Security dönmeli: {err}"
+        );
+    }
+}
+
+#[test]
+fn collector_ipc_held_unauthorized_connection_does_not_block_next_client() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid().saturating_add(1));
+    let server = TestServer::start("unauth-uid-hold", allowed);
+    let client = GuiCollectorClient::for_testing(server.socket_path.clone(), None, false);
+
+    let held = UnixStream::connect(&server.socket_path).unwrap();
+    thread::sleep(Duration::from_millis(25));
+    let started = Instant::now();
+    let err = client.health().unwrap_err();
+    let elapsed = started.elapsed();
+    drop(held);
+    assert!(
+        matches!(err, VerificationError::Security(_)),
+        "tutulan yetkisiz collector bağlantısı sonraki istemciye Security dönmeli: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "tutulan yetkisiz collector bağlantısı sonraki istemciyi drain süresince bekletmemeli: {elapsed:?}"
+    );
 }
 
 #[test]

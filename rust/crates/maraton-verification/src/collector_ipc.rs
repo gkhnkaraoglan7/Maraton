@@ -21,12 +21,20 @@ use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
+
+const REJECTED_IPC_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const REJECTED_IPC_DRAIN_LIMIT: usize = 32;
+static REJECTED_IPC_DRAINS: AtomicUsize = AtomicUsize::new(0);
 
 pub const GUI_COLLECTOR_PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_GUI_COLLECTOR_SOCKET: &str = "/run/maraton-gui-collector/collector.sock";
@@ -218,7 +226,14 @@ impl GuiCollectorClient {
         payload: &[u8],
     ) -> Result<(CollectorResponse, Vec<u8>, PeerCred), VerificationError> {
         let (mut stream, cred) = self.connect()?;
-        write_frame(&mut stream, request, payload)?;
+        if let Err(write_err) = write_frame(&mut stream, request, payload) {
+            if let Ok((CollectorResponse::Error { code, message }, _)) =
+                read_frame::<CollectorResponse>(&mut stream)
+            {
+                return Err(error_from_code(&code, &message));
+            }
+            return Err(write_err);
+        }
         let (response, resp_payload): (CollectorResponse, Vec<u8>) = read_frame(&mut stream)?;
         if let CollectorResponse::Error { code, message } = &response {
             return Err(error_from_code(code, message));
@@ -453,6 +468,7 @@ pub fn handle_client_connection(
             message: format!("yetkisiz istemci UID: {}", cred.uid),
         };
         let _ = write_frame(&mut stream, &resp, &[]);
+        linger_rejected_ipc_connection(stream);
         return Err(VerificationError::Security(format!(
             "yetkisiz istemci UID: {}",
             cred.uid
@@ -907,6 +923,54 @@ fn read_frame<T: for<'de> Deserialize<'de>>(
             .map_err(|err| VerificationError::Io(format!("IPC payload okunamadı: {err}")))?;
     }
     Ok((header, payload))
+}
+
+/// Keep a rejected IPC socket open until the client reads the error frame or the drain timeout.
+/// Drain runs off the accept loop so a held unauthorized connection cannot stall later clients.
+pub(crate) fn linger_rejected_ipc_connection(mut stream: UnixStream) {
+    let previous = REJECTED_IPC_DRAINS.fetch_add(1, Ordering::AcqRel);
+    if previous >= REJECTED_IPC_DRAIN_LIMIT {
+        REJECTED_IPC_DRAINS.fetch_sub(1, Ordering::AcqRel);
+        let _ = stream.flush();
+        let _ = stream.shutdown(Shutdown::Write);
+        return;
+    }
+    let slot = Arc::new(Mutex::new(Some(stream)));
+    let slot_for_thread = Arc::clone(&slot);
+    match thread::Builder::new()
+        .name("maraton-ipc-reject-drain".into())
+        .spawn(move || {
+            if let Some(mut held) = slot_for_thread
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+            {
+                finish_rejected_ipc_connection(&mut held);
+            }
+            REJECTED_IPC_DRAINS.fetch_sub(1, Ordering::AcqRel);
+        }) {
+        Ok(_) => {}
+        Err(_) => {
+            REJECTED_IPC_DRAINS.fetch_sub(1, Ordering::AcqRel);
+            if let Some(mut held) = slot.lock().ok().and_then(|mut guard| guard.take()) {
+                finish_rejected_ipc_connection(&mut held);
+            }
+        }
+    }
+}
+
+fn finish_rejected_ipc_connection(stream: &mut UnixStream) {
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(REJECTED_IPC_DRAIN_TIMEOUT));
+    let mut buf = [0u8; 512];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
 }
 
 pub fn peer_credentials(stream: &UnixStream) -> Result<PeerCred, VerificationError> {

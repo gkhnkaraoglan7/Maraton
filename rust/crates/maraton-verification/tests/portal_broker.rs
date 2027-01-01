@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Core process has no local GUI session variables; live_available is always false.
 struct UnavailableCoreGuiObserver;
@@ -337,6 +337,77 @@ fn portal_broker_rejects_unauthorized_client_uid() {
     let client = GuiPortalBrokerClient::new(server.socket_path.clone(), None);
     let err = client.health().unwrap_err();
     assert!(matches!(err, VerificationError::Security(_)));
+}
+
+#[test]
+fn portal_broker_unauthorized_uid_returns_security_when_client_write_is_delayed() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid().saturating_add(1));
+    let server = BrokerServer::start("unauth-delay", allowed, "Maraton");
+    let client = GuiPortalBrokerClient::new(server.socket_path.clone(), None);
+
+    for round in 0..16 {
+        let mut stream = UnixStream::connect(&server.socket_path).unwrap();
+        thread::sleep(Duration::from_millis(25));
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let write_result = (|| {
+            let header = br#"{"op":"health"}"#;
+            stream.write_all(&(header.len() as u32).to_be_bytes())?;
+            stream.write_all(header)?;
+            stream.write_all(&0u32.to_be_bytes())?;
+            stream.flush()
+        })();
+        assert!(
+            write_result.is_ok(),
+            "gecikmeli yetkisiz yazma bağlantı kapanışıyla düşmemeli (tur {round}): {write_result:?}"
+        );
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let len = u32::from_be_bytes(len_buf) as usize;
+        let mut header = vec![0u8; len];
+        stream.read_exact(&mut header).unwrap();
+        let mut plen_buf = [0u8; 4];
+        stream.read_exact(&mut plen_buf).unwrap();
+        let body = String::from_utf8(header).unwrap();
+        assert!(
+            body.contains("\"code\":\"security\""),
+            "gecikmeli yetkisiz istemci Security çerçevesi almalı (tur {round}): {body}"
+        );
+        drop(stream);
+        let err = client.health().unwrap_err();
+        assert!(
+            matches!(err, VerificationError::Security(_)),
+            "üretim istemcisi gecikmeli turdan sonra da Security dönmeli: {err}"
+        );
+    }
+}
+
+#[test]
+fn portal_broker_held_unauthorized_connection_does_not_block_next_client() {
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid().saturating_add(1));
+    let server = BrokerServer::start("unauth-hold", allowed, "Maraton");
+    let client = GuiPortalBrokerClient::new(server.socket_path.clone(), None);
+
+    let held = UnixStream::connect(&server.socket_path).unwrap();
+    thread::sleep(Duration::from_millis(25));
+    let started = Instant::now();
+    let err = client.health().unwrap_err();
+    let elapsed = started.elapsed();
+    drop(held);
+    assert!(
+        matches!(err, VerificationError::Security(_)),
+        "tutulan yetkisiz broker bağlantısı sonraki istemciye Security dönmeli: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "tutulan yetkisiz broker bağlantısı sonraki istemciyi drain süresince bekletmemeli: {elapsed:?}"
+    );
 }
 
 #[test]
