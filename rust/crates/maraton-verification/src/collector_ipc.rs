@@ -8,7 +8,8 @@
 //!   via `SO_PEERCRED`. In production (`require_distinct_uid = true`), a server running
 //!   with the same UID as the client is rejected.
 //! - The server verifies the client's peer UID via `SO_PEERCRED` against an explicit
-//!   allowlist (`--allow-uid`).
+//!   allowlist (`--allow-uid`). An empty allowlist is fail-closed: the daemon
+//!   refuses to start and accepted connections are rejected.
 //! - Frames are strictly bounded: header JSON <= 64 KiB, binary payload <= 16 MiB.
 
 use crate::error::VerificationError;
@@ -407,6 +408,11 @@ pub struct CollectorServerConfig {
 
 /// Run the collector daemon loop until interrupted.
 pub fn run_collector_server(config: CollectorServerConfig) -> Result<(), VerificationError> {
+    if config.allowed_client_uids.is_empty() {
+        return Err(VerificationError::Security(
+            "collector allowlist boş; --allow-uid zorunludur".into(),
+        ));
+    }
     ensure_private_storage_dir(&config.storage_dir)?;
     if let Some(parent) = config.socket_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -462,7 +468,7 @@ pub fn handle_client_connection(
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
     let cred = peer_credentials(&stream)?;
-    if !config.allowed_client_uids.is_empty() && !config.allowed_client_uids.contains(&cred.uid) {
+    if config.allowed_client_uids.is_empty() || !config.allowed_client_uids.contains(&cred.uid) {
         let resp = CollectorResponse::Error {
             code: "security".into(),
             message: format!("yetkisiz istemci UID: {}", cred.uid),

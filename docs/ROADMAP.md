@@ -38,7 +38,7 @@ Kabul kriteri: MARATON, örnek görevlerde sabit Python yönlendirmelerine bağ�
 
 Faz 8 – Independent Verification & Evidence Engine
 Durum: kod ve testler depoda vardır. Faz `accepted` değildir. Faz 8 `live_verified` değildir.
-Kod: Implemented. Test: Unit tested ve Integration tested. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: bu GNOME/Wayland makinede gerçek Qwen ile File, Command, Browser ve GUI senaryoları çalıştırıldı. Live tested, Accepted değildir. Ayrıntılı matris: [VERIFICATION.md](VERIFICATION.md).
+Kod: Implemented. Test: Unit tested ve Integration tested. Python `src/maraton/verify` Rust Verification Engine istemcisidir; bağımsız Python motoru yoktur. Canlı doğrulama: bu GNOME/Wayland makinede File hash, Qwen + Command `uname`, Qwen + Browser `example.com` ve salt okunur GUI crate canlı testleri çalıştı. Qwen CLI `--verify-window` kaydı bu kapanışta yoktur. Live tested, Accepted değildir. Ayrıntılı matris: [VERIFICATION.md](VERIFICATION.md).
 
 Faz 8 bağımsız doğrulama çekirdeği sınırı:
 - File Evidence Collector, Command Evidence Collector ve Browser Evidence Collector ayrı ayrı doğrulanır.
@@ -369,7 +369,7 @@ Bölüm	Fazlar	Ana hedef	Durum
 Temel altyapı	0–5.5	Core, Rust, hafıza, politika	tamamlandı
 Temel altyapı	6	Yerel Qwen ModelClient	kod tamamlandı; canlı bağlantı denendi; `live_verified` kapanışı yok
 Merkezi beyin	7	Planlama ve Agent Loop	kod/test tamam; A–H canlı senaryolar çalıştı; `live_verified` kapanışı yok
-Merkezi beyin	8	Bağımsız doğrulama ve kanıt	geliştirme aşamasında; dosya hash `Verified` görüldü; collector eksikleri duruyor
+Merkezi beyin	8	Bağımsız doğrulama ve kanıt	kod/test depoda; File/Command/Browser/GUI collector vardır; bu makinede canlı koşular kaydedildi; accepted değil; `live_verified` kapanışı yok
 Merkezi beyin	9	Gerçek araç yürütme	kod/test kabulü tamam; canlı Qwen araç dönüşü denendi; `live_verified` kapanışı yok
 Bilgisayar kullanımı	10	Terminal ve işletim sistemi	kod/test uygulandı; canlıda proje dosya araçları kullanıldı; tüm host komutları doğrulanmadı
 Bilgisayar kullanımı	11	Firefox Browser Intelligence	kod/test uygulandı; gerçek Firefox + Qwen denendi; üretim `localhost_blocked` duruyor; `live_verified` kapanışı yok

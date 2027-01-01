@@ -124,7 +124,9 @@ fn has_local_screenshots(root: &Path) -> bool {
 
 #[test]
 fn production_client_rejects_same_uid_collector_server() {
-    let server = TestServer::start("same-uid-reject", HashSet::new());
+    let mut allowed = HashSet::new();
+    allowed.insert(my_uid());
+    let server = TestServer::start("same-uid-reject", allowed);
     let client = GuiCollectorClient::new(server.socket_path.clone(), None);
     let err = client.health().unwrap_err();
     assert!(
@@ -141,6 +143,34 @@ fn collector_ipc_rejects_unauthorized_client_uid() {
     let client = GuiCollectorClient::for_testing(server.socket_path.clone(), None, false);
     let err = client.health().unwrap_err();
     assert!(matches!(err, VerificationError::Security(_)));
+}
+
+#[test]
+fn collector_ipc_empty_allowlist_rejects_client() {
+    let server = TestServer::start("empty-allowlist", HashSet::new());
+    let client = GuiCollectorClient::for_testing(server.socket_path.clone(), None, false);
+    let err = client.health().unwrap_err();
+    assert!(
+        matches!(err, VerificationError::Security(_)),
+        "boş allowlist fail-closed olmalı: {err}"
+    );
+}
+
+#[test]
+fn collector_server_refuses_empty_allowlist() {
+    let base = temp_dir("empty-allowlist-start");
+    let config = CollectorServerConfig {
+        socket_path: base.join("collector.sock"),
+        storage_dir: base.join("storage"),
+        allowed_client_uids: HashSet::new(),
+        socket_mode: 0o600,
+    };
+    ensure_private_storage_dir(&config.storage_dir).unwrap();
+    let err = maraton_verification::run_collector_server(config).unwrap_err();
+    assert!(
+        matches!(err, VerificationError::Security(_)),
+        "boş allowlist ile collector başlamamalı: {err}"
+    );
 }
 
 #[test]

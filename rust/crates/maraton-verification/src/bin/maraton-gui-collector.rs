@@ -55,7 +55,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "maraton-gui-collector [--socket PATH] [--storage-dir PATH] [--allow-uid UID]... [--socket-mode OCTAL]"
+                    "maraton-gui-collector [--socket PATH] [--storage-dir PATH] --allow-uid UID [--allow-uid UID]... [--socket-mode OCTAL]"
                 );
                 return;
             }
@@ -64,6 +64,11 @@ fn main() {
                 std::process::exit(64);
             }
         }
+    }
+
+    if allowed_client_uids.is_empty() {
+        eprintln!("en az bir --allow-uid gerekli");
+        std::process::exit(64);
     }
 
     let config = CollectorServerConfig {

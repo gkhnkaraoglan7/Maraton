@@ -37,7 +37,7 @@ Python Policy, Memory ve Gateway referans katmandır. Python Verification istemc
 
 ## Bilinçli sınırlar
 
-- GUI collector ve Computer Use Faz 12 kapsamındadır; `phase_12_dependency`.
+- Salt okunur GUI gözlem collector'ı Faz 8 kapsamındadır. Mouse, klavye ve Computer Use Faz 12 kapsamındadır; `phase_12_dependency`.
 - API sunucusu `not_implemented`.
 - Host kontrolü kapalıdır.
 - Faz 12 başlatılmadı.

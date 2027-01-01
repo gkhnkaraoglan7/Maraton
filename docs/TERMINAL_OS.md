@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Canlı testte proje dosya araçları kullanıldı. Bu rapor, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamıyor. Faz 10 `live_verified` kapanışı yapılmadı. Faz 8 geliştirme aşamasındadır. Faz 11 gerçek Firefox + Qwen döngüsü denendi; `live_verified` değildir. Faz 12 GUI henüz başlatılmadı.
+Bu belge Faz 10 Terminal & Operating System Intelligence durumunu yansıtır. Kod ve test ayrı, canlı doğrulama ayrıdır. Canlı testte proje dosya araçları kullanıldı. Bu rapor, bütün terminal/host komutlarının canlı doğrulandığını kanıtlamıyor. Faz 10 `live_verified` kapanışı yapılmadı. Faz 8 `accepted` veya `live_verified` değildir. Faz 11 gerçek Firefox + Qwen döngüsü denendi; `live_verified` değildir. Faz 12 GUI henüz başlatılmadı.
 
 ## Amaç
 

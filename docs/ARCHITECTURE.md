@@ -223,12 +223,13 @@ Verification Engine: Faz 8 kodu vardır; faz Accepted değildir.
 
 Mevcut kodda görülen parçalar: bağımsız motor tipleri, evidence kaydı, SHA-256 bütünlük kontrolü, crate içi provenance mührü, File Evidence Collector, Command Evidence Collector, Browser/GUI arayüzleri, Verification Rules, ayrı SQLite evidence deposu, verification audit kayıtları ve Agent Loop sonrası `verified_success` güncellemesi. Python paketi bu motorun `ctypes` istemcisidir; ayrı karar vermez. Collector kimliği string'i tek başına güven vermez. Komut ve browser kanıtı Gateway makbuzu, execution audit eşleşmesi ve payload SHA-256 receipt bağı olmadan güven kazanmaz. Migration eski command veya browser kayıtlarını otomatik güvenilir yapmaz. SHA-256, iki deponun birlikte değiştirilebildiği ortamda kimlik doğrulama sağlamaz.
 
-Faz 8 tamamlanana kadar uygulanmamış veya canlı olmayan özellikler:
+Faz 8 tamamlanana kadar uygulanmamış özellikler ve kapanış sınırları:
 - Shell çalıştırma; komut kanıtı executable + argv yürütmesinden gelir
 - GUI girdi kontrolü, mouse ve klavye
-- Kod test sonuçlarının canlı doğrulanması
-- Gerçek araç çıktısıyla `live_verified` doğrulama
+- Faz 8 `live_verified` veya `accepted` kapanışı
 - Python `src/maraton/verify` Rust istemcisi `in_progress`; ikinci Python Verification Engine yoktur; Faz 8 kapanışı yoktur
+
+Bu makinede File, Command, Browser ve GUI canlı koşuları kaydedilmiştir. Kayıt, fazın `live_verified` kapanışı değildir.
 
 Canlı olmayan collector `Verified` döndürmez. GUI gözlemi yoksa `GuiState` kuralı `NotImplemented` üretir. `CommandOutput` kuralı gerçek Command Evidence yoksa `NotImplemented` üretir. `BrowserSnapshot` kuralı gerçek Browser Evidence yoksa `NotImplemented` üretir. Dışarıdan sağlanan veya saklanmış doğrulanmamış komut veya sayfa çıktısı güvenilir kanıt sayılmaz.
 

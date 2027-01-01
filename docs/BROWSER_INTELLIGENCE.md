@@ -2,7 +2,7 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge Faz 11 Browser Intelligence durumunu yansıtır. Kod, test ve canlı doğrulama ayrıdır. Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Faz 11 `live_verified` kapanışı yapılmadı. Faz 8 geliştirme aşamasındadır. Faz 12 GUI/Computer Use henüz başlatılmadı.
+Bu belge Faz 11 Browser Intelligence durumunu yansıtır. Kod, test ve canlı doğrulama ayrıdır. Gerçek Firefox + gerçek yerel Qwen ile canlı browser döngüsü çalıştırıldı. İlk deneme plan tekrarı nedeniyle başarısız oldu; ikinci deneme başarılı oldu. Faz 11 `live_verified` kapanışı yapılmadı. Faz 8 `accepted` veya `live_verified` değildir. Faz 12 GUI/Computer Use henüz başlatılmadı.
 
 ## Mimari kural
 
