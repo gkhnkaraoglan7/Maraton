@@ -7,6 +7,7 @@ mod engine;
 mod error;
 mod gui;
 mod hash;
+mod portal_broker;
 mod provenance;
 mod store;
 mod types;
@@ -32,6 +33,11 @@ pub use gui::{
 #[cfg(any(test, feature = "test-support"))]
 pub use gui::{FakeGuiObserver, HelperLaunchObserver};
 pub use hash::sha256_hex;
+pub use portal_broker::{
+    default_portal_broker_socket, handle_broker_connection, run_portal_broker_server, BrokerHealth,
+    BrokerRequest, BrokerResponse, GuiPortalBrokerClient, PortalBrokerConfig,
+    GUI_PORTAL_BROKER_PROTOCOL_VERSION, GUI_PORTAL_BROKER_SOCKET_ENV, GUI_PORTAL_BROKER_UID_ENV,
+};
 pub use store::{EvidenceStore, EVIDENCE_SCHEMA_VERSION};
 pub use types::now_rfc3339;
 pub use types::{

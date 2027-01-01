@@ -30,7 +30,10 @@ pub struct VerificationEngine {
     gui_collector: GuiEvidenceCollector,
     gui_observer: Arc<dyn GuiObserver>,
     gui_collector_client: Option<crate::collector_ipc::GuiCollectorClient>,
+    gui_portal_broker_client: Option<crate::portal_broker::GuiPortalBrokerClient>,
     execution_root: PathBuf,
+    #[cfg(any(test, feature = "test-support"))]
+    allow_insecure_local_gui_storage: bool,
     #[cfg(any(test, feature = "test-support"))]
     fail_gui_collected_audit: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -56,7 +59,10 @@ impl VerificationEngine {
             gui_collector: GuiEvidenceCollector,
             gui_observer: default_observer(),
             gui_collector_client: crate::collector_ipc::GuiCollectorClient::from_env()?,
+            gui_portal_broker_client: crate::portal_broker::GuiPortalBrokerClient::from_env()?,
             execution_root: root.to_path_buf(),
+            #[cfg(any(test, feature = "test-support"))]
+            allow_insecure_local_gui_storage: false,
             #[cfg(any(test, feature = "test-support"))]
             fail_gui_collected_audit: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -185,6 +191,19 @@ impl VerificationEngine {
         self.gui_collector_client = client;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_gui_portal_broker_client(
+        &mut self,
+        client: Option<crate::portal_broker::GuiPortalBrokerClient>,
+    ) {
+        self.gui_portal_broker_client = client;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn allow_insecure_local_gui_storage_for_tests(&mut self) {
+        self.allow_insecure_local_gui_storage = true;
+    }
+
     pub fn file_scope_root(&self) -> &Path {
         self.file_collector.scope_root()
     }
@@ -254,6 +273,18 @@ impl VerificationEngine {
         crate::gui::validate_observation_id(&observation_id)?;
         if let Some(client) = self.gui_collector_client.clone() {
             return self.collect_gui_via_remote_collector(task_id, &observation_id, client);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let allow_local = self.allow_insecure_local_gui_storage;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let allow_local = false;
+        if !allow_local {
+            let err = VerificationError::Security(
+                "ayrı UID GUI collector yapılandırılmamış; aynı UID yerel depolama reddedildi"
+                    .into(),
+            );
+            self.audit(task_id, "evidence_rejected", &err.to_string())?;
+            return Err(err);
         }
         let gui_dir = self.execution_root.join("evidence").join("gui");
         let mut workspace =
@@ -364,26 +395,37 @@ impl VerificationEngine {
         observation_id: &str,
         client: crate::collector_ipc::GuiCollectorClient,
     ) -> Result<Evidence, VerificationError> {
-        let gui_dir = self.execution_root.join("evidence").join("gui");
-        let mut workspace = match crate::gui::ObservationWorkspace::create(&gui_dir, observation_id)
-        {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                self.audit(task_id, "evidence_rejected", &error.to_string())?;
-                return Err(error);
+        let observation = if let Some(broker) = self.gui_portal_broker_client.clone() {
+            match broker.capture_observation(observation_id) {
+                Ok(observation) => observation,
+                Err(error) => {
+                    self.audit_gui_observe_error(task_id, &error)?;
+                    return Err(error);
+                }
             }
+        } else {
+            let gui_dir = self.execution_root.join("evidence").join("gui");
+            let mut workspace =
+                match crate::gui::ObservationWorkspace::create(&gui_dir, observation_id) {
+                    Ok(workspace) => workspace,
+                    Err(error) => {
+                        self.audit(task_id, "evidence_rejected", &error.to_string())?;
+                        return Err(error);
+                    }
+                };
+            let observation = match self.gui_observer.observe(workspace.path(), observation_id) {
+                Ok(observation) => observation,
+                Err(error) => {
+                    self.cleanup_gui_workspace(task_id, &mut workspace)?;
+                    self.audit_gui_observe_error(task_id, &error)?;
+                    return Err(error);
+                }
+            };
+            // Transient local workspace is cleaned up immediately once bytes are received;
+            // persistent screenshot lives exclusively in the separate-UID collector daemon.
+            self.cleanup_gui_workspace(task_id, &mut workspace)?;
+            observation
         };
-        let observation = match self.gui_observer.observe(workspace.path(), observation_id) {
-            Ok(observation) => observation,
-            Err(error) => {
-                self.cleanup_gui_workspace(task_id, &mut workspace)?;
-                self.audit_gui_observe_error(task_id, &error)?;
-                return Err(error);
-            }
-        };
-        // Transient local workspace is cleaned up immediately once bytes are received;
-        // persistent screenshot lives exclusively in the separate-UID collector daemon.
-        self.cleanup_gui_workspace(task_id, &mut workspace)?;
         if observation.session_id_hash != self.gui_observer.session_binding() {
             self.audit(task_id, "evidence_rejected", "GUI oturum bağı uyuşmuyor")?;
             return Err(VerificationError::Rejected(

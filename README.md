@@ -65,7 +65,7 @@ Canlı test çalıştırılması fazın `live_verified` kapanışı değildir. K
 | File Evidence Collector | geliştirme kapsamında; canlı hash testi `Verified` üretebildi; Faz 8 kapanışı yok |
 | Process/Command Evidence Collector | gerçek terminal.run yürütmesinden kanıt üretir; Faz 8 kapanışı yok |
 | Browser Evidence Collector | gerçek Firefox sayfa gözleminden kanıt üretir; Faz 8 kapanışı yok |
-| GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; ayrı UID daemon kurulabilir; varsayılan yol ortam değişkenine bağlı; Faz 8 kapanışı yok |
+| GUI Evidence Collector | salt okunur gözlem; mouse/klavye yok; ayrı UID daemon ve oturum UID portal broker; üretimde collector yoksa fail-closed; Faz 8 kapanışı yok |
 | Kanıt provenance sınırı | collector_id string'i güven sayılmaz; Faz 8 kapanışı yok |
 | Canlı browser doğrulaması | gerçek gözlem + BrowserSnapshot kuralı çalışır; Faz 8 kapanışı yok |
 | Canlı GUI doğrulaması | GNOME/Wayland gözlemi denendi; diğer masaüstleri canlı doğrulanmadı; Faz 8 `live_verified` kapanışı yok |

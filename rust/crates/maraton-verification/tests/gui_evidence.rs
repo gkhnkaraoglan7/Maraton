@@ -81,7 +81,9 @@ fn observation_workspace(gui_dir: &Path, observation_id: &str) -> PathBuf {
 }
 
 fn engine_with(root: &Path, observer: FakeGuiObserver) -> VerificationEngine {
-    VerificationEngine::open_with_gui_observer(root, Arc::new(observer)).unwrap()
+    let mut engine = VerificationEngine::open_with_gui_observer(root, Arc::new(observer)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
+    engine
 }
 
 fn evidence_db(root: &Path) -> PathBuf {
@@ -289,6 +291,7 @@ fn live_gui_collection_without_session_never_verifies() {
     }
     let root = temp_root("nosession");
     let mut engine = VerificationEngine::open(&root).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     assert!(engine.collect_gui("task-gui").is_err());
     let result = engine.verify(&VerificationRequest {
         task_id: "task-gui".into(),
@@ -441,6 +444,7 @@ fn helper_create_failure_leaves_no_orphan_receipt_or_evidence() {
         fs::set_permissions(&gui_dir, permissions).unwrap();
     }
     let mut engine = VerificationEngine::open(&root).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     assert!(engine.collect_gui("task-gui").is_err());
     if gui_dir.exists() {
         let mut restore = fs::metadata(&gui_dir).unwrap().permissions();
@@ -733,6 +737,7 @@ fn preexisting_capture_file_hash_is_unchanged() {
     let before = sha256_hex(&fs::read(&capture).unwrap());
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert_eq!(sha256_hex(&fs::read(&capture).unwrap()), before);
@@ -751,6 +756,7 @@ fn capture_symlink_target_hash_is_unchanged() {
     std::os::unix::fs::symlink(&victim, &workspace).unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert_eq!(sha256_hex(&fs::read(&victim).unwrap()), before);
@@ -944,6 +950,7 @@ fn helper_engine_preexisting_capture_file_is_preserved() {
     let before = sha256_hex(&fs::read(&capture).unwrap());
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert!(capture.is_file());
@@ -968,6 +975,7 @@ fn helper_engine_preexisting_capture_symlink_is_preserved() {
     std::os::unix::fs::symlink(&victim, &workspace).unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert!(fs::symlink_metadata(&workspace)
@@ -1084,6 +1092,7 @@ fn live_engine_preexisting_capture_file_is_preserved() {
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(LiveGuiObserver::new()))
             .unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert!(capture.is_file());
@@ -1116,6 +1125,7 @@ fn live_engine_preexisting_capture_symlink_is_preserved() {
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(LiveGuiObserver::new()))
             .unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert!(fs::symlink_metadata(&workspace)
@@ -1151,6 +1161,7 @@ fn concurrent_foreign_capture_file_is_preserved() {
     fs::write(&owned, b"owned-preexisting").unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert_eq!(sha256_hex(&fs::read(&foreign).unwrap()), before);
@@ -1194,6 +1205,7 @@ os.close(fd)
     });
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-gui").is_err());
     assert!(!handle.join().unwrap().success());
@@ -1252,6 +1264,7 @@ fn failed_helper_collect_does_not_remove_other_observation_screenshot() {
     fs::write(&capture, b"preexisting-other-flow").unwrap();
     let mut engine =
         VerificationEngine::open_with_gui_observer(&root, Arc::new(HelperLaunchObserver)).unwrap();
+    engine.allow_insecure_local_gui_storage_for_tests();
     engine.force_gui_observation_id(observation_id);
     assert!(engine.collect_gui("task-fail").is_err());
     assert!(kept_path.is_file());
@@ -1292,7 +1305,52 @@ fn libc_uid() -> u32 {
 }
 
 #[test]
+fn collect_gui_fails_closed_without_separate_uid_collector() {
+    let root = temp_root("fail-closed-no-collector");
+    let mut engine = VerificationEngine::open_with_gui_observer(
+        &root,
+        Arc::new(FakeGuiObserver::ready(observation("Maraton"))),
+    )
+    .unwrap();
+    let err = engine.collect_gui("task-no-collector").unwrap_err();
+    assert!(
+        matches!(err, maraton_verification::VerificationError::Security(_)),
+        "ayrı UID collector olmadan yerel depolama reddedilmeli: {err}"
+    );
+    assert_eq!(sqlite_count(&root, "SELECT COUNT(*) FROM evidence"), 0);
+    assert_eq!(
+        sqlite_count(&root, "SELECT COUNT(*) FROM gui_observation_receipt"),
+        0
+    );
+    let audits = engine.audit_records().unwrap();
+    assert!(audits
+        .iter()
+        .any(|record| record.event == "evidence_rejected"));
+}
+
+#[test]
 fn different_uid_process_cannot_access_observation_workspace() {
+    use std::os::unix::fs::MetadataExt;
+    let collector_dir = Path::new("/var/lib/maraton-gui-collector");
+    if let Ok(meta) = fs::symlink_metadata(collector_dir) {
+        if meta.uid() != libc_uid() {
+            let err = fs::read_dir(collector_dir).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "farklı UID'deki collector deposuna erişim reddedilmeli"
+            );
+            let probe = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(collector_dir.join("unauthorized-probe"));
+            assert_eq!(
+                probe.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+            return;
+        }
+    }
     let root = temp_root("other-uid");
     let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
     let evidence = engine.collect_gui("task-gui").unwrap();
@@ -1397,6 +1455,48 @@ print("same-uid-mutated")
 
 #[test]
 fn same_uid_attacker_cannot_mutate_protected_collector_files() {
+    use std::os::unix::fs::MetadataExt;
+    let collector_dir = Path::new("/var/lib/maraton-gui-collector");
+    if let Ok(meta) = fs::symlink_metadata(collector_dir) {
+        if meta.uid() != libc_uid() {
+            let output = Command::new("/usr/bin/python3")
+                .arg("-c")
+                .arg(
+                    r#"
+import os, sys
+protected = sys.argv[1]
+assert os.getuid() != os.stat(protected).st_uid
+try:
+    os.listdir(protected)
+    raise SystemExit(1)
+except PermissionError:
+    pass
+try:
+    fd = os.open(os.path.join(protected, "tamper-probe"), os.O_WRONLY | os.O_CREAT, 0o600)
+    os.close(fd)
+    raise SystemExit(2)
+except PermissionError:
+    pass
+try:
+    os.unlink(os.path.join(protected, "tamper-probe"))
+    raise SystemExit(3)
+except PermissionError:
+    pass
+print("protected-collector-denied")
+"#,
+                )
+                .arg(collector_dir)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("protected-collector-denied"),
+                "aynı UID saldırganı korunan collector deposuna erişebildi: stdout={stdout} stderr={stderr}"
+            );
+            return;
+        }
+    }
     let root = temp_root("same-uid-protect");
     let mut engine = engine_with(&root, FakeGuiObserver::ready(observation("Maraton")));
     let evidence = engine.collect_gui("task-gui").unwrap();

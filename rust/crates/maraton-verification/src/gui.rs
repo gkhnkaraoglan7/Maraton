@@ -227,6 +227,119 @@ fn observe_via_owned_capture(
     Ok(observation)
 }
 
+fn create_private_memfd(label: &str, bytes: &[u8]) -> Result<File, VerificationError> {
+    let name = c_name(label)?;
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(VerificationError::Io("memfd oluşturulamadı".into()));
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    fchmod_file(&file, FILE_MODE)?;
+    if !bytes.is_empty() {
+        file.write_all(bytes)
+            .map_err(|_| VerificationError::Io("memfd yazılamadı".into()))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| VerificationError::Io("memfd konumlandırılamadı".into()))?;
+    }
+    Ok(file)
+}
+
+/// Execute the read-only Python GUI observer using anonymous `memfd` descriptors
+/// for both the helper script and the capture buffer so no observation files are
+/// created on disk.
+pub(crate) fn observe_via_memfd(observation_id: &str) -> Result<GuiObservation, VerificationError> {
+    validate_observation_id(observation_id)?;
+    if !gui_session_available() {
+        return Err(VerificationError::NotImplemented);
+    }
+    let helper = create_private_memfd("maraton-gui-helper", HELPER_SOURCE.as_bytes())?;
+    let mut capture = create_private_memfd("maraton-gui-capture", b"")?;
+    keep_fd_inheritable(&helper)?;
+    keep_fd_inheritable(&capture)?;
+    let helper_fd = helper.as_raw_fd();
+    let capture_fd = capture.as_raw_fd();
+    let mut child = Command::new(PYTHON)
+        .arg(format!("/proc/self/fd/{helper_fd}"))
+        .arg(observation_id)
+        .arg(format!("/proc/self/fd/{capture_fd}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| VerificationError::Io("GUI gözlem yardımcısı başlatılamadı".into()))?;
+    if restore_fd_cloexec(&helper).is_err() || restore_fd_cloexec(&capture).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(VerificationError::Io("helper fd kapatılamadı".into()));
+    }
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = thread::spawn(move || read_pipe(stdout_pipe));
+    let stderr_reader = thread::spawn(move || read_pipe(stderr_pipe));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= HELPER_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(VerificationError::Io(
+                    "GUI gözlem yardımcısı zaman aşımına uğradı".into(),
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(VerificationError::Io(
+                    "GUI gözlem yardımcısı beklenemedi".into(),
+                ));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let _stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(VerificationError::Io(helper_failure_message(&stdout)));
+    }
+    let parsed: HelperOutput = serde_json::from_slice(&stdout)
+        .map_err(|_| VerificationError::Invalid("GUI gözlem çıktısı bozuk".into()))?;
+    if !parsed.ok {
+        return Err(VerificationError::Io(
+            parsed
+                .error
+                .unwrap_or_else(|| "GUI gözlemi başarısız".into()),
+        ));
+    }
+    if parsed.observation_id.as_deref() != Some(observation_id) {
+        return Err(VerificationError::Security(
+            "helper observation kimliği eşleşmiyor".into(),
+        ));
+    }
+    if parsed.screenshot_name.as_deref() != Some(GUI_CAPTURE_NAME) {
+        return Err(VerificationError::Security(
+            "helper screenshot adı geçersiz".into(),
+        ));
+    }
+    let screenshot_png = read_png_from_owned_file(&mut capture)?;
+    let observation = GuiObservation {
+        session_id_hash: session_id_hash(),
+        collected_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        focused_window: parsed.focused_window.unwrap_or_default(),
+        windows: parsed.windows.unwrap_or_default(),
+        ui_elements: parsed.ui_elements.unwrap_or_default(),
+        screenshot_png,
+        observation_ok: true,
+        failure_reason: None,
+    };
+    validate_observation(&observation)?;
+    Ok(observation)
+}
+
 #[derive(Debug, Deserialize)]
 struct HelperOutput {
     ok: bool,
