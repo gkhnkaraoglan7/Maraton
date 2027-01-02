@@ -1,4 +1,7 @@
 /// Agent Loop sınırları. Değerler tek yerde toplanır; döngü sabitleri buradan okunur.
+/// Üretim çıktı tavanı `config/models.toml` içindedir. Sığdırma en az bu kadar üretim payı ister.
+pub const MIN_OUTPUT_TOKENS: usize = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentLimits {
     pub max_turns: u32,
@@ -10,7 +13,9 @@ pub struct AgentLimits {
 impl Default for AgentLimits {
     fn default() -> Self {
         Self {
-            max_turns: 8,
+            // 8 tur, tarayıcı toparlanması ve çok adımlı keşifte yetmedi.
+            // 16 sonlu tavandır; kısa görevler FinalAnswer ile erken biter.
+            max_turns: 16,
             task_timeout_ms: 240_000,
             model_timeout_ms: 120_000,
             max_repeated_decisions: 2,

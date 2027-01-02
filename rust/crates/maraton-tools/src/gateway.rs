@@ -525,6 +525,35 @@ impl ToolGateway {
                 }
             }
         }
+        if result.status == ExecutionStatus::Succeeded
+            && result.execution_performed
+            && !preview_call
+            && tool.idempotency_behavior == maraton_policy::IdempotencyBehavior::NonIdempotent
+        {
+            let observation_ids: Vec<String> = self
+                .registry
+                .registered_ids()
+                .into_iter()
+                .filter(|tool_id| {
+                    self.registry.find(tool_id).is_some_and(|item| {
+                        item.idempotency_behavior
+                            != maraton_policy::IdempotencyBehavior::NonIdempotent
+                    })
+                })
+                .collect();
+            if let Some(audit) = self.execution_audit.as_mut() {
+                if audit
+                    .invalidate_task_tool_idempotency(&request.task_id, &observation_ids)
+                    .is_err()
+                {
+                    let mut failed = result;
+                    failed.status = ExecutionStatus::AuditFailed;
+                    failed.reason = "audit_write_failed".into();
+                    failed.error_category = Some("audit".into());
+                    return failed;
+                }
+            }
+        }
         result
     }
 

@@ -270,7 +270,8 @@ impl TerminalRuntime {
         let stdout_task = tokio::spawn(read_limited(stdout, limit));
         let stderr_task = tokio::spawn(read_limited(stderr, limit));
 
-        let timeout_sleep = tokio::time::sleep(timeout);
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let timeout_sleep = tokio::time::sleep(remaining);
         tokio::pin!(timeout_sleep);
         let finished = tokio::select! {
             biased;
@@ -284,27 +285,35 @@ impl TerminalRuntime {
                 guard.disarm();
                 let (stdout, stdout_truncated) = join_output(stdout_task).await;
                 let (stderr, stderr_truncated) = join_output(stderr_task).await;
+                let elapsed = started.elapsed();
+                let over_budget = elapsed > timeout;
                 let code = status.code().unwrap_or(-1) as i64;
                 let outcome = CommandOutcome {
-                    ok: status.success(),
+                    ok: status.success() && !over_budget,
                     executable: request.executable,
                     resolved_path: Some(resolved.display().to_string()),
                     argv,
-                    exit_code: code,
+                    exit_code: if over_budget { -1 } else { code },
                     stdout: redact_secrets(&stdout),
                     stderr: redact_secrets(&stderr),
                     stdout_truncated,
                     stderr_truncated,
-                    duration_ms: started.elapsed().as_millis() as u64,
+                    duration_ms: elapsed.as_millis() as u64,
                     pid,
-                    error_category: if status.success() {
+                    error_category: if over_budget {
+                        "timeout".into()
+                    } else if status.success() {
                         String::new()
                     } else {
                         "nonzero_exit".into()
                     },
-                    timed_out: false,
+                    timed_out: over_budget,
                     cancelled: false,
-                    termination: "exited".into(),
+                    termination: if over_budget {
+                        "timed_out".into()
+                    } else {
+                        "exited".into()
+                    },
                     started_at,
                     finished_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
                 };
@@ -427,31 +436,17 @@ fn validate_argv(
         }) {
             return Err("find_flag_rejected".into());
         }
-        if !argv.iter().any(|arg| arg == "-maxdepth") {
-            prepared.insert(0, "8".into());
-            prepared.insert(0, "-maxdepth".into());
+        if !prepared.iter().any(|arg| !arg.starts_with('-')) {
+            prepared.insert(0, ".".into());
         }
-        let mut skip_next = false;
-        let mut has_path = false;
-        for arg in &prepared {
-            if skip_next {
-                skip_next = false;
-                continue;
-            }
-            if arg.starts_with('-') {
-                if matches!(
-                    arg.as_str(),
-                    "-name" | "-iname" | "-path" | "-type" | "-maxdepth" | "-mindepth"
-                ) {
-                    skip_next = true;
-                }
-                continue;
-            }
-            has_path = true;
-            break;
-        }
-        if !has_path {
-            prepared.push(".".into());
+        if !prepared.iter().any(|arg| arg == "-maxdepth") {
+            let insert_at = prepared
+                .iter()
+                .position(|arg| !arg.starts_with('-'))
+                .map(|index| index + 1)
+                .unwrap_or(prepared.len());
+            prepared.insert(insert_at, "-maxdepth".into());
+            prepared.insert(insert_at + 1, "8".into());
         }
     }
     if PATH_SCOPED.contains(&executable) {

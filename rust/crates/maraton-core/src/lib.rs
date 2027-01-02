@@ -4,10 +4,13 @@
 mod agent_loop;
 mod decision;
 mod error;
+mod later_ctx;
+mod learning_ctx;
 mod limits;
 mod memory_ctx;
 mod planner;
 mod prompt;
+mod research_ctx;
 mod task;
 
 pub use decision::ModelDecision;
@@ -17,7 +20,11 @@ pub use planner::{ModelPlan, PlanStep, ValidatedPlan};
 pub use prompt::agent_system_prompt;
 pub use task::{StepRecord, Task, TaskStatus, ToolCallCandidate};
 
-use crate::memory_ctx::install_memory_search;
+use crate::later_ctx::install_later_tools;
+pub use crate::later_ctx::{finish_worker_job, take_next_queued_job};
+use crate::learning_ctx::install_learning_tools;
+use crate::memory_ctx::install_memory_tools;
+use crate::research_ctx::install_research_tools;
 use maraton_memory::{MemoryEngine, MemoryHub, MemoryReader};
 #[cfg(feature = "test-support")]
 use maraton_model::DisconnectedModelClient;
@@ -28,8 +35,9 @@ use maraton_model::{
 };
 use maraton_policy::{load_policy_config, PolicyEngine};
 use maraton_tools::{
-    install_browser_catalog, install_os_catalog, ExecutionCancel, GatewayResult, ToolGateway,
-    ToolHandler, ToolRegistry,
+    install_browser_catalog, install_creator_tools, install_os_catalog, load_active_created_tools,
+    CreatedToolHub, ExecutionCancel, GatewayResult, ProjectScope, ToolGateway, ToolHandler,
+    ToolRegistry,
 };
 use maraton_verification::{VerificationEngine, VerificationRule};
 use serde_json::{json, Value};
@@ -42,6 +50,7 @@ pub struct MaratonCore {
     pub policy: Rc<PolicyEngine>,
     pub gateway: ToolGateway,
     memory: Arc<MemoryHub>,
+    created_tools: Arc<CreatedToolHub>,
     model: Box<dyn ModelClient>,
     context: ConversationContext,
     verifier: VerificationEngine,
@@ -100,7 +109,14 @@ impl MaratonCore {
         model: Box<dyn ModelClient>,
         context_limit: usize,
     ) -> Result<Self, CoreError> {
-        Self::assemble(project_root, project_root, model, context_limit, 512, false)
+        Self::assemble(
+            project_root,
+            project_root,
+            model,
+            context_limit,
+            1536,
+            false,
+        )
     }
 
     /// Bağlantısız istemci. Yalnızca test veya geliştirme kullanımı içindir.
@@ -128,7 +144,14 @@ impl MaratonCore {
         let memory = Arc::new(
             MemoryHub::open(memory_root).map_err(|err| CoreError::Memory(err.to_string()))?,
         );
-        install_memory_search(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
+        install_memory_tools(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
+        let created_tools = Arc::new(CreatedToolHub::open(memory_root).map_err(CoreError::Task)?);
+        install_creator_tools(&mut gateway, project_root, Arc::clone(&created_tools))
+            .map_err(CoreError::Task)?;
+        install_research_tools(&mut gateway, Arc::clone(&memory), project_root)
+            .map_err(CoreError::Task)?;
+        install_learning_tools(&mut gateway, Arc::clone(&memory)).map_err(CoreError::Task)?;
+        install_later_tools(&mut gateway, project_root, memory_root).map_err(CoreError::Task)?;
         let verifier =
             VerificationEngine::open_production_with_file_scope(project_root, project_root)
                 .map_err(|err| CoreError::Verification(err.to_string()))?;
@@ -136,6 +159,7 @@ impl MaratonCore {
             policy,
             gateway,
             memory,
+            created_tools,
             model,
             context: ConversationContext::new(context_limit),
             verifier,
@@ -381,6 +405,12 @@ impl MaratonCore {
         true
     }
 
+    pub fn reload_created_tools(&mut self) -> Result<(), CoreError> {
+        let scope = ProjectScope::new(&self.project_root).map_err(CoreError::Task)?;
+        load_active_created_tools(&mut self.gateway, &scope, &self.created_tools)
+            .map_err(CoreError::Task)
+    }
+
     pub fn grant_session_tool(&mut self, tool_id: &str) -> Result<(), CoreError> {
         const ALLOWED: [&str; 4] = [
             "fs.write_file",
@@ -432,7 +462,7 @@ impl MaratonCore {
                     "function": {
                         "name": view.tool_id,
                         "description": view.description,
-                        "parameters": view.input_schema,
+                        "parameters": compact_model_schema(&view.input_schema),
                     }
                 })
             })
@@ -470,6 +500,7 @@ impl MaratonCore {
             max_tokens: Some(self.output_reserve as u32),
             timeout_ms: self.agent_limits.model_timeout_ms,
             stream: false,
+            enable_thinking: None,
         };
         if request.messages.is_empty() {
             return Err(ModelError::Invalid("konuşma bağlamı boş".into()));
@@ -549,6 +580,42 @@ impl MaratonCore {
                 })
             })
             .collect()
+    }
+}
+
+fn compact_model_schema(schema: &Value) -> Value {
+    match schema {
+        Value::Object(map) => {
+            let mut compact = serde_json::Map::new();
+            if let Some(Value::Object(properties)) = map.get("properties") {
+                let mut compact_properties = serde_json::Map::new();
+                for (name, property_schema) in properties {
+                    compact_properties.insert(name.clone(), compact_model_schema(property_schema));
+                }
+                compact.insert("properties".to_string(), Value::Object(compact_properties));
+            }
+            for (key, value) in map {
+                if key == "properties" {
+                    continue;
+                }
+                if matches!(
+                    key.as_str(),
+                    "minLength"
+                        | "maxLength"
+                        | "additionalProperties"
+                        | "title"
+                        | "description"
+                        | "examples"
+                        | "$schema"
+                ) {
+                    continue;
+                }
+                compact.insert(key.clone(), compact_model_schema(value));
+            }
+            Value::Object(compact)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(compact_model_schema).collect()),
+        other => other.clone(),
     }
 }
 

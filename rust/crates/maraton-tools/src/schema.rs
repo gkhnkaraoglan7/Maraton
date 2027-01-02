@@ -2,7 +2,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 use thiserror::Error;
 
-const SUPPORTED_SCHEMA_KEYS: [&str; 10] = [
+const SUPPORTED_SCHEMA_KEYS: [&str; 11] = [
     "type",
     "properties",
     "required",
@@ -13,6 +13,7 @@ const SUPPORTED_SCHEMA_KEYS: [&str; 10] = [
     "minLength",
     "maxLength",
     "items",
+    "description",
 ];
 const SUPPORTED_TYPES: [&str; 7] = [
     "object", "array", "string", "number", "integer", "boolean", "null",
@@ -38,6 +39,12 @@ pub fn validate_schema_definition(schema: &Value, path: &str) -> Result<(), Sche
             "{path}: desteklenmeyen schema anahtarı: {}",
             unknown.join(", ")
         )));
+    }
+
+    if let Some(description) = object.get("description") {
+        if description.as_str().is_none() {
+            return Err(SchemaError(format!("{path}: description string olmalıdır")));
+        }
     }
 
     if let Some(schema_type) = object.get("type") {

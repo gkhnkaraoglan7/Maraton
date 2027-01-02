@@ -95,6 +95,12 @@ fn schema_subset_matches_python() {
     assert!(validate_instance(&json!({"name": 12, "count": 1}), &schema, "$").is_err());
     assert!(validate_instance(&json!({"name": "abcd", "count": true}), &schema, "$").is_err());
     assert!(validate_schema_definition(&json!({"type": "string", "pattern": "^a$"}), "$").is_err());
+    assert!(validate_schema_definition(
+        &json!({"type": "string", "description": "Dosyanın tam metni"}),
+        "$"
+    )
+    .is_ok());
+    assert!(validate_schema_definition(&json!({"type": "string", "description": 1}), "$").is_err());
 }
 
 #[test]

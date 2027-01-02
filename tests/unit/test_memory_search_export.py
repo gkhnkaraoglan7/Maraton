@@ -86,6 +86,28 @@ def test_import_dry_run_conflict_and_integrity(tmp_path: Path) -> None:
     target.close()
 
 
+def test_export_does_not_overwrite_unimported_package(tmp_path: Path) -> None:
+    source_root = tmp_path / "srcmem"
+    source = MemoryEngine(root=source_root)
+    source.create_memory(
+        category="project", title="hedef", content="PORTABLE-IMPORT-19", memory_id="mem-proj-19"
+    )
+    export_path = source_root / "portable.json"
+    source.export_memories(export_path, allowed_root=source_root)
+    source.close()
+
+    target_root = tmp_path / "dstmem"
+    target = MemoryEngine(root=target_root)
+    incoming = target_root / "portable.json"
+    incoming.write_text(export_path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = incoming.read_text(encoding="utf-8")
+    with pytest.raises(MemoryTransferError, match="üzerine yazmaz"):
+        target.export_memories(incoming, allowed_root=target_root)
+    assert incoming.read_text(encoding="utf-8") == before
+    assert "PORTABLE-IMPORT-19" in before
+    target.close()
+
+
 def test_corrupt_json_and_bad_hash_rejected(tmp_path: Path) -> None:
     root = tmp_path / "memory"
     engine = MemoryEngine(root=root)

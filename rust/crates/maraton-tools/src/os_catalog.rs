@@ -34,7 +34,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
     register(
         registry,
         "terminal.run",
-        "Yapılandırılmış terminal gözlem komutu",
+        "Yapılandırılmış terminal gözlem komutu. kullanıcı adı için whoami kullan",
         terminal_input(),
         terminal_output(),
         vec!["observe".into()],
@@ -44,10 +44,10 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
     )?;
     for (id, desc) in [
         ("fs.list_directory", "Proje dizinini listeler. Parametre: path"),
-        ("fs.read_file", "Proje dosyasını sınırlı okur. Zorunlu parametre: path. Dosya adı name değil path alanında verilir"),
-        ("fs.file_metadata", "Proje dosya bilgisini okur. Zorunlu parametre: path"),
+        ("fs.read_file", "Proje dosyasını sınırlı okur. path zorunlu; name değil. size, sha256, ends_with_newline döner"),
+        ("fs.file_metadata", "Proje dosya bilgisini okur. path zorunlu; size, sha256, ends_with_newline döner"),
         ("fs.search_files", "Proje içinde dosya arar. Zorunlu parametre: query"),
-        ("process.list", "Süreç listesini okur"),
+        ("process.list", "Süreç listesini okur; kullanıcı adı vermez; truncated ise process.detail kullan"),
         ("process.detail", "Süreç ayrıntısını okur"),
         ("process.status", "Süreç durumunu okur"),
         ("process.resources", "Süreç kaynak kullanımını okur"),
@@ -58,8 +58,8 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
         ("terminal.discover", "Allowlist executable keşfi"),
         ("package.inspect", "Paket kurulum durumunu okur"),
         ("dependency.inspect", "Bağımlılık durumunu okur"),
-        ("package.preview", "Paket kurulumu önizlemesi"),
-        ("config.preview", "Yapılandırma değişikliği önizlemesi"),
+        ("package.preview", "Sistem paketi kurulumunu önizler. Proje dosyası yazmaz"),
+        ("config.preview", "MARATON yapılandırma değişikliğini önizler. Proje dosyası için fs.write_file kullan",),
     ] {
         register(
             registry,
@@ -82,7 +82,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
         ),
         (
             "fs.write_file",
-            "Proje dosyası yazar",
+            "Proje dosyası yazar. content tam dosya metnidir. Satır sonu gerekiyorsa content gerçek satır sonu karakteri içermelidir. Yazmadan önce preview=true zorunludur",
             "project_change",
             "non_idempotent",
         ),
@@ -168,8 +168,6 @@ fn enable_safe_tools(gateway: &mut ToolGateway) -> Result<(), String> {
         "app.info",
         "package.inspect",
         "dependency.inspect",
-        "package.preview",
-        "config.preview",
     ] {
         enable_tool(gateway, id)?;
     }
@@ -600,7 +598,7 @@ fn tool_input(tool_id: &str) -> Value {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "minLength": 1},
-                "content": {"type": "string"},
+                "content": {"type": "string", "description": "Dosyanın tam metni. Hedef satır sonu istiyorsa değer gerçek satır sonu karakteri ile biter"},
                 "preview": {"type": "boolean"}
             },
             "required": ["path", "content"],
@@ -636,7 +634,15 @@ fn tool_input(tool_id: &str) -> Value {
                 "additionalProperties": false
             })
         }
-        "config.preview" | "config.apply" | "service.change" => json!({
+        "config.preview" => json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "minLength": 1}
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+        "config.apply" | "service.change" => json!({
             "type": "object",
             "properties": {
                 "name": {"type": "string"},

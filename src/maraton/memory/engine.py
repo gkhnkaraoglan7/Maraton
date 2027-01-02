@@ -517,7 +517,7 @@ class MemoryEngine:
             category=MemoryCategory.EXPERIENCE,
             title=title,
             content=content,
-            tags=("failure",),
+            tags=("failure", "candidate"),
             source=source,
             confidence=0.6,
             importance=70,
@@ -528,6 +528,9 @@ class MemoryEngine:
                 "attempted_solution": attempted_solution,
                 "lesson": lesson,
                 "verified_skill": False,
+                "verified_success": False,
+                "experience_status": "candidate",
+                "verification_pending": True,
             },
         )
 
@@ -555,6 +558,8 @@ class MemoryEngine:
                 "evidence": evidence,
                 "conditions": conditions,
                 "verified_skill": False,
+                "verified_success": False,
+                "experience_status": "recorded",
             },
         )
 

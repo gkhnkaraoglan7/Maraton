@@ -202,6 +202,8 @@ pub struct ChatRequest {
     pub max_tokens: Option<u32>,
     pub timeout_ms: u64,
     pub stream: bool,
+    #[serde(default)]
+    pub enable_thinking: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

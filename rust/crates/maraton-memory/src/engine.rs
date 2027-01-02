@@ -197,6 +197,28 @@ impl MemoryEngine {
                 map.insert("skill_lifecycle".into(), Value::String(old_life.into()));
             }
         }
+        let content_changed = content
+            .map(|value| value != current.content.as_str())
+            .unwrap_or(false);
+        if current.category == MemoryCategory::Skill && content_changed {
+            let life = current
+                .metadata
+                .get("skill_lifecycle")
+                .and_then(Value::as_str)
+                .unwrap_or(SkillLifecycle::Candidate.as_str());
+            if matches!(life, "verified" | "active") {
+                return Err(MemoryError::validation(
+                    "doğrulanmış skill içeriği değiştirilemez",
+                ));
+            }
+            if let Some(map) = new_metadata.as_object_mut() {
+                map.insert(
+                    "skill_lifecycle".into(),
+                    Value::String(SkillLifecycle::Candidate.as_str().into()),
+                );
+                map.remove("test_evidence");
+            }
+        }
         let mut updated = MemoryRecord {
             memory_id: current.memory_id.clone(),
             category: current.category,
@@ -483,12 +505,15 @@ impl MemoryEngine {
             "attempted_solution": attempted_solution,
             "lesson": lesson,
             "verified_skill": false,
+            "verified_success": false,
+            "experience_status": "candidate",
+            "verification_pending": true,
         });
         self.create_memory(CreateMemory {
             category: "experience",
             title,
             content: &content,
-            tags: &["failure".into()],
+            tags: &["failure".into(), "candidate".into()],
             source,
             confidence: 0.6,
             importance: 70,
@@ -513,6 +538,8 @@ impl MemoryEngine {
             "evidence": evidence,
             "conditions": conditions,
             "verified_skill": false,
+            "verified_success": false,
+            "experience_status": "recorded",
         });
         self.create_memory(CreateMemory {
             category: "experience",

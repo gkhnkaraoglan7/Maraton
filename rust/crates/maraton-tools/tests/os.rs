@@ -676,6 +676,62 @@ async fn project_file_can_be_read() {
 }
 
 #[tokio::test]
+async fn read_after_write_returns_fresh_file_content() {
+    let root = temp_root("read-after-write");
+    fs::write(root.join("editme.txt"), "eski-deger\n").unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let first = gateway
+        .invoke_call(
+            request(
+                "task-edit",
+                "fs.read_file",
+                "call-read-1",
+                json!({"path": "editme.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(first.status, ExecutionStatus::Succeeded);
+    assert_eq!(first.output.as_ref().unwrap()["content"], "eski-deger\n");
+    let written = preview_then_mutate(
+        &mut gateway,
+        "task-edit",
+        "fs.write_file",
+        "call-write-1",
+        json!({"path": "editme.txt", "content": "yeni-deger\n", "preview": false}),
+        project(),
+    )
+    .await;
+    assert_eq!(written.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        fs::read_to_string(root.join("editme.txt")).unwrap(),
+        "yeni-deger\n"
+    );
+    let second = gateway
+        .invoke_call(
+            request(
+                "task-edit",
+                "fs.read_file",
+                "call-read-2",
+                json!({"path": "editme.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(second.status, ExecutionStatus::Succeeded);
+    assert!(
+        second.handler_invoked,
+        "yazmadan sonraki okuma eski sonucu tekrarlamamalı: {}",
+        second.reason
+    );
+    assert_eq!(second.reason, "executed");
+    assert_eq!(second.output.as_ref().unwrap()["content"], "yeni-deger\n");
+}
+
+#[tokio::test]
 async fn write_preview_produces_diff_without_changing_file() {
     let root = temp_root("preview");
     fs::write(root.join("notes.txt"), "eski").unwrap();
@@ -1385,6 +1441,330 @@ async fn copy_without_preview_is_denied() {
 }
 
 #[tokio::test]
+async fn find_dot_argv_keeps_gnu_path_before_expression() {
+    let root = temp_root("find-dot");
+    fs::write(root.join("marker.txt"), "ok").unwrap();
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-find",
+                "terminal.run",
+                "call-find",
+                json!({"executable": "find", "argv": ["."], "timeout_ms": 2000}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded, "{result:?}");
+    let output = result.output.expect("find output");
+    let argv = output["argv"].as_array().expect("argv");
+    let argv_text: Vec<&str> = argv.iter().filter_map(|item| item.as_str()).collect();
+    let path_at = argv_text
+        .iter()
+        .position(|item| !item.starts_with('-'))
+        .expect("find yolu");
+    if let Some(maxdepth_at) = argv_text.iter().position(|item| *item == "-maxdepth") {
+        assert!(
+            path_at < maxdepth_at,
+            "find yolu -maxdepth ifadesinden önce olmalı: {argv_text:?}"
+        );
+    }
+    let stdout = output["stdout"].as_str().unwrap_or("");
+    assert!(
+        stdout.contains("marker.txt"),
+        "find . proje dosyasını bulmalı: {stdout}"
+    );
+}
+
+#[tokio::test]
+async fn command_timeout_ms_one_cannot_succeed_after_budget() {
+    let root = temp_root("timeout-one");
+    for index in 0..400 {
+        fs::write(root.join(format!("n{index}.txt")), "x".repeat(200)).unwrap();
+    }
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request(
+                "task-timeout-one",
+                "terminal.run",
+                "call-timeout-one",
+                json!({"executable": "find", "argv": ["."], "timeout_ms": 1}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    let duration_ms = result
+        .output
+        .as_ref()
+        .and_then(|value| value.get("duration_ms"))
+        .and_then(|value| value.as_u64())
+        .unwrap_or(u64::MAX);
+    let timed_out = result.status == ExecutionStatus::TimedOut
+        || result
+            .output
+            .as_ref()
+            .and_then(|value| value.get("timed_out"))
+            .and_then(|value| value.as_bool())
+            == Some(true);
+    assert!(
+        timed_out || duration_ms <= 1,
+        "timeout_ms=1 aşıldıysa timed_out olmalı: status={:?} duration_ms={duration_ms} output={:?}",
+        result.status,
+        result.output
+    );
+}
+
+#[tokio::test]
+async fn command_timeout_budget_includes_elapsed_runtime() {
+    let root = temp_root("timeout-budget");
+    for index in 0..400 {
+        fs::write(root.join(format!("n{index}.txt")), "x".repeat(200)).unwrap();
+    }
+    let mut gateway = os_gateway(&root);
+    for attempt in 0..12 {
+        let result = gateway
+            .invoke_call(
+                request(
+                    "task-timeout-budget",
+                    "terminal.run",
+                    &format!("call-timeout-budget-{attempt}"),
+                    json!({"executable": "find", "argv": ["."], "timeout_ms": 1}),
+                    observe(),
+                ),
+                &ExecutionCancel::new(),
+            )
+            .await;
+        let duration_ms = result
+            .output
+            .as_ref()
+            .and_then(|value| value.get("duration_ms"))
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        let timed_out = result.status == ExecutionStatus::TimedOut
+            || result
+                .output
+                .as_ref()
+                .and_then(|value| value.get("timed_out"))
+                .and_then(|value| value.as_bool())
+                == Some(true);
+        assert!(
+            timed_out || duration_ms <= 1,
+            "deneme {attempt}: timeout_ms=1 aşıldı ama timed_out yok: status={:?} duration_ms={duration_ms}",
+            result.status
+        );
+        if timed_out {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn file_observation_reports_sha256_and_trailing_newline() {
+    let root = temp_root("file-evidence");
+    fs::write(root.join("live10.txt"), b"MARATON-LIVE-FILE-10").unwrap();
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let without_nl = Command::new("sha256sum")
+        .arg(root.join("live10.txt"))
+        .output()
+        .unwrap();
+    let without_nl = String::from_utf8_lossy(&without_nl.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let read = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-read",
+                json!({"path": "live10.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(read.status, ExecutionStatus::Succeeded);
+    let read_out = read.output.unwrap();
+    assert_eq!(read_out["size"], 20);
+    assert_eq!(read_out["sha256"], without_nl);
+    assert_eq!(read_out["ends_with_newline"], false);
+    let meta = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.file_metadata",
+                "call-meta",
+                json!({"path": "live10.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(meta.status, ExecutionStatus::Succeeded);
+    let meta_out = meta.output.unwrap();
+    assert_eq!(meta_out["sha256"], without_nl);
+    assert_eq!(meta_out["ends_with_newline"], false);
+    let preview = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-preview",
+                json!({"path": "live10.txt", "content": "MARATON-LIVE-FILE-10\n", "preview": true}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(preview.status, ExecutionStatus::Succeeded);
+    let preview_out = preview.output.unwrap();
+    assert_eq!(preview_out["bytes"], 21);
+    assert_eq!(preview_out["ends_with_newline"], true);
+    assert_ne!(preview_out["sha256"], without_nl);
+    let write = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-write",
+                json!({"path": "live10.txt", "content": "MARATON-LIVE-FILE-10\n", "preview": false}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(write.status, ExecutionStatus::Succeeded);
+    let write_out = write.output.unwrap();
+    assert_eq!(write_out["bytes"], 21);
+    assert_eq!(write_out["ends_with_newline"], true);
+    assert_eq!(
+        fs::read(root.join("live10.txt")).unwrap(),
+        b"MARATON-LIVE-FILE-10\n"
+    );
+    assert_eq!(write_out["sha256"], preview_out["sha256"]);
+}
+
+#[tokio::test]
+async fn identical_write_preview_replays_instead_of_blocking() {
+    let root = temp_root("preview-replay");
+    let mut gateway = os_gateway(&root);
+    enable_tool(&mut gateway, "fs.write_file").unwrap();
+    let args = json!({"path": "live10.txt", "content": "MARATON-LIVE-FILE-10\n", "preview": true});
+    let first = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-preview-1",
+                args.clone(),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(first.status, ExecutionStatus::Succeeded);
+    assert_eq!(first.output.as_ref().unwrap()["utf8_chars"], 21);
+    let second = gateway
+        .invoke_call(
+            request("task-1", "fs.write_file", "call-preview-2", args, project()),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(second.status, ExecutionStatus::Succeeded);
+    assert_eq!(second.idempotency_result, "replayed");
+    assert!(!second.handler_invoked);
+    assert!(!root.join("live10.txt").exists());
+    let write = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.write_file",
+                "call-write",
+                json!({"path": "live10.txt", "content": "MARATON-LIVE-FILE-10\n", "preview": false}),
+                project(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(write.status, ExecutionStatus::Succeeded);
+    assert_eq!(
+        fs::read(root.join("live10.txt")).unwrap(),
+        b"MARATON-LIVE-FILE-10\n"
+    );
+}
+
+#[test]
+fn write_file_description_requires_real_newline_not_backslash_n_text() {
+    let root = temp_root("write-desc");
+    let gateway = os_gateway(&root);
+    let description = gateway
+        .registry()
+        .get("fs.write_file")
+        .unwrap()
+        .description
+        .clone();
+    assert!(description.contains("gerçek satır sonu"));
+    assert!(!description.contains("JSON arguments içinde satır sonu kaçışlanır"));
+    let config_preview = gateway
+        .registry()
+        .get("config.preview")
+        .unwrap()
+        .description
+        .clone();
+    assert!(config_preview.contains("MARATON yapılandırma"));
+    assert!(config_preview.contains("fs.write_file"));
+    let schema = gateway
+        .registry()
+        .get("config.preview")
+        .unwrap()
+        .input_schema
+        .clone();
+    assert!(schema["properties"].get("path").is_none());
+    assert_eq!(schema["properties"]["name"]["type"], "string");
+    assert!(!gateway.registry().get("config.preview").unwrap().enabled);
+    assert!(!gateway.registry().get("package.preview").unwrap().enabled);
+    let write_schema = gateway
+        .registry()
+        .get("fs.write_file")
+        .unwrap()
+        .input_schema
+        .clone();
+    let content_description = write_schema["properties"]["content"]["description"]
+        .as_str()
+        .unwrap_or("");
+    assert!(content_description.contains("gerçek satır sonu"));
+    assert!(!content_description.contains("\\n"));
+}
+
+#[tokio::test]
+async fn process_list_output_fits_tool_context_budget() {
+    let root = temp_root("process-list-budget");
+    let mut gateway = os_gateway(&root);
+    let result = gateway
+        .invoke_call(
+            request("task-1", "process.list", "call-1", json!({}), observe()),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded);
+    let output = result.output.expect("process.list çıktısı");
+    let processes = output["processes"].as_array().expect("processes dizisi");
+    assert!(!processes.is_empty(), "süreç listesi boş olmamalı");
+    let blob = serde_json::to_string(&output).unwrap();
+    assert!(
+        blob.chars().count() <= 4200,
+        "process.list çıktısı araç bağlam bütçesini aşıyor: {}",
+        blob.chars().count()
+    );
+}
+
+#[tokio::test]
 async fn write_stays_disabled_without_session_grant() {
     let root = temp_root("write-closed");
     let mut gateway = os_gateway(&root);
@@ -1402,4 +1782,139 @@ async fn write_stays_disabled_without_session_grant() {
         .await;
     assert_eq!(result.status, ExecutionStatus::Denied);
     assert!(!result.handler_invoked);
+}
+
+#[tokio::test]
+async fn missing_read_reports_nearby_file_names() {
+    let root = temp_root("nearby-read");
+    fs::write(root.join("NOTE.txt"), b"MARATON-INTEGRATION-23\n").unwrap();
+    let mut gateway = os_gateway(&root);
+    let read = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-missing",
+                json!({"path": "NOT.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(read.status, ExecutionStatus::Failed);
+    assert!(read.handler_invoked);
+    assert!(!read.execution_performed);
+    let error = read.error.unwrap_or_default();
+    assert!(
+        error.contains("path_not_found"),
+        "eksik dosya path_not_found kalmalı: {error}"
+    );
+    assert!(
+        error.contains("NOTE.txt"),
+        "yakın dosya adı hata kanıtında olmalı: {error}"
+    );
+    assert_eq!(
+        fs::read(root.join("NOTE.txt")).unwrap(),
+        b"MARATON-INTEGRATION-23\n"
+    );
+}
+
+#[tokio::test]
+async fn missing_read_retry_replays_path_not_found() {
+    let root = temp_root("missing-read-retry");
+    fs::write(root.join("NOTE.txt"), b"MARATON-INTEGRATION-23\n").unwrap();
+    let mut gateway = os_gateway(&root);
+    let first = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-missing-1",
+                json!({"path": "NOT.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(first.status, ExecutionStatus::Failed);
+    assert!(first.handler_invoked);
+    let second = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.read_file",
+                "call-missing-2",
+                json!({"path": "NOT.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    let error = second.error.clone().unwrap_or_default();
+    assert!(
+        error.contains("path_not_found"),
+        "aynı eksik okuma önceki path_not_found hatasını korumalı: status={:?} reason={} error={error} idempotency={}",
+        second.status,
+        second.reason,
+        second.idempotency_result
+    );
+    assert!(
+        error.contains("NOTE.txt"),
+        "tekrar okuma yakın dosya adını kaybetmemeli: {error}"
+    );
+    assert!(!second.handler_invoked);
+    assert_ne!(
+        second.reason, "idempotent_uncertain_previous",
+        "kesin path_not_found belirsiz önceki sonuç gibi gizlenmemeli"
+    );
+    assert_eq!(
+        fs::read(root.join("NOTE.txt")).unwrap(),
+        b"MARATON-INTEGRATION-23\n"
+    );
+}
+
+#[tokio::test]
+async fn empty_search_reports_nearby_file_names() {
+    let root = temp_root("nearby-search");
+    fs::write(root.join("NOTE.txt"), b"MARATON-INTEGRATION-23\n").unwrap();
+    let mut gateway = os_gateway(&root);
+    let search = gateway
+        .invoke_call(
+            request(
+                "task-1",
+                "fs.search_files",
+                "call-search-typo",
+                json!({"query": "NOT.txt"}),
+                observe(),
+            ),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(search.status, ExecutionStatus::Succeeded);
+    let output = search.output.expect("search output");
+    assert!(
+        output["hits"].as_array().unwrap().is_empty(),
+        "yazım hatalı sorgu tam eşleşme üretmemeli: {output}"
+    );
+    let nearby = output["nearby"].as_array().cloned().unwrap_or_default();
+    assert!(
+        nearby.iter().any(|item| item.as_str() == Some("NOTE.txt")),
+        "boş arama yakın dosya adını bildirmeli: {output}"
+    );
+    assert_eq!(
+        fs::read(root.join("NOTE.txt")).unwrap(),
+        b"MARATON-INTEGRATION-23\n"
+    );
+}
+
+#[test]
+fn process_list_catalog_says_it_does_not_return_username() {
+    let root = temp_root("process-list-catalog");
+    let gateway = os_gateway(&root);
+    let definition = gateway.registry().get("process.list").unwrap();
+    assert!(
+        definition.description.contains("kullanıcı adı vermez"),
+        "process.list kullanıcı adı vermediğini söylemeli: {}",
+        definition.description
+    );
 }

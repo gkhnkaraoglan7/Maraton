@@ -1,4 +1,7 @@
-use maraton_core::{default_memory_root, default_project_root, MaratonCore, TaskStatus};
+use maraton_core::{
+    default_memory_root, default_project_root, finish_worker_job, take_next_queued_job,
+    MaratonCore, TaskStatus,
+};
 use maraton_model::CancellationToken;
 use maraton_verification::{VerificationRule, VerificationStatus};
 use serde_json::json;
@@ -33,8 +36,12 @@ async fn run() -> Result<ExitCode, String> {
     let mut approve_id = None;
     let mut verify_rules = Vec::new();
     let mut pending_verify_file = None;
+    let mut worker_once = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--worker-once" => {
+                worker_once = true;
+            }
             "--project" => {
                 project = PathBuf::from(args.next().ok_or("--project değeri gerekli")?);
             }
@@ -115,7 +122,7 @@ async fn run() -> Result<ExitCode, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--grant-tool fs.write_file] [--approve <approval_id>] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>] [--verify-window <başlık>]..."
+                    "maraton --goal <hedef> [--project <kök>] [--memory <kök>] [--permission observe] [--grant-tool fs.write_file] [--approve <approval_id>] [--worker-once] [--verify-file <göreli-yol> --verify-sha256 <sha256>] [--verify-command-exit <kod> [--verify-command-stdout <metin>]] [--verify-url <url>] [--verify-window <başlık>]..."
                 );
                 return Ok(ExitCode::SUCCESS);
             }
@@ -127,6 +134,28 @@ async fn run() -> Result<ExitCode, String> {
     }
     if pending_verify_file.is_some() {
         return Err("--verify-file ve --verify-sha256 birlikte verilmelidir".into());
+    }
+    let mut worker_job_id = None;
+    if worker_once {
+        match take_next_queued_job(&memory).map_err(|err| err.to_string())? {
+            Some((job_id, queued_goal)) => {
+                worker_job_id = Some(job_id);
+                if goal
+                    .as_ref()
+                    .map(|value| value.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    goal = Some(queued_goal);
+                }
+            }
+            None => {
+                println!(
+                    "{}",
+                    json!({"status": "empty", "worker_once": true, "goal": null})
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
     }
     let Some(goal) = goal.filter(|value| !value.trim().is_empty()) else {
         println!(
@@ -143,6 +172,7 @@ async fn run() -> Result<ExitCode, String> {
     for tool_id in &grant_tools {
         core.grant_session_tool(tool_id)
             .map_err(|err| err.to_string())?;
+        permissions.insert("project".into());
     }
     let cancellation = CancellationToken::new();
     spawn_signal_cancel(cancellation.clone());
@@ -204,6 +234,14 @@ async fn run() -> Result<ExitCode, String> {
             eprintln!("ModelUnavailable: {error}");
         }
     }
+    if let Some(job_id) = worker_job_id.as_deref() {
+        let job_status = if task.status == TaskStatus::Completed {
+            "completed"
+        } else {
+            "failed"
+        };
+        finish_worker_job(&memory, job_id, job_status)?;
+    }
     let tools = task
         .execution_results
         .iter()
@@ -215,6 +253,7 @@ async fn run() -> Result<ExitCode, String> {
                 "reason": item.reason,
                 "arguments": item.gateway.validated_arguments,
                 "execution_performed": item.execution_performed,
+                "handler_invoked": item.handler_invoked,
                 "output": item.output,
                 "error": item.error,
             })
@@ -228,6 +267,7 @@ async fn run() -> Result<ExitCode, String> {
         "task_id": task.id,
         "status": format!("{:?}", task.status),
         "goal": task.goal,
+        "worker_job_id": worker_job_id,
         "model": "Qwen3.5-9B",
         "core_context_limit": core.context_limit(),
         "output_reserve": core.output_reserve(),

@@ -400,6 +400,14 @@ fn cli_cancel_during_tool_execution_reports_handler_behavior() {
         status, "cancelled",
         "iptal edilebilir handler iptal edilmeli: {tools:?}"
     );
+    assert!(
+        tools[0].get("handler_invoked").is_some(),
+        "CLI tool_results handler_invoked alanını raporlamalı: {tools:?}"
+    );
+    assert_eq!(
+        tools[0]["handler_invoked"], true,
+        "iptal edilen araç çağrısında handler çağrılmış olmalı: {tools:?}"
+    );
 }
 
 #[test]

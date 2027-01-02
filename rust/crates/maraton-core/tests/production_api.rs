@@ -3,7 +3,23 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-fn temp_dir(prefix: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn temp_dir(prefix: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!(
         "{prefix}-{}",
         std::time::SystemTime::now()
@@ -12,7 +28,7 @@ fn temp_dir(prefix: &str) -> PathBuf {
             .as_nanos()
     ));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 #[test]

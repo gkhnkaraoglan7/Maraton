@@ -22,7 +22,7 @@ pub fn export_memories(
     let root = allowed_root.unwrap_or(&engine.root);
     let target = resolve_under_root(path, root)?;
     let selected = match categories {
-        None => {
+        None | Some([]) => {
             let mut values: Vec<String> = portable_categories()
                 .into_iter()
                 .map(|item| item.as_str().to_string())
@@ -71,8 +71,42 @@ pub fn export_memories(
     if encoded.len() > MAX_JSON_BYTES {
         return Err(MemoryError::transfer("dışa aktarma çok büyük"));
     }
+    reject_unimported_overwrite(&target, &records)?;
     fs::write(&target, encoded).map_err(|_| MemoryError::transfer("dışa aktarma yazılamadı"))?;
     Ok(document)
+}
+
+fn reject_unimported_overwrite(target: &Path, new_records: &[Value]) -> Result<(), MemoryError> {
+    if !target.is_file() {
+        return Ok(());
+    }
+    let Ok(raw) = fs::read_to_string(target) else {
+        return Ok(());
+    };
+    let Ok(existing) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    if existing.get("schema_version").and_then(Value::as_str) != Some(EXPORT_SCHEMA_VERSION) {
+        return Ok(());
+    }
+    let Some(existing_records) = existing.get("records").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let new_ids: std::collections::HashSet<&str> = new_records
+        .iter()
+        .filter_map(|item| item.get("memory_id").and_then(Value::as_str))
+        .collect();
+    let drops_unimported = existing_records.iter().any(|item| {
+        item.get("memory_id")
+            .and_then(Value::as_str)
+            .is_some_and(|memory_id| !new_ids.contains(memory_id))
+    });
+    if drops_unimported {
+        return Err(MemoryError::transfer(
+            "dışa aktarma içe aktarılmamış kayıtların üzerine yazmaz",
+        ));
+    }
+    Ok(())
 }
 
 pub fn import_memories(
@@ -150,7 +184,7 @@ pub fn import_memories(
             imported,
             conflicts,
             rejected: Vec::new(),
-            message: "dry-run".into(),
+            message: "kayıt yazılmadı; sonraki görev dry_run=false yazabilir".into(),
         });
     }
     engine.with_transaction(|engine| {

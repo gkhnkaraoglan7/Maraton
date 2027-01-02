@@ -1,111 +1,109 @@
 # MARATON Bellek Tasarımı
 
-Durum sözlüğü: `planned`, `not_implemented`, `implemented`, `verified`.
+Bu belge bellek motorunu, üretim Agent Loop erişimini ve öğrenme kaydı sözleşmesini ayırır. Durum alanları `docs/ROADMAP.md` sözlüğüne uyar. Eski `verified` sözcüğü faz kabulü değildir.
 
-MARATON'un kendi belleği birincil veri kaynağıdır. Ana depo SQLite'tır. Letta bağdaştırıcısı yoktur.
+Üretim bellek yolu Rust `maraton-memory` ve MemoryHub’dır. Python Memory Engine referans uygulamadır. İki motor aynı dosyaya eşzamanlı yazmamalıdır. Tek yazıcı kuralı durur.
 
-Üretim bellek yolu Rust `maraton-memory` ve MemoryHub'dır. Python Memory Engine referans uygulamadır ve aynı şemayı okur. İki motor aynı dosyaya eşzamanlı yazmamalıdır. Bu fazda tek yazıcı kuralı geçerlidir. Mevcut veritabanı silinmedi.
+Rutin bellek okuma, yazma, arama ve güncelleme yüksek risk onayı istemez. Yüksek etkili araç işlemleri Policy’dedir.
 
-Rutin okuma, yazma, arama ve güncelleme kullanıcı onayı istemez. Onay, yüksek etkili araç işlemleri içindir.
+## Faz ayrımı
+
+Faz 5: SQLite/FTS5, yedi kategori, sürümleme, **üretim CRUD araçları**, deneyim kaydı ve model erişimi.  
+Faz 13: gelişmiş konsolidasyon, taşınabilirlik, ileri çelişki yönetimi, dreaming benzeri arka plan. Faz 5 işi burada tekrarlanmaz.  
+Faz 7: her görevde retrieval ve öğrenme geri bildirimi.  
+Faz 17: öğrenme faydasının ölçümü. Öğrenme Faz 17’de başlamaz.
 
 ## Yedi kategori
 
-| Kategori | İçerik | Taşınabilir | Durum |
-| --- | --- | --- | --- |
-| `user` | Tercihler, çalışma biçimi, kullanıcı bilgisi | evet | verified |
-| `machine` | Donanım, OS, kurulu araçlar, makine ayarları | hayır | verified |
-| `experience` | Başarı, başarısızlık, hata, çözüm, çıkarım | evet | verified |
-| `task` | Hedef, plan, durum, sonuç, kanıt | evet | verified |
-| `tool` | Yetenek, kullanım, sorun, performans | evet | verified |
-| `skill` | Prosedür, koşul, doğrulama, sürüm | evet | verified |
-| `project` | Hedef, mimari karar, bağlam, geçmiş | evet | verified |
+| Kategori | İçerik | Taşınabilir |
+| --- | --- | --- |
+| `user` | Tercihler, çalışma biçimi | evet |
+| `machine` | Donanım, OS, kurulu araçlar | hayır |
+| `experience` | Başarı, başarısızlık, hata, çözüm, çıkarım | evet |
+| `task` | Hedef, plan, durum, sonuç, kanıt | evet |
+| `tool` | Yetenek, kullanım, sorun, performans | evet |
+| `skill` | Prosedür, koşul, doğrulama, sürüm | evet |
+| `project` | Hedef, mimari karar, bağlam | evet |
 
-Kategoriler aynı veritabanında `category` alanı ile ayrılır. User ve machine kayıtları birbirine yazılmaz.
+User ve machine kayıtları birbirine yazılmaz.
 
-## Kayıt alanları
+## Motor işlemleri
 
-`memory_id`, `category`, `title`, `content`, `tags`, `source`, `confidence`, `created_at`, `updated_at`, `last_accessed_at`, `access_count`, `importance`, `status`, `version`, `metadata`.
+HEAD motorunda bulunanlar: `create_memory`, `get_memory`, `update_memory`, `archive_memory`, `restore_memory`, `delete_memory`, `search_memory`, `list_memories`, `get_memory_history`, `rollback_memory`, `export_memories`, `import_memories`, `record_experience_failure`, `record_experience_success`, `transition_skill`.
 
-Kurallar:
+Motor API’sinin bulunması, Qwen’in üretim görevlerinde bu işlemleri kullanabildiği anlamına gelmez.
 
-- `memory_id` benzersizdir.
-- Tarihler UTC ISO 8601'dir.
-- `confidence` 0.0–1.0 arasındadır.
-- `importance` 0–100 arasındadır.
-- `status`: `active`, `archived`, `deleted`.
-- Güncelleme `version` artırır.
-- Geçmiş sürümler `rollback_memory` ile geri alınır.
+Kalıcı fiziksel silme yoktur. Git bellek sürümlemesi Faz 13 kapsamındadır ve `not_started`dır. SQLite sürüm geçmişi motorda vardır.
 
-Durum: `verified`.
+## Üretim model erişimi — HEAD
 
-## Depolama
+`install_memory_search` yalnızca `memory.search` kaydeder. Araç `observe` ister ve varsayılan açıktır.
 
-```text
-data/memory/
-  user/ machine/ experience/ task/ tool/ skill/ project/
-  index/maraton_memory.sqlite3
-```
+Katalogda olmayanlar: `memory.create`, `memory.get`, `memory.update`, `memory.history`.
 
-SQLite ayarları: WAL, foreign keys, transaction, indeksler, migration tablosu.
+Bu yüzden P5-01 ve P5-04 FAIL’dir. Seed Python Memory Engine ile yapıldı; bu Qwen yazma başarısı değildir.
 
-Arama SQLite FTS5 iledir. FTS5 yoksa motor açık hata verir.
+`memory.search` ve otomatik enjeksiyon özet döndürür. Tam içerik her zaman modele gitmez. P5-02 bu yüzden zayıf PASS’tir.
 
-Rust motoru `rusqlite` bundled SQLite kullanır. WAL, foreign keys, FTS5 ve Python şema sürümü 1 korunur. Rust, Python'un yazdığı geçici veritabanını okuyabilir.
+Hedef: Qwen üretim görevlerinde search, create, get, update, history kullanır. Canlı kanıt olmadan bu hedef `implemented` sayılmaz.
 
-Markdown dışa aktarma bu fazda yoktur. JSON export vardır.
+## Deneyim kaydı
 
-Git bellek sürümlemesi: `not_implemented`. SQLite sürüm geçmişi: `verified`.
+HEAD `run_task` sonunda, araç çalışmış terminal görevlerde deneyim yazar.
 
-## İşlemler
+- Başarı: `Completed && verified_success`.
+- Doğrulanmamış `Completed`: failure / unverified.
+- `Failed`: failure.
+- Motor `record_experience_success` kendi başına `verified_success` kontrol etmez. Üretim kapısı Agent Loop’tadır.
 
-| İşlem | Durum |
-| --- | --- |
-| `create_memory` | verified |
-| `get_memory` | verified |
-| `update_memory` | verified |
-| `archive_memory` | verified |
-| `restore_memory` | verified |
-| `delete_memory` (soft delete) | verified |
-| `search_memory` | verified |
-| `list_memories` | verified |
-| `get_memory_history` | verified |
-| `rollback_memory` | verified |
-| `export_memories` | verified |
-| `import_memories` | verified |
-| Kalıcı fiziksel silme | not_implemented |
+Hedef sözleşme:
 
-Arama: kategori, etiket, durum, metin, önem/güven/erişim/güncelleme sıralaması, limit ve offset. Sonuçlar özet döndürür.
+- Başarısız görev doğrulanmış gerçek olmaz; doğrulama bekleyen deneyim adayı olur.
+- Başarı deneyimi model iddiasına göre değil bağımsız verification sonucuna göre yazılır.
+- Verification kimliği ve kuralı deneyim kaydına bağlanır.
+- Deneyim otomatik skill olmaz.
 
-Rust Memory Engine `create_memory`, `update_memory`, `search_memory` ve `record_experience_failure` çağrılarını sırasıyla `CreateMemory`, `UpdateMemory`, `SearchMemory` ve `ExperienceFailure` istek yapılarıyla alır. Python API aynı alanları anahtar kelime argümanı olarak korur.
+HEAD failure kaydı `category: experience`, `status: active`, `confidence: 0.6`, `verified_skill: false` yazar. Aday durum şemada yoktur. Aktif arama bu kaydı gerçek gibi sunabilir. Bu açık `MEM-004` ile kapatılır.
 
-## Deneyim ve skill
+## Retrieval
 
-Başarısız görev deneyimi hata, araçlar, neden, denenen çözüm, sonuç ve çıkarım kaydeder. Başarı deneyimi yalnızca `verified_success=true` olduğunda yazılır. Doğrulanmamış `Completed` başarı kaydı üretmez.
+HEAD: her turda hedef token’larıyla en fazla 4 aktif hit enjekte edilir. Kategori ve skill lifecycle süzülmez. Qwen `memory.search` çağırabilir.
 
-Deneyim otomatik doğrulanmış skill olmaz.
+Hedef: her yeni görevde experience, lesson ve uygun skill getirilir. Getirme ayrı süreçte kanıtlanır.
 
-Skill yaşam döngüsü: `candidate` → `testing` → `verified` → `active` → `deprecated`.
+## Skill yaşam döngüsü
 
-Test edilmemiş skill `active` olamaz. `verified` için test kanıtı gerekir.
+`candidate` → `testing` → `verified` → `active` → `deprecated`.
 
-Kod üretip çalıştıran skill sistemi: `not_implemented`.
+Testsiz skill `active` olamaz. HEAD Agent Loop `transition_skill` çağırmaz. Kod üretip çalıştıran skill sistemi `not_started`dır; Faz 14’tedir.
 
-## Export / import
+Arama HEAD’de `status: active` kullanır. Lifecycle `candidate` olsa da kayıt enjekte edilebilir. Hedef retrieval lifecycle süzer.
 
-Export JSON'dur, şema sürümü ve SHA-256 manifest içerir. `machine` varsayılan olarak dışarı çıkmaz.
+## Öğrenme kanıtı
 
-Import şema ve hash doğrular, bozuk kaydı reddeder, aynı `memory_id` üzerine yazmaz, çakışmayı raporlar, transaction kullanır, dry-run destekler.
+1. İlk görevde başlangıç davranışı ölçülür.
+2. Deneyim kaydedilir.
+3. Yeni görev ayrı süreçte başlar.
+4. Önceki kaydın hafızadan alındığı gösterilir.
+5. Davranış farkı ölçülür.
+6. Başarı bağımsız doğrulanır.
 
-Otomatik senkronizasyon: `not_implemented`.
+Model cümlesi kanıt değildir. Öğrenme kaynak kodu değiştirmez.
 
 ## Güvenlik
 
-Parametreli SQL, path doğrulama, JSON boyut sınırı, geçersiz kategori/metadata reddi, bütünlük kontrolü uygulanır.
+Parametreli SQL, path doğrulama, JSON boyut sınırı, sır kalıbı reddi durur. Öğrenme Policy Engine’i değiştiremez. Model `verified_success` yazamaz.
 
-Kesin sır kalıpları kaydedilmez. Belirsiz eşleşme `sensitivity=uncertain` olarak işaretlenir; kesin sır sayılmaz.
+## HEAD durum özeti
 
-## Tutarlılık
+| Alan | Değer |
+| --- | --- |
+| Motor `code_status` | implemented |
+| Üretim model CRUD `code_status` | partial |
+| `unit_test_status` | passed |
+| `integration_test_status` | passed |
+| `live_qwen_status` | failed |
+| `independent_evidence_status` | recorded |
+| `acceptance_status` | not_accepted |
 
-Yazma, sürüm kaydı ve FTS güncellemesi aynı transaction içindedir. Import hata verirse mevcut kayıtlar korunur.
-
-Çökme sonrası FTS yeniden kurulum aracı: `not_implemented`.
+P5-02, P5-03, P5-05, P5-06 tarihsel PASS’tir; kapanış değildir. P5-01 ve P5-04 FAIL’dir.

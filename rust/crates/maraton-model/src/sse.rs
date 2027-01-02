@@ -267,12 +267,28 @@ fn finish_parsed_response(
     request_id: Option<String>,
     empty_reason: &str,
 ) -> Result<ChatResponse, ModelError> {
-    let (content, tool_calls) = apply_qwen_tool_calls(content, tool_calls)?;
+    let truncated = finish_reason.as_deref() == Some("length");
+    let (content, tool_calls) = if truncated {
+        match apply_qwen_tool_calls(content.clone(), tool_calls.clone()) {
+            Ok(parsed) => parsed,
+            Err(_) => (content, Vec::new()),
+        }
+    } else {
+        apply_qwen_tool_calls(content, tool_calls)?
+    };
+    let tool_calls = if truncated {
+        tool_calls
+            .into_iter()
+            .filter(|call| call.arguments.is_object())
+            .collect()
+    } else {
+        tool_calls
+    };
     let has_content = content.as_ref().is_some_and(|text| !text.trim().is_empty());
     let has_reasoning = reasoning_content
         .as_ref()
         .is_some_and(|text| !text.trim().is_empty());
-    if !has_content && tool_calls.is_empty() && !has_reasoning {
+    if !has_content && tool_calls.is_empty() && !has_reasoning && !truncated {
         return Err(ModelError::InvalidResponse(empty_reason.into()));
     }
     Ok(ChatResponse {

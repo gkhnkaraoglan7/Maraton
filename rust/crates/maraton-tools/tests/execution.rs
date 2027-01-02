@@ -143,6 +143,75 @@ async fn registered_enabled_safe_tool_executes() {
 }
 
 #[tokio::test]
+async fn idempotent_observation_success_reports_no_side_effect() {
+    let root = temp_root("observe-side-effect");
+    let mut registry = ToolRegistry::new();
+    register(
+        &mut registry,
+        RegisterTool {
+            tool_id: "test.echo",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "idempotent",
+            output: output_schema(),
+        },
+    );
+    let mut gateway = gateway_for(&root, registry);
+    gateway.register_handler("test.echo", Arc::new(EchoOkHandler));
+    let result = gateway
+        .invoke_call(
+            request("task-1", "test.echo", "call-1", json!({"path": "readme"})),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded);
+    assert!(result.execution_performed);
+    assert!(result.handler_invoked);
+    assert_eq!(
+        result.side_effect_state, "none",
+        "gözlem aracı yan etki uygulamış gibi görünmemeli: {}",
+        result.side_effect_state
+    );
+    assert!(
+        result
+            .tool_message()
+            .contains("\"side_effect_state\":\"none\""),
+        "model görünen gözlem sonucu applied dememeli: {}",
+        result.tool_message()
+    );
+}
+
+#[tokio::test]
+async fn non_idempotent_success_reports_applied_side_effect() {
+    let root = temp_root("write-side-effect");
+    let mut registry = ToolRegistry::new();
+    register(
+        &mut registry,
+        RegisterTool {
+            tool_id: "test.effect",
+            risk: "observation",
+            perms: vec!["observe".into()],
+            enabled: true,
+            timeout: 2.0,
+            idempotency: "non_idempotent",
+            output: output_schema(),
+        },
+    );
+    let mut gateway = gateway_for(&root, registry);
+    gateway.register_handler("test.effect", Arc::new(EchoOkHandler));
+    let result = gateway
+        .invoke_call(
+            request("task-1", "test.effect", "call-1", json!({"path": "notes"})),
+            &ExecutionCancel::new(),
+        )
+        .await;
+    assert_eq!(result.status, ExecutionStatus::Succeeded);
+    assert_eq!(result.side_effect_state, "applied");
+}
+
+#[tokio::test]
 async fn unknown_tool_is_not_executed() {
     let root = temp_root("unknown");
     let mut gateway = gateway_for(&root, ToolRegistry::new());
@@ -1355,6 +1424,15 @@ impl ExecutionAuditStore for FailFinalAuditStore {
         record: &StoredIdempotency,
     ) -> Result<(), maraton_tools::ExecutionAuditError> {
         self.inner.complete_idempotency(record)
+    }
+
+    fn invalidate_task_tool_idempotency(
+        &mut self,
+        task_id: &str,
+        tool_ids: &[String],
+    ) -> Result<(), maraton_tools::ExecutionAuditError> {
+        self.inner
+            .invalidate_task_tool_idempotency(task_id, tool_ids)
     }
 }
 

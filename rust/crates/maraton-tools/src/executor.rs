@@ -1,5 +1,6 @@
 use crate::audit_store::{
-    record_from_result, ExecutionAuditStore, ReservationAttempt, StoredIdempotency,
+    record_from_result, retryable_precondition_error, ExecutionAuditStore, ReservationAttempt,
+    StoredIdempotency,
 };
 use crate::cancel::ExecutionCancel;
 use crate::execution::{ExecutionResult, ExecutionStatus, InvokeRequest};
@@ -223,7 +224,12 @@ impl ToolExecutor {
                     result.execution_performed = true;
                     result.gateway.execution_performed = true;
                     result.gateway.status = "executed".into();
-                    result.side_effect_state = "applied".into();
+                    result.side_effect_state =
+                        if tool.idempotency_behavior == IdempotencyBehavior::Idempotent {
+                            "none".into()
+                        } else {
+                            "applied".into()
+                        };
                 }
             }
         }
@@ -235,6 +241,8 @@ impl ToolExecutor {
             IdempotencyBehavior::NonIdempotent => "non_idempotent".into(),
         };
 
+        let definite_precondition_failure = result.status == ExecutionStatus::Failed
+            && retryable_precondition_error(result.error.as_deref());
         let uncertain = matches!(
             result.status,
             ExecutionStatus::TimedOut | ExecutionStatus::Cancelled
@@ -249,7 +257,8 @@ impl ToolExecutor {
             result.handler_invoked,
             &result.side_effect_state,
             uncertain
-                || (tool.idempotency_behavior == IdempotencyBehavior::NonIdempotent
+                || (!definite_precondition_failure
+                    && tool.idempotency_behavior == IdempotencyBehavior::NonIdempotent
                     && result.status != ExecutionStatus::Succeeded),
         )
         .is_err()
@@ -358,9 +367,19 @@ fn apply_occupied(
     tool: &ToolDefinition,
     result: &mut ExecutionResult,
 ) -> IdempotencyDecision {
-    match tool.idempotency_behavior {
+    let preview_replay = previous_preview_succeeded(&previous);
+    match if preview_replay {
+        IdempotencyBehavior::Idempotent
+    } else {
+        tool.idempotency_behavior
+    } {
         IdempotencyBehavior::Idempotent | IdempotencyBehavior::Conditional => {
-            if previous.status == ExecutionStatus::Succeeded && !previous.uncertain {
+            let replayable = !previous.uncertain
+                && matches!(
+                    previous.status,
+                    ExecutionStatus::Succeeded | ExecutionStatus::Failed
+                );
+            if replayable {
                 if let Ok(mut replayed) =
                     serde_json::from_str::<ExecutionResult>(&previous.result_json)
                 {
@@ -435,6 +454,17 @@ fn complete_reservation(
         handler_invoked,
         side_effect_state: side_effect_state.to_string(),
     })
+}
+
+fn previous_preview_succeeded(previous: &StoredIdempotency) -> bool {
+    if previous.status != ExecutionStatus::Succeeded || previous.uncertain {
+        return false;
+    }
+    serde_json::from_str::<ExecutionResult>(&previous.result_json)
+        .ok()
+        .and_then(|result| result.output)
+        .and_then(|output| output.get("preview").and_then(Value::as_bool))
+        == Some(true)
 }
 
 fn idempotency_key(request: &InvokeRequest, arguments: &Value) -> String {

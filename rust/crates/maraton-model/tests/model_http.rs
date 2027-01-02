@@ -155,6 +155,28 @@ fn chat_ok() -> Value {
 }
 
 #[tokio::test]
+async fn chat_can_disable_thinking_in_template_kwargs() {
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_clone = Arc::clone(&seen);
+    let server = MockServer::spawn(move |_, body| {
+        *seen_clone.lock().unwrap() = body;
+        MockReply::json(200, chat_ok())
+    })
+    .await;
+    let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();
+    let mut request = client.default_request(vec![maraton_model::ChatMessage::user("selam")]);
+    request.enable_thinking = Some(false);
+    client.chat(&request, &Default::default()).await.unwrap();
+    let body = seen.lock().unwrap().clone();
+    let parsed: Value = serde_json::from_str(&body).expect("istek JSON olmalı");
+    assert_eq!(
+        parsed["chat_template_kwargs"]["enable_thinking"],
+        json!(false),
+        "kesilme sonrası düşünce kapatılabilmeli: {body}"
+    );
+}
+
+#[tokio::test]
 async fn successful_chat() {
     let server = MockServer::spawn(|_, _| MockReply::json(200, chat_ok())).await;
     let client = OpenAiCompatibleClient::new(test_config(&server.base_url)).unwrap();

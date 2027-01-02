@@ -81,6 +81,11 @@ pub trait ExecutionAuditStore {
         &mut self,
         record: &StoredIdempotency,
     ) -> Result<(), ExecutionAuditError>;
+    fn invalidate_task_tool_idempotency(
+        &mut self,
+        task_id: &str,
+        tool_ids: &[String],
+    ) -> Result<(), ExecutionAuditError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +112,39 @@ impl StoredIdempotency {
                 "reserved" | "handler_started" | "uncertain"
             )
     }
+
+    pub fn retryable_definite_precondition_failure(&self) -> bool {
+        if self.uncertain || self.status != ExecutionStatus::Failed {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&self.result_json) else {
+            return false;
+        };
+        retryable_precondition_error(value.get("error").and_then(serde_json::Value::as_str))
+    }
+}
+
+pub fn retryable_precondition_error(error: Option<&str>) -> bool {
+    matches!(
+        error,
+        Some(
+            "browser_not_running"
+                | "browser_process_exited"
+                | "browser_session_invalid"
+                | "browser_runtime_unavailable"
+                | "kayıt skill değil"
+                | "test edilmemiş skill active olamaz"
+                | "geçersiz skill geçişi"
+                | "verified için test kanıtı gerekir"
+                | "geçersiz skill yaşam döngüsü"
+                | "test edilmemiş araç active olamaz"
+                | "created araç yok"
+                | "created araç yalnızca gözlem araçlarını sarabilir"
+                | "tool_id created. ile başlamalıdır"
+                | "doğrulanmış skill içeriği değiştirilemez"
+                | "finding kaynak dosyada yok; uydurma kayıt reddedildi"
+        )
+    )
 }
 
 pub struct SqliteExecutionAuditStore {
@@ -437,9 +475,17 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|err| ExecutionAuditError(err.to_string()))?;
         if let Some(existing) = lookup_idempotency_tx(&tx, key)? {
-            tx.commit()
+            if existing.retryable_definite_precondition_failure() {
+                tx.execute(
+                    "DELETE FROM tool_execution_idempotency WHERE idempotency_key = ?1",
+                    params![key],
+                )
                 .map_err(|err| ExecutionAuditError(err.to_string()))?;
-            return Ok(ReservationAttempt::Occupied(existing));
+            } else {
+                tx.commit()
+                    .map_err(|err| ExecutionAuditError(err.to_string()))?;
+                return Ok(ReservationAttempt::Occupied(existing));
+            }
         }
         tx.execute(
             "INSERT INTO tool_execution_idempotency (
@@ -532,6 +578,30 @@ impl ExecutionAuditStore for SqliteExecutionAuditStore {
             .map_err(|err| ExecutionAuditError(err.to_string()))?;
         Ok(())
     }
+
+    fn invalidate_task_tool_idempotency(
+        &mut self,
+        task_id: &str,
+        tool_ids: &[String],
+    ) -> Result<(), ExecutionAuditError> {
+        if tool_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        for tool_id in tool_ids {
+            tx.execute(
+                "DELETE FROM tool_execution_idempotency WHERE task_id = ?1 AND tool_id = ?2",
+                params![task_id, tool_id],
+            )
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|err| ExecutionAuditError(err.to_string()))?;
+        Ok(())
+    }
 }
 
 pub struct FailingExecutionAuditStore;
@@ -580,6 +650,14 @@ impl ExecutionAuditStore for FailingExecutionAuditStore {
     fn complete_idempotency(
         &mut self,
         _record: &StoredIdempotency,
+    ) -> Result<(), ExecutionAuditError> {
+        Err(ExecutionAuditError("audit yazımı başarısız".into()))
+    }
+
+    fn invalidate_task_tool_idempotency(
+        &mut self,
+        _task_id: &str,
+        _tool_ids: &[String],
     ) -> Result<(), ExecutionAuditError> {
         Err(ExecutionAuditError("audit yazımı başarısız".into()))
     }

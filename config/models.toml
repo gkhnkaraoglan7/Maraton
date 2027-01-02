@@ -20,8 +20,10 @@ quant = "Q4_K_M"
 # 10240: 45 araçlık gözlem kataloğu ilk istekte ~5239 gerçek token tutar; 4096 taşar.
 # 8192 README sonrası bütçeyi doldurur. 12288/16384 RTX 4050 6GB üzerinde ngl 99 ile sığmadı.
 # llama-server: -c 10240 --parallel 1 -ngl 99. Core limiti sunucudan büyük olamaz.
+# max_tokens=512 canlıda düşünce+uzun cevap/tool-call için yetmedi (T10-01 completion=512).
+# 1536 tavanı kör yükseltme değildir: her istekte kalan context'e göre kısılır.
 context_limit = 10240
-max_tokens = 512
+max_tokens = 1536
 temperature = 0.2
 streaming = true
 tool_calling = true

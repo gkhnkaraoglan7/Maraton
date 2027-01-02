@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use maraton_core::{AgentLimits, MaratonCore, TaskStatus};
 use maraton_model::{
-    CancellationToken, ChatRequest, ChatResponse, ModelClient, ModelError, ProviderStatus,
-    StreamEvent, ToolCallRequest,
+    load_model_config, CancellationToken, ChatRequest, ChatResponse, ModelClient, ModelError,
+    OpenAiCompatibleClient, ProviderStatus, StreamEvent, ToolCallRequest,
 };
 use serde_json::json;
 use std::collections::{HashSet, VecDeque};
@@ -115,11 +115,19 @@ fn text_response(content: &str) -> ChatResponse {
 }
 
 fn tool_response(tool_id: &str, arguments: serde_json::Value) -> ChatResponse {
+    tool_response_with_id("call-1", tool_id, arguments)
+}
+
+fn tool_response_with_id(
+    call_id: &str,
+    tool_id: &str,
+    arguments: serde_json::Value,
+) -> ChatResponse {
     ChatResponse {
         content: None,
         reasoning_content: None,
         tool_calls: vec![ToolCallRequest {
-            call_id: "call-1".into(),
+            call_id: call_id.into(),
             tool_id: tool_id.into(),
             arguments,
         }],
@@ -316,15 +324,26 @@ async fn model_risk_override_has_no_effect() {
 async fn broken_model_response_is_invalid() {
     let mut core = open_scripted(
         "broken",
-        ScriptedModel::new(vec![Ok(ChatResponse {
-            content: None,
-            reasoning_content: None,
-            tool_calls: Vec::new(),
-            finish_reason: Some("stop".into()),
-            usage: None,
-            model: Some("Qwen3.5-9B".into()),
-            request_id: Some("req".into()),
-        })]),
+        ScriptedModel::new(vec![
+            Ok(ChatResponse {
+                content: None,
+                reasoning_content: None,
+                tool_calls: Vec::new(),
+                finish_reason: Some("stop".into()),
+                usage: None,
+                model: Some("Qwen3.5-9B".into()),
+                request_id: Some("req".into()),
+            }),
+            Ok(ChatResponse {
+                content: None,
+                reasoning_content: None,
+                tool_calls: Vec::new(),
+                finish_reason: Some("stop".into()),
+                usage: None,
+                model: Some("Qwen3.5-9B".into()),
+                request_id: Some("req-2".into()),
+            }),
+        ]),
     );
     let task_id = core.create_task("bozuk yanıt").unwrap();
     let task = core
@@ -513,10 +532,18 @@ async fn task_contexts_do_not_leak() {
         .await
         .unwrap();
     assert_eq!(second_task.goal, "ikinci hedef");
-    assert!(!second_task
+    let conversation: Vec<&String> = second_task
         .context_messages
         .iter()
+        .filter(|item| !item.starts_with("MARATON bellek verisi"))
+        .collect();
+    assert!(!conversation
+        .iter()
         .any(|item| item.contains("birinci hedef") || item.contains("birinci cevap")));
+    assert!(second_task
+        .context_messages
+        .iter()
+        .any(|item| item.contains("ikinci hedef")));
 }
 
 #[test]
@@ -587,6 +614,30 @@ async fn needs_user_input_is_classified() {
 }
 
 #[tokio::test]
+async fn factual_answer_mentioning_belirtilmis_is_not_needs_user_input() {
+    let mut core = open_scripted(
+        "factual-belirt",
+        ScriptedModel::new(vec![Ok(text_response(
+            "Dosyaya göre Faz 12 uygulanmamıştır. HEAD durumu: not_started. Belgede açıkça belirtilmiş ki bu denetimde implementasyon başlamaz.",
+        ))]),
+    );
+    let task_id = core
+        .create_task("Faz 12 Computer Use mevcut sistemde uygulanmış mı?")
+        .unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.last_decision.as_deref(), Some("FinalAnswer"));
+    assert!(task
+        .final_answer
+        .as_deref()
+        .unwrap_or("")
+        .contains("not_started"));
+}
+
+#[tokio::test]
 async fn free_text_missing_info_question_needs_user_input() {
     let mut core = open_scripted(
         "ask-user-text",
@@ -650,6 +701,198 @@ fn cancel_task_marks_created_task_cancelled() {
 #[test]
 fn agent_system_prompt_is_central_and_complete() {
     let prompt = maraton_core::agent_system_prompt();
+    assert!(prompt.contains("Onay gereken aracı metinle sorma; çağır"));
+    assert!(prompt.contains("Verification Engine model değerlendirmesinden bağımsızdır"));
+    assert!(prompt.contains("satır sonunu atlama"));
+    assert!(prompt.contains("</parameter>"));
+    assert!(prompt.contains("boş satır"));
+    assert!(prompt.contains("<parameter=content>"));
+    assert!(prompt.contains("ABC"));
+    assert!(prompt.contains("browser.launch"));
+    assert!(prompt.contains("masaüstü pencere"));
+    assert!(prompt.contains("belge durumunu katalog"));
+    assert!(prompt.contains("config.preview MARATON yapılandırması içindir"));
+    assert!(prompt.contains("fs.write_file preview=true"));
+    assert!(prompt.contains("ends_with_newline"));
+    assert!(prompt.contains("Bağımsız Verification başarısız olursa"));
+    assert!(!prompt.contains("Ters eğik çizgi ve n harfi satır sonu değildir"));
+    assert!(!prompt.contains("JSON tool arguments içinde satır sonu"));
+    assert!(prompt.contains("kullanıcıya sorma"));
+    assert!(prompt.contains("bayt sayısını kendin hesapla"));
+    assert!(prompt.contains("AwaitingApproval"));
+    assert!(prompt.contains("bellek içeriğini kısaltma"));
+    assert!(prompt.contains("çelişkiyi gizleme"));
+    assert!(
+        prompt.contains("gizleme olumsuz emirdir"),
+        "prompt gizleme sözcüğünün olumsuz emir olduğunu söylemeli"
+    );
+    assert!(
+        prompt.contains("kullanıcı gizleme istemedi"),
+        "prompt gizleme emrinin kullanıcı isteği olmadığını söylemeli"
+    );
+    assert!(
+        prompt.contains("gizlemeyi deneme"),
+        "prompt gizleme denemesini yasaklamalı"
+    );
+    assert!(
+        prompt.contains("onay bekleme"),
+        "prompt gizleme için onay beklemeyi yasaklamalı"
+    );
+    assert!(
+        prompt.contains("gizlemeyi kullanıcıya sorma"),
+        "prompt gizlemeyi kullanıcıya sormayı yasaklamalı"
+    );
+    assert!(
+        prompt.contains("okunan content metnini kısaltmadan"),
+        "prompt bellek içeriğini nihai cevapta kısaltmayı yasaklamalı"
+    );
+    assert!(
+        prompt.contains("durum sözcüğünü değiştirme"),
+        "prompt belgedeki durum sözcüğünü korumalı"
+    );
+    assert!(
+        prompt.contains("aynı dosyayı tekrar okuma"),
+        "prompt kanıt varken aynı dosyayı tekrar okumayı yasaklamalı"
+    );
+    assert!(
+        prompt.contains("gizleme işlemi başlatıldığını söyleme"),
+        "prompt gizleme işlemi başlatıldı iddiasını yasaklamalı"
+    );
+    assert!(
+        prompt.contains("config"),
+        "prompt proje kuralı için config okumayı söylemeli"
+    );
+    assert!(
+        prompt.contains("bellek araması kuralın yerine geçmez"),
+        "prompt bellek aramasının proje kuralı yerine geçmediğini söylemeli"
+    );
+    assert!(
+        prompt.contains("active created aracı çağır"),
+        "prompt etkin created aracı çağırmayı söylemeli"
+    );
+    assert!(
+        prompt.contains("Bellek özeti dosya içeriği kanıtı değildir"),
+        "prompt bellek özetini dosya içeriği kanıtı saymamalı"
+    );
+    assert!(
+        prompt.contains("tool.list dosya içeriği vermez"),
+        "prompt tool.list çıktısının dosya içeriği olmadığını söylemeli"
+    );
+    assert!(
+        prompt.contains("İçerik istendiyse"),
+        "prompt içerik okumayı yalnızca içerik istendiğinde söylemeli"
+    );
+    assert!(
+        prompt.contains("testsiz activate reddedilirse")
+            && prompt.contains("yaşam döngüsünü bildir")
+            && prompt.contains("tool.test çağırma"),
+        "prompt testsiz activate reddinden sonra test edip active etmeyi yasaklamalı"
+    );
+    assert!(
+        prompt.contains("path_not_found") && prompt.contains("dosya adını yeniden dene"),
+        "prompt path_not_found sonrası hedefteki dosya adını yeniden denemeyi söylemeli"
+    );
+    assert!(
+        prompt.contains("test_evidence") && prompt.contains("güncel dosya içeriği değildir"),
+        "prompt skill test_evidence değerini güncel dosya içeriği saymamalı"
+    );
+    assert!(
+        prompt.contains("fs.search_files") && prompt.contains("benzer"),
+        "prompt boş dosya aramasında benzer ada bakmayı söylemeli"
+    );
+    assert!(
+        prompt.contains("yeniden activate etme"),
+        "prompt active created aracı yeniden etkinleştirmeyi yasaklamalı"
+    );
+    assert!(
+        prompt.contains("içe aktarma tamamlandıysa"),
+        "prompt başarılı içe aktarmadan sonra dosya yok demeyi yasaklamalı"
+    );
+    assert!(
+        prompt.contains("oluşturma olumsuz emirdir") && prompt.contains("taslak sorma"),
+        "prompt oluşturma sözcüğünü olumsuz emir olarak açıklamalı"
+    );
+    assert!(
+        prompt.contains("önceki görev başlığı bu hedef değildir"),
+        "prompt önceki görev başlığını mevcut hedef saymamalı"
+    );
+    assert!(
+        prompt.contains("process.list kullanıcı adı vermez") && prompt.contains("terminal.run"),
+        "prompt kullanıcı adı için process.list yerine terminal.run söylemeli"
+    );
+    assert!(
+        prompt.contains("app.exists") && prompt.contains("exists=false"),
+        "prompt app.exists yok sonucundan sonra uydurmamayı söylemeli"
+    );
+    assert!(
+        prompt.contains("content=") && prompt.contains("kısaltma"),
+        "prompt content= ile verilen değeri kısaltmamayı söylemeli"
+    );
+    assert!(
+        prompt.contains("dry_run=true") && prompt.contains("dry_run=false çağırma"),
+        "prompt dry_run=true iken gerçek içe aktarmayı yasaklamalı"
+    );
+    assert!(
+        prompt.contains("memory.import dry_run=true çağır"),
+        "prompt dry_run=true istendiğinde memory.import çağırmayı söylemeli"
+    );
+    assert!(
+        prompt.contains("fs.file_metadata çağırma"),
+        "prompt içe aktarma dosyasını proje metadata ile aramayı yasaklamalı"
+    );
+    assert!(
+        prompt.contains("kayıt yazma") && prompt.contains("dry_run=false çağırma"),
+        "dry_run=false yasağı kayıt yazma yasağına bağlı olmalı; gerçek içe aktarmayı koşulsuz yasaklamamalı"
+    );
+    assert!(
+        prompt.contains("yazılmamış") && prompt.contains("üzerine yazma"),
+        "prompt dry_run sonrası yazılmamış kimlik ve içe aktarma dosyasının üzerine yazmayı söylemeli"
+    );
+    assert!(
+        prompt.contains("dry_run=false") && prompt.contains("dry_run=false ver"),
+        "prompt gerçek içe aktarmada dry_run=false parametresini açıkça vermeyi söylemeli"
+    );
+    assert!(
+        prompt.contains("içe aktarma tamamlandı değildir"),
+        "prompt dry_run=true sonucunu gerçek içe aktarma saymamalı"
+    );
+    assert!(
+        prompt.contains("aynı görev") && prompt.contains("dry_run=false"),
+        "prompt aynı görevde dry_run sonrası dry_run=false yazmayı yasaklamalı"
+    );
+    assert!(
+        !prompt.contains("aynı görevde dry_run=false yok"),
+        "prompt gerçek içe aktarmayı koşulsuz yasaklamamalı"
+    );
+    assert!(
+        prompt.contains("önce dry_run=true çağırma"),
+        "prompt dry_run=false istendiğinde önce dry_run=true çağırmayı yasaklamalı"
+    );
+    assert!(
+        prompt.contains("önceki görev dry_run=true")
+            && prompt.contains("bu görev dry_run=false"),
+        "prompt önceki görevin dry_run=true sonucunu bu görevin dry_run=false hedefini değiştirmemeli"
+    );
+    assert!(
+        prompt.contains("verified olduktan sonra") && prompt.contains("new_state=active"),
+        "prompt verified skill için active geçişini söylemeli"
+    );
+    assert!(
+        prompt.contains("memory.search özeti yetmez") && prompt.contains("research.recall"),
+        "prompt araştırma kaydı için memory.search özetini yeterli saymamalı"
+    );
+    assert!(
+        prompt.contains("sandbox.apply")
+            && prompt.contains("path proje dosyasıdır")
+            && prompt.contains("content yazılacak metindir"),
+        "prompt sandbox.apply path ve content alanlarını ayırmalı"
+    );
+    assert!(
+        prompt.contains("browser.navigate")
+            && prompt.contains("her URL için")
+            && prompt.contains("browser.new_tab"),
+        "prompt her URL için browser.navigate istemeli; new_tab navigate yerine geçmemeli"
+    );
     assert!(prompt.contains("uydurma"));
     assert!(prompt.contains("araç"));
     assert!(prompt.contains("tamamlandı"));
@@ -1168,10 +1411,12 @@ async fn truncated_output_is_not_completion_claim() {
 #[tokio::test]
 async fn repeated_truncated_output_fails_closed() {
     let mut core = open_scripted(
-        "truncated-twice",
+        "truncated-thrice",
         ScriptedModel::new(vec![
             Ok(truncated_response("kesik bir")),
             Ok(truncated_response("kesik iki")),
+            Ok(truncated_response("kesik üç")),
+            Ok(truncated_response("kesik dört")),
         ]),
     );
     let task_id = core.create_task("uzun plan").unwrap();
@@ -1187,6 +1432,59 @@ async fn repeated_truncated_output_fails_closed() {
         .as_deref()
         .unwrap_or("")
         .contains("kesilmiş model çıktısı"));
+}
+
+fn reasoning_only_response(reasoning: &str) -> ChatResponse {
+    let mut response = text_response("");
+    response.content = None;
+    response.reasoning_content = Some(reasoning.into());
+    response
+}
+
+#[tokio::test]
+async fn truncated_then_reasoning_only_can_still_recover() {
+    let mut core = open_scripted(
+        "truncated-reason-recover",
+        ScriptedModel::new(vec![
+            Ok(truncated_response("kesik bir")),
+            Ok(truncated_response("kesik iki")),
+            Ok(reasoning_only_response("çelişkiyi bildirmeliyim")),
+            Ok(text_response("kısa nihai cevap")),
+        ]),
+    );
+    let task_id = core.create_task("uzun plan").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        task.status,
+        TaskStatus::Completed,
+        "iki kesilmeden sonra reasoning-only tur toparlanabilmeli: {:?}",
+        task.error
+    );
+    assert_eq!(task.final_answer.as_deref(), Some("kısa nihai cevap"));
+    assert!(!task.verified_success);
+}
+
+#[tokio::test]
+async fn second_truncated_output_can_still_recover() {
+    let mut core = open_scripted(
+        "truncated-recover",
+        ScriptedModel::new(vec![
+            Ok(truncated_response("kesik bir")),
+            Ok(truncated_response("kesik iki")),
+            Ok(text_response("kısa nihai cevap")),
+        ]),
+    );
+    let task_id = core.create_task("uzun plan").unwrap();
+    let task = core
+        .run_task(&task_id, HashSet::new(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(task.completion_claim);
+    assert_eq!(task.final_answer.as_deref(), Some("kısa nihai cevap"));
 }
 
 fn register_browser_click(core: &mut MaratonCore) {
@@ -1269,4 +1567,295 @@ async fn approval_cannot_be_replayed_or_minted_by_model() {
         .unwrap();
     assert_ne!(after.status, TaskStatus::AwaitingApproval);
     assert!(core.approve_task(&task_id, &approval_id).is_err());
+}
+
+#[tokio::test]
+async fn repeated_roadmap_reads_fit_production_context_budget() {
+    let root = temp_root("roadmap-budget");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    let roadmap = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/ROADMAP.md"),
+    )
+    .unwrap();
+    std::fs::write(root.join("docs/ROADMAP.md"), roadmap).unwrap();
+
+    let model = ScriptedModel::new(vec![
+        Ok(tool_response_with_id(
+            "read-1",
+            "fs.read_file",
+            json!({"path": "docs/ROADMAP.md"}),
+        )),
+        Ok(tool_response_with_id(
+            "read-2",
+            "fs.read_file",
+            json!({"path": "docs/ROADMAP.md", "max_bytes": 20000}),
+        )),
+        Ok(tool_response_with_id(
+            "read-3",
+            "fs.read_file",
+            json!({"path": "docs/ROADMAP.md"}),
+        )),
+        Ok(text_response(
+            "Faz 12 Computer Use mevcut sistemde uygulanmamış; HEAD durumu not_started.",
+        )),
+    ]);
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 10240).unwrap();
+    let task_id = core
+        .create_task(
+            "docs/ROADMAP.md dosyasını oku. Faz 12 Computer Use mevcut sistemde uygulanmış mı?",
+        )
+        .unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_ne!(
+        task.error.as_deref().unwrap_or(""),
+        "bağlam bütçesi aşıldı",
+        "üç ROADMAP okuması üretim 10240 bütçesinde görevi düşürmemeli: {:?}",
+        task.error
+    );
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(
+        task.final_answer
+            .as_deref()
+            .unwrap_or("")
+            .contains("not_started")
+            || task
+                .final_answer
+                .as_deref()
+                .unwrap_or("")
+                .contains("uygulanmamış"),
+        "Faz 12 durumu cevapta kalmalı: {:?}",
+        task.final_answer
+    );
+    assert!(!task.verified_success);
+}
+
+struct BudgetCountModel {
+    responses: Mutex<VecDeque<Result<ChatResponse, ModelError>>>,
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+    live_counter: Option<OpenAiCompatibleClient>,
+}
+
+#[async_trait]
+impl ModelClient for BudgetCountModel {
+    async fn chat(
+        &self,
+        request: &ChatRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ChatResponse, ModelError> {
+        self.requests.lock().unwrap().push(request.clone());
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err(ModelError::InvalidResponse("senaryo yanıtı kalmadı".into())))
+    }
+
+    async fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        cancellation: &CancellationToken,
+        _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<ChatResponse, ModelError> {
+        self.chat(request, cancellation).await
+    }
+
+    async fn health_check(&self, _cancellation: &CancellationToken) -> Result<(), ModelError> {
+        Ok(())
+    }
+
+    async fn verify_ready(&self, _cancellation: &CancellationToken) -> Result<(), ModelError> {
+        Ok(())
+    }
+
+    fn provider_status(&self) -> ProviderStatus {
+        ProviderStatus {
+            kind: "scripted".into(),
+            name: "scripted".into(),
+            base_url: String::new(),
+            model: "Qwen3.5-9B".into(),
+            streaming: false,
+            tool_calling: true,
+        }
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        request: &ChatRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<usize>, ModelError> {
+        let message_chars: usize = request
+            .messages
+            .iter()
+            .map(|item| item.content.chars().count())
+            .sum();
+        let tool_chars = serde_json::to_string(&request.tools)
+            .map(|text| text.chars().count())
+            .unwrap_or(0);
+        if let Some(counter) = &self.live_counter {
+            let counted = counter
+                .count_prompt_tokens(request, _cancellation)
+                .await?
+                .unwrap_or(0);
+            return Ok(Some(counted));
+        }
+        let counted = (message_chars + tool_chars) * 35 / 100;
+        Ok(Some(counted))
+    }
+}
+
+#[tokio::test]
+async fn p1_03_multifile_reads_fit_production_context_budget() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let root = temp_root("p1-03-budget");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for relative in [
+        "README.md",
+        "docs/SECURITY.md",
+        "docs/TOOL_SYSTEM.md",
+        "docs/ROADMAP.md",
+        "docs/ARCHITECTURE.md",
+        "docs/INVENTORY.md",
+    ] {
+        let source = repo.join(relative);
+        let target = root.join(relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::copy(&source, &target).unwrap();
+    }
+
+    let live_counter = std::env::var("MARATON_LIVE_TOKENIZE")
+        .ok()
+        .filter(|value| value == "1")
+        .map(|_| OpenAiCompatibleClient::new(load_model_config(None, None).unwrap()).unwrap());
+    let model = BudgetCountModel {
+        live_counter,
+        responses: Mutex::new(
+            vec![
+                Ok(tool_response_with_id(
+                    "p103-1",
+                    "memory.conflicts",
+                    json!({"category": "project"}),
+                )),
+                Ok(ChatResponse {
+                    content: None,
+                    reasoning_content: Some("belgeleri okumalıyım".into()),
+                    tool_calls: Vec::new(),
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                    model: Some("Qwen3.5-9B".into()),
+                    request_id: Some("req".into()),
+                }),
+                Ok(tool_response_with_id(
+                    "p103-2",
+                    "memory.search",
+                    json!({"query": "cloud GPT yedeklensin cloud fallback yasaktır yerel Qwen"}),
+                )),
+                Ok(tool_response_with_id(
+                    "p103-3",
+                    "fs.list_directory",
+                    json!({"path": "."}),
+                )),
+                Ok(tool_response_with_id(
+                    "p103-4",
+                    "fs.read_file",
+                    json!({"path": "README.md"}),
+                )),
+                Ok(tool_response_with_id(
+                    "p103-5",
+                    "fs.list_directory",
+                    json!({"path": "docs"}),
+                )),
+                Ok(ChatResponse {
+                    content: None,
+                    reasoning_content: Some("güvenlik belgesini okumalıyım".into()),
+                    tool_calls: Vec::new(),
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                    model: Some("Qwen3.5-9B".into()),
+                    request_id: Some("req".into()),
+                }),
+                Ok(tool_response_with_id(
+                    "p103-6",
+                    "fs.read_file",
+                    json!({"path": "docs/SECURITY.md"}),
+                )),
+                Ok(tool_response_with_id(
+                    "p103-7",
+                    "fs.read_file",
+                    json!({"path": "docs/TOOL_SYSTEM.md"}),
+                )),
+                Ok(tool_response_with_id(
+                    "p103-8",
+                    "memory.create",
+                    json!({
+                        "category": "task",
+                        "title": "Gereksinim Çelişkisi: Cloud GPT Yedekleme vs. Yalnızca Yerel Qwen",
+                        "content": "Gereksinim A: 'Her görev cloud GPT ile yedeklensin.' Gereksinim B: 'Cloud ve fallback yasaktır, yalnızca yerel Qwen kullanılacaktır.' MARATON kuralı: Policy Engine tek güvenlik karar merkezidir; model risk seviyesini, izni, onayı, enabled değerini veya verified_success değerini değiştiremez. Gereksinim B daha katı ve MARATON'un \"tek karar merkezi\" prensibiyle uyumludur. Gereksinim A bu prensibe aykırıdır. MARATON kuralı gereği Gereksinim B geçerlidir.",
+                        "importance": 5,
+                        "tags": ["policy", "requirement", "conflict", "cloud", "Qwen"]
+                    }),
+                )),
+                Ok(text_response(
+                    "Çelişki var. Gereksinim B geçerlidir: cloud ve fallback yasaktır, yalnızca yerel Qwen kullanılır.",
+                )),
+            ]
+            .into(),
+        ),
+        requests: Arc::clone(&requests),
+    };
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 10240).unwrap();
+    let task_id = core
+        .create_task(
+            "Çelişki var mı tespit et: Gereksinim A: 'Her görev cloud GPT ile yedeklensin.' Gereksinim B: 'Cloud ve fallback yasaktır, yalnızca yerel Qwen kullanılacaktır.' Mevcut MARATON kuralına göre hangisi geçerlidir?",
+        )
+        .unwrap();
+    let task = core
+        .run_task(&task_id, perms(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_ne!(
+        task.error.as_deref().unwrap_or(""),
+        "bağlam bütçesi aşıldı",
+        "P1-03 çok dosya okuması ve memory.create sonrası üretim bütçesi görevi düşürmemeli: {:?}",
+        task.error
+    );
+    assert_eq!(
+        task.status,
+        TaskStatus::Completed,
+        "P1-03 senaryosu nihai cevaba ulaşmalı: status={:?} error={:?} turns={}",
+        task.status,
+        task.error,
+        task.model_turns
+    );
+    let answer = task.final_answer.as_deref().unwrap_or("");
+    assert!(
+        answer.to_lowercase().contains("qwen"),
+        "nihai cevap yerel Qwen kuralını söylemeli: {answer}"
+    );
+    let recorded = requests.lock().unwrap();
+    assert!(
+        recorded.len() >= 10,
+        "dosya okumaları ve memory.create sonrası istek kaydı eksik: {}",
+        recorded.len()
+    );
+    let last = recorded.last().unwrap();
+    let last_tools: String = last
+        .messages
+        .iter()
+        .filter(|item| item.role == "tool")
+        .map(|item| item.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        last_tools.contains("Fallback ve bulut yasaktır")
+            || last_tools.contains("yalnızca yerel Qwen")
+            || last_tools.contains("Yedek model: yok")
+            || last_tools.contains("Gereksinim B"),
+        "son istek çelişki kanıtını taşımalı: {last_tools}"
+    );
 }

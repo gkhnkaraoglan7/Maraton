@@ -89,6 +89,7 @@ impl OpenAiCompatibleClient {
             max_tokens: Some(self.config.max_tokens),
             timeout_ms: self.config.request_timeout_ms,
             stream: false,
+            enable_thinking: None,
         }
     }
 
@@ -132,6 +133,9 @@ impl OpenAiCompatibleClient {
                 .clone()
                 .unwrap_or(ToolChoice::Auto)
                 .as_openai());
+        }
+        if let Some(enable_thinking) = request.enable_thinking {
+            payload["chat_template_kwargs"] = json!({ "enable_thinking": enable_thinking });
         }
         Ok(payload)
     }

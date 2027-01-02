@@ -81,6 +81,12 @@ fn text(content: &str) -> ChatResponse {
     }
 }
 
+fn truncated(content: &str) -> ChatResponse {
+    let mut response = text(content);
+    response.finish_reason = Some("length".into());
+    response
+}
+
 fn reasoning_only(reasoning: &str) -> ChatResponse {
     ChatResponse {
         content: None,
@@ -493,6 +499,7 @@ async fn repeated_identical_tool_call_is_stopped_after_limit() {
             tool("call-1", "fs.read_file", json!({"path": "README.md"})),
             tool("call-2", "fs.read_file", json!({"path": "README.md"})),
             tool("call-3", "fs.read_file", json!({"path": "README.md"})),
+            tool("call-4", "fs.read_file", json!({"path": "README.md"})),
         ],
         Arc::clone(&requests),
     );
@@ -518,6 +525,238 @@ async fn repeated_identical_tool_call_is_stopped_after_limit() {
             })
         })
     );
+}
+
+#[tokio::test]
+async fn interleaved_identical_file_reads_offer_repeat_recovery() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let root = temp_root("repeat-interleaved");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("README.md"), "README durum: API yok").unwrap();
+    fs::write(
+        root.join("docs/INVENTORY.md"),
+        "API sunucusu `not_implemented`.",
+    )
+    .unwrap();
+    let model = RecordingModel::new(
+        vec![
+            tool("call-1", "fs.read_file", json!({"path": "README.md"})),
+            tool(
+                "call-2",
+                "fs.read_file",
+                json!({"path": "docs/INVENTORY.md"}),
+            ),
+            tool("call-3", "fs.read_file", json!({"path": "README.md"})),
+            tool(
+                "call-4",
+                "fs.read_file",
+                json!({"path": "docs/INVENTORY.md"}),
+            ),
+            tool("call-5", "fs.read_file", json!({"path": "README.md"})),
+            text(r#"{"decision":"final_answer","answer":"API sunucusu not_implemented"}"#),
+        ],
+        Arc::clone(&requests),
+    );
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core
+        .create_task("README.md ve docs/INVENTORY.md dosyalarını oku. API sunucusu çalışıyor mu?")
+        .unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    let recorded = requests.lock().unwrap();
+    assert!(
+        recorded.iter().any(|request| {
+            request.messages.iter().any(|item| {
+                item.role == "user"
+                    && item
+                        .content
+                        .contains("Aynı araç ve aynı parametre tekrarlandı")
+            })
+        }),
+        "README ile INVENTORY dönüşümlü aynı okuma tekrarı toparlanma istemeli"
+    );
+    assert!(
+        recorded.iter().any(|request| {
+            request.messages.iter().any(|item| {
+                item.role == "user"
+                    && item
+                        .content
+                        .contains("Aynı araç ve aynı parametre tekrarlandı")
+                    && item.content.contains("onay bekleme")
+                    && item.content.contains("yapılmayan işlemi sayma")
+            })
+        }),
+        "tekrar toparlanması onay beklemeyi ve yapılmayan işlemi saymayı yasaklamalı"
+    );
+    assert!(
+        recorded.iter().any(|request| {
+            request.messages.iter().any(|item| {
+                item.role == "user"
+                    && item
+                        .content
+                        .contains("Aynı araç ve aynı parametre tekrarlandı")
+                    && item.content.contains("aynı dosyayı tekrar okuma")
+                    && item.content.contains("belge kanıtıyla")
+            })
+        }),
+        "tekrar toparlanması aynı dosyayı tekrar okumayı yasaklayıp belge kanıtıyla cevap istemeli"
+    );
+    assert!(
+        recorded.iter().any(|request| {
+            request.messages.iter().any(|item| {
+                item.role == "user"
+                    && item
+                        .content
+                        .contains("Aynı araç ve aynı parametre tekrarlandı")
+                    && item.content.contains("memory.conflicts tekrarlama")
+                    && item.content.contains("tam içeriğini söyle")
+            })
+        }),
+        "tekrar toparlanması çelişki listesinden sonra memory.conflicts tekrarını yasaklamalı"
+    );
+}
+
+#[tokio::test]
+async fn repeat_recovery_survives_truncated_followup_and_can_answer() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let root = temp_root("repeat-truncated");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("README.md"), "API sunucusu yok").unwrap();
+    let model = RecordingModel::new(
+        vec![
+            tool("call-1", "fs.read_file", json!({"path": "README.md"})),
+            tool("call-2", "fs.read_file", json!({"path": "README.md"})),
+            tool("call-3", "fs.read_file", json!({"path": "README.md"})),
+            truncated("kesik cevap"),
+            tool("call-4", "fs.read_file", json!({"path": "README.md"})),
+            text(r#"{"decision":"final_answer","answer":"API sunucusu yok"}"#),
+        ],
+        Arc::clone(&requests),
+    );
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core
+        .create_task("README.md dosyasını oku ve durumu söyle.")
+        .unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        task.status,
+        TaskStatus::Completed,
+        "tekrar toparlanması sonrası kesilme görevi düşürmemeli: {:?}",
+        task.error
+    );
+    assert_eq!(task.final_answer.as_deref(), Some("API sunucusu yok"));
+}
+
+#[tokio::test]
+async fn invalid_json_decision_gets_one_recovery_turn() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let model = RecordingModel::new(
+        vec![
+            text(
+                r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1","description":"listele"}]"#,
+            ),
+            tool("call-list", "fs.list_directory", json!({"path": "."})),
+            text(r#"{"decision":"final_answer","answer":"kok listelendi"}"#),
+        ],
+        Arc::clone(&requests),
+    );
+    let root = temp_root("invalid-json-recover");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("README.md"), "# MARATON\n").unwrap();
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core.create_task("proje kokunu listele").unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(task
+        .execution_results
+        .iter()
+        .any(|item| item.tool_id == "fs.list_directory" && item.execution_performed));
+    let recorded = requests.lock().unwrap();
+    assert!(recorded.len() >= 2);
+    assert!(recorded[1]
+        .messages
+        .iter()
+        .any(|item| { item.role == "user" && item.content.contains("JSON olarak çözülemedi") }));
+}
+
+#[tokio::test]
+async fn failed_verification_gets_one_repair_turn() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let root = temp_root("verify-repair");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("live10.txt"), "MARATON-LIVE-FILE-10").unwrap();
+    let expected = maraton_verification::sha256_hex(b"MARATON-LIVE-FILE-10\n");
+    let model = RecordingModel::new(
+        vec![
+            text(r#"{"decision":"final_answer","answer":"dosya yazildi"}"#),
+            text(r#"{"decision":"final_answer","answer":"hala ayni"}"#),
+        ],
+        Arc::clone(&requests),
+    );
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core.create_task("live10.txt hash dogrula").unwrap();
+    core.set_task_verification_rules(
+        &task_id,
+        vec![maraton_verification::VerificationRule::FileHash {
+            relative_path: "live10.txt".into(),
+            expected_sha256: expected,
+            expected_content: None,
+        }],
+    )
+    .unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert!(!task.verified_success);
+    let recorded = requests.lock().unwrap();
+    assert!(
+        recorded.len() >= 2,
+        "doğrulama başarısız olunca onarım turu olmalı"
+    );
+    assert!(recorded[1].messages.iter().any(|item| {
+        item.role == "user"
+            && (item.content.contains("doğrulama")
+                || item.content.contains("hash")
+                || item.content.contains("Verification"))
+    }));
+}
+
+#[tokio::test]
+async fn invalid_json_second_time_fails_closed() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let model = RecordingModel::new(
+        vec![
+            text(r#"{"decision":"continue_planning","plan":{"steps":[{"id":"1""#),
+            text(r#"{"decision":"final_answer","answer":"hâlâ bozuk""#),
+        ],
+        Arc::clone(&requests),
+    );
+    let root = temp_root("invalid-json-fail");
+    fs::create_dir_all(&root).unwrap();
+    let mut core = MaratonCore::open_with_model(&root, Box::new(model), 16384).unwrap();
+    let task_id = core.create_task("bozuk json").unwrap();
+    let task = core
+        .run_task(&task_id, observe(), &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.last_decision.as_deref(), Some("InvalidDecision"));
+    assert!(task
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("JSON olarak çözülemedi"));
 }
 
 #[tokio::test]

@@ -1075,6 +1075,9 @@ impl BrowserRuntime {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
+        if self.session_id.is_none() && self.port.is_none() {
+            return Err("browser_not_running".into());
+        }
         if !self.driver_alive() {
             self.session_id = None;
             return Err("browser_process_exited".into());

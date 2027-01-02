@@ -33,6 +33,17 @@ fn preserves_special_characters_and_newlines() {
 }
 
 #[test]
+fn preserves_trailing_newline_in_file_content_parameter() {
+    let text = "<tool_call>\n<function=fs.write_file>\n<parameter=path>\nlive10.txt\n</parameter>\n<parameter=content>\nMARATON-LIVE-FILE-10\n\n</parameter>\n<parameter=preview>\nfalse\n</parameter>\n</function>\n</tool_call>";
+    let calls = parse_qwen_xml_tool_calls(text).unwrap();
+    assert_eq!(calls[0].arguments["content"], "MARATON-LIVE-FILE-10\n");
+    assert_eq!(
+        calls[0].arguments["content"].as_str().unwrap().as_bytes(),
+        b"MARATON-LIVE-FILE-10\n"
+    );
+}
+
+#[test]
 fn rejects_unclosed_xml_tags() {
     let err = parse_qwen_xml_tool_calls(
         "<tool_call>\n<function=observe.status>\n<parameter=path>\nreadme\n</parameter>\n</function>",

@@ -4,12 +4,27 @@ use crate::os_scope::{
 };
 use crate::terminal::{TerminalRuntime, TRUSTED_BIN_DIRS};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn text_file_evidence(bytes: &[u8]) -> (String, bool) {
+    (sha256_hex(bytes), bytes.last().copied() == Some(b'\n'))
+}
+
+fn utf8_chars(bytes: &[u8]) -> usize {
+    String::from_utf8_lossy(bytes).chars().count()
+}
 
 const READ_LIMIT: usize = 64 * 1024;
 const SEARCH_LIMIT: usize = 200;
 const PROCESS_LIMIT: usize = 200;
+const PROCESS_LIST_CHAR_BUDGET: usize = 3600;
 const APP_LIMIT: usize = 100;
 
 pub fn list_directory(scope: &ProjectScope, path: &str) -> Result<Value, String> {
@@ -34,8 +49,80 @@ pub fn list_directory(scope: &ProjectScope, path: &str) -> Result<Value, String>
     Ok(json!({"ok": true, "path": display, "entries": listed, "truncated": truncated}))
 }
 
+fn edit_distance(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    let mut prev: Vec<usize> = (0..=right.len()).collect();
+    let mut curr = vec![0; right.len() + 1];
+    for (i, left_ch) in left.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, right_ch) in right.iter().enumerate() {
+            let cost = usize::from(left_ch != right_ch);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        prev.clone_from(&curr);
+    }
+    prev[right.len()]
+}
+
+fn nearby_file_names(scope: &ProjectScope, path: &str) -> Vec<String> {
+    let Ok(parts) = scope.relative_components(path) else {
+        return Vec::new();
+    };
+    let Some(name) = parts.last() else {
+        return Vec::new();
+    };
+    let parent = if parts.len() == 1 {
+        ".".to_string()
+    } else {
+        parts[..parts.len() - 1].join("/")
+    };
+    let Ok(dir) = scope.open_dir(&parent) else {
+        return Vec::new();
+    };
+    let Ok((entries, _)) = list_dir_entries(&dir, SEARCH_LIMIT) else {
+        return Vec::new();
+    };
+    let mut scored: Vec<(usize, String)> = entries
+        .into_iter()
+        .filter(|entry| entry.stat.is_file && !entry.stat.is_symlink)
+        .filter_map(|entry| {
+            if entry.name == *name {
+                return None;
+            }
+            let distance = if entry.name.eq_ignore_ascii_case(name) {
+                0
+            } else {
+                edit_distance(name, &entry.name)
+            };
+            if distance <= 2 {
+                Some((distance, entry.name))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort();
+    scored.into_iter().take(5).map(|(_, name)| name).collect()
+}
+
+fn missing_path_error(scope: &ProjectScope, path: &str) -> String {
+    let nearby = nearby_file_names(scope, path);
+    if nearby.is_empty() {
+        "path_not_found".into()
+    } else {
+        format!("path_not_found; benzer: {}", nearby.join(", "))
+    }
+}
+
 pub fn read_file(scope: &ProjectScope, path: &str, max_bytes: usize) -> Result<Value, String> {
-    let (mut file, resolved, stat) = scope.open_file(path)?;
+    let (mut file, resolved, stat) = match scope.open_file(path) {
+        Ok(opened) => opened,
+        Err(reason) if reason == "path_not_found" => {
+            return Err(missing_path_error(scope, path));
+        }
+        Err(reason) => return Err(reason),
+    };
     let limit = max_bytes.clamp(1, READ_LIMIT);
     let mut bytes = read_file_bytes(&mut file, limit)?;
     reject_hardlink_on_file(&file)?;
@@ -54,18 +141,57 @@ pub fn read_file(scope: &ProjectScope, path: &str, max_bytes: usize) -> Result<V
         bytes.truncate(limit);
     }
     let content = redact_secrets(&String::from_utf8_lossy(&bytes));
+    let truncated = truncated || stat.size as usize > bytes.len();
+    let (sha256, ends_with_newline) = if truncated {
+        (Value::Null, Value::Null)
+    } else {
+        let (digest, newline) = text_file_evidence(&bytes);
+        (json!(digest), json!(newline))
+    };
     Ok(json!({
         "ok": true,
         "path": resolved,
         "binary": false,
         "content": content,
-        "truncated": truncated || stat.size as usize > bytes.len(),
+        "truncated": truncated,
         "size": stat.size,
+        "sha256": sha256,
+        "ends_with_newline": ends_with_newline,
+        "utf8_chars": if truncated { Value::Null } else { json!(utf8_chars(&bytes)) },
     }))
 }
 
 pub fn file_metadata(scope: &ProjectScope, path: &str) -> Result<Value, String> {
-    let (resolved, stat) = scope.stat_path(path)?;
+    let (resolved, stat) = match scope.stat_path(path) {
+        Ok(found) => found,
+        Err(reason) if reason == "path_not_found" => {
+            return Err(missing_path_error(scope, path));
+        }
+        Err(reason) => return Err(reason),
+    };
+    let mut sha256 = Value::Null;
+    let mut ends_with_newline = Value::Null;
+    if stat.is_file && !stat.is_symlink && (stat.size as usize) <= READ_LIMIT {
+        if let Ok((mut file, _, _)) = scope.open_file(path) {
+            let bytes = read_file_bytes(&mut file, READ_LIMIT)?;
+            reject_hardlink_on_file(&file)?;
+            if !looks_binary(&bytes) && bytes.len() as u64 == stat.size {
+                let (digest, newline) = text_file_evidence(&bytes);
+                sha256 = json!(digest);
+                ends_with_newline = json!(newline);
+            }
+        }
+    }
+    let utf8_chars_value = if sha256.is_null() {
+        Value::Null
+    } else if let Ok((mut file, _, _)) = scope.open_file(path) {
+        match read_file_bytes(&mut file, READ_LIMIT) {
+            Ok(bytes) => json!(utf8_chars(&bytes)),
+            Err(_) => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "ok": true,
         "path": resolved,
@@ -76,6 +202,9 @@ pub fn file_metadata(scope: &ProjectScope, path: &str) -> Result<Value, String> 
         "readonly": stat.readonly,
         "nlink": stat.nlink,
         "hardlink_risk": stat.hardlink_risk,
+        "sha256": sha256,
+        "ends_with_newline": ends_with_newline,
+        "utf8_chars": utf8_chars_value,
     }))
 }
 
@@ -85,9 +214,65 @@ pub fn search_files(scope: &ProjectScope, query: &str, limit: usize) -> Result<V
     }
     let mut hits = Vec::new();
     walk(scope, &[], query, limit.clamp(1, SEARCH_LIMIT), &mut hits)?;
-    Ok(
-        json!({"ok": true, "query": query, "hits": hits, "truncated": hits.len() >= limit.clamp(1, SEARCH_LIMIT)}),
-    )
+    let truncated = hits.len() >= limit.clamp(1, SEARCH_LIMIT);
+    if hits.is_empty() {
+        let nearby = nearby_search_names(scope, query);
+        if !nearby.is_empty() {
+            return Ok(json!({
+                "ok": true,
+                "query": query,
+                "hits": hits,
+                "truncated": truncated,
+                "nearby": nearby,
+                "note": "hits boş; benzer dosya adını dene"
+            }));
+        }
+    }
+    Ok(json!({"ok": true, "query": query, "hits": hits, "truncated": truncated}))
+}
+
+fn nearby_search_names(scope: &ProjectScope, query: &str) -> Vec<String> {
+    let name = query
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(query);
+    let mut scored = Vec::new();
+    collect_nearby_search_names(scope, &[], name, &mut scored).unwrap_or(());
+    scored.sort();
+    scored.dedup();
+    scored.into_iter().take(5).map(|(_, name)| name).collect()
+}
+
+fn collect_nearby_search_names(
+    scope: &ProjectScope,
+    parts: &[String],
+    query_name: &str,
+    scored: &mut Vec<(usize, String)>,
+) -> Result<(), String> {
+    let dir = scope.walk_dirs(parts, false)?;
+    let (entries, _) = list_dir_entries(&dir, SEARCH_LIMIT)?;
+    for NodeEntry { name, stat } in entries {
+        if stat.is_symlink {
+            continue;
+        }
+        if stat.is_file && name != query_name {
+            let distance = if name.eq_ignore_ascii_case(query_name) {
+                0
+            } else {
+                edit_distance(query_name, &name)
+            };
+            if distance <= 2 {
+                scored.push((distance, name.clone()));
+            }
+        }
+        if stat.is_dir {
+            let mut child = parts.to_vec();
+            child.push(name);
+            collect_nearby_search_names(scope, &child, query_name, scored)?;
+        }
+    }
+    Ok(())
 }
 
 fn walk(
@@ -139,6 +324,7 @@ pub fn preview_write(scope: &ProjectScope, path: &str, content: &str) -> Result<
         Err(reason) if reason == "path_not_found" => String::new(),
         Err(reason) => return Err(reason),
     };
+    let (sha256, ends_with_newline) = text_file_evidence(content.as_bytes());
     Ok(json!({
         "ok": true,
         "preview": true,
@@ -147,7 +333,10 @@ pub fn preview_write(scope: &ProjectScope, path: &str, content: &str) -> Result<
         "reuse_arguments": {"path": path, "content": content},
         "diff": simple_diff(&previous, content),
         "bytes": content.len(),
-        "next": "Gerçek yazmada preview çağrısındaki path ve content değerlerini aynen kullan; resolved_path mutlak olsa da argümanı değiştirme.",
+        "utf8_chars": content.chars().count(),
+        "sha256": sha256,
+        "ends_with_newline": ends_with_newline,
+        "next": "Gerçek yazmada preview=false kullan; path ve content değerlerini preview ile aynı tut. Aynı preview çağrısını tekrarlama.",
     }))
 }
 
@@ -157,7 +346,16 @@ pub fn write_file(scope: &ProjectScope, path: &str, content: &str) -> Result<Val
     }
     let (parent, name, resolved) = scope.ensure_parent_dir(path)?;
     atomic_write(&parent, &name, content.as_bytes())?;
-    Ok(json!({"ok": true, "preview": false, "path": resolved, "bytes": content.len()}))
+    let (sha256, ends_with_newline) = text_file_evidence(content.as_bytes());
+    Ok(json!({
+        "ok": true,
+        "preview": false,
+        "path": resolved,
+        "bytes": content.len(),
+        "utf8_chars": content.chars().count(),
+        "sha256": sha256,
+        "ends_with_newline": ends_with_newline
+    }))
 }
 
 pub fn preview_create_directory(scope: &ProjectScope, path: &str) -> Result<Value, String> {
@@ -225,7 +423,23 @@ pub fn process_list() -> Value {
             }
         }
     }
-    json!({"ok": true, "processes": items, "truncated": items.len() >= PROCESS_LIMIT})
+    let scanned = items.len();
+    loop {
+        let truncated = scanned >= PROCESS_LIMIT || items.len() < scanned;
+        let value = json!({
+            "ok": true,
+            "processes": items,
+            "returned": items.len(),
+            "truncated": truncated
+        });
+        let size = serde_json::to_string(&value)
+            .map(|text| text.chars().count())
+            .unwrap_or(usize::MAX);
+        if size <= PROCESS_LIST_CHAR_BUDGET || items.len() <= 8 {
+            return value;
+        }
+        items.pop();
+    }
 }
 
 pub fn process_detail(pid: i64) -> Result<Value, String> {

@@ -18,9 +18,9 @@ pub use client::DisconnectedModelClient;
 pub use client::ModelClient;
 pub use config::{default_models_path, load_model_config, ModelConfig};
 pub use context::{
-    clip_tool_context, estimate_messages_tokens, estimate_tokens_approximate,
-    estimate_tool_catalog_tokens, measure_request_budget, ConversationContext,
-    DefaultHistoryCompactor, HistoryCompactor, RequestBudget, TokenCountKind,
+    clip_tool_context, clip_tool_context_limited, compact_history_keep, estimate_messages_tokens,
+    estimate_tokens_approximate, estimate_tool_catalog_tokens, measure_request_budget,
+    ConversationContext, DefaultHistoryCompactor, HistoryCompactor, RequestBudget, TokenCountKind,
     CONTEXT_SAFETY_MARGIN, TOKEN_ESTIMATE_KIND, TOKEN_SERVER_KIND, TOOL_CONTEXT_CHAR_LIMIT,
 };
 pub use error::ModelError;

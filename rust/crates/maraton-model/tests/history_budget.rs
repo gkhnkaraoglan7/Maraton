@@ -1,6 +1,6 @@
 use maraton_model::{
-    estimate_tool_catalog_tokens, measure_request_budget, ConversationContext,
-    DefaultHistoryCompactor, ModelError, TOKEN_ESTIMATE_KIND,
+    compact_history_keep, estimate_tool_catalog_tokens, measure_request_budget,
+    ConversationContext, DefaultHistoryCompactor, ModelError, TOKEN_ESTIMATE_KIND,
 };
 use serde_json::json;
 
@@ -48,4 +48,64 @@ fn default_compactor_keeps_first_user_goal() {
         .messages()
         .iter()
         .any(|item| item.role == "user" && item.content == "ilk hedef"));
+}
+
+#[test]
+fn compact_keep_two_preserves_latest_tool_pair_and_goal() {
+    let mut context = ConversationContext::new(10240);
+    context.set_system("sistem");
+    context.push_user("ilk hedef");
+    context.push_assistant_tool_calls(
+        "",
+        vec![maraton_model::ToolCallRequest {
+            call_id: "old".into(),
+            tool_id: "fs.read_file".into(),
+            arguments: json!({"path": "docs/SECURITY.md"}),
+        }],
+    );
+    context.push_tool(
+        "old",
+        "fs.read_file",
+        "{\"tool_id\":\"fs.read_file\",\"output\":{\"content\":\"eski güvenlik\"}}",
+    );
+    context.push_assistant_tool_calls(
+        "",
+        vec![maraton_model::ToolCallRequest {
+            call_id: "new".into(),
+            tool_id: "memory.create".into(),
+            arguments: json!({"title": "çelişki"}),
+        }],
+    );
+    context.push_tool(
+        "new",
+        "memory.create",
+        "{\"tool_id\":\"memory.create\",\"output\":{\"content\":\"Gereksinim B geçerlidir\"}}",
+    );
+    let compacted = compact_history_keep(&context, 2).unwrap();
+    let roles: Vec<_> = compacted
+        .messages()
+        .iter()
+        .map(|item| item.role.as_str())
+        .collect();
+    assert!(
+        compacted
+            .messages()
+            .iter()
+            .any(|item| item.role == "user" && item.content == "ilk hedef"),
+        "sıkı sıkıştırma ilk hedefi korumalı: {roles:?}"
+    );
+    assert!(
+        compacted
+            .messages()
+            .iter()
+            .any(|item| item.role == "tool" && item.content.contains("Gereksinim B")),
+        "sıkı sıkıştırma son araç sonucunu korumalı: {roles:?}"
+    );
+    assert!(
+        !compacted
+            .messages()
+            .iter()
+            .any(|item| item.content.contains("eski güvenlik")),
+        "sıkı sıkıştırma eski dosya okumasını düşürmeli: {roles:?}"
+    );
 }

@@ -253,6 +253,45 @@ async fn browser_runtime_unavailable_returns_structured_error() {
 }
 
 #[tokio::test]
+async fn navigate_before_launch_reports_not_running_and_can_retry_after_launch() {
+    let _guard = browser_lock().await;
+    let root = temp_root("nav-before-launch");
+    let server = start_server("pre");
+    let mut gateway = browser_gateway(&root);
+    let first = invoke(
+        &mut gateway,
+        "browser.navigate",
+        "n-before",
+        json!({"url": server.url("/")}),
+        observe(),
+    )
+    .await;
+    assert_eq!(first.status, ExecutionStatus::Failed, "{first:?}");
+    assert_eq!(first.error.as_deref(), Some("browser_not_running"));
+    assert_ne!(first.reason, "non_idempotent_uncertain_no_retry");
+    let launch = invoke(
+        &mut gateway,
+        "browser.launch",
+        "l-after",
+        json!({}),
+        observe(),
+    )
+    .await;
+    assert_eq!(launch.status, ExecutionStatus::Succeeded, "{launch:?}");
+    let second = invoke(
+        &mut gateway,
+        "browser.navigate",
+        "n-after",
+        json!({"url": server.url("/")}),
+        observe(),
+    )
+    .await;
+    assert_eq!(second.status, ExecutionStatus::Succeeded, "{second:?}");
+    assert_ne!(second.reason, "non_idempotent_uncertain_no_retry");
+    let _ = invoke(&mut gateway, "browser.close", "end", json!({}), observe()).await;
+}
+
+#[tokio::test]
 async fn firefox_launch_and_close() {
     let _guard = browser_lock().await;
     let root = temp_root("launch");

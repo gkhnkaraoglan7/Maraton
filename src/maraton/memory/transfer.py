@@ -52,11 +52,12 @@ def export_memories(
 ) -> dict[str, Any]:
     root = Path(allowed_root) if allowed_root is not None else engine.root
     target = resolve_under_root(path, root)
-    if categories is None:
+    selected_input = None if categories is None else list(categories)
+    if not selected_input:
         selected = sorted(item.value for item in PORTABLE_CATEGORIES)
     else:
         selected = []
-        for item in categories:
+        for item in selected_input:
             category = require_category(item)
             selected.append(category.value)
     records: list[dict[str, Any]] = []
@@ -95,8 +96,31 @@ def export_memories(
     encoded = json.dumps(document, ensure_ascii=True, indent=2)
     if len(encoded.encode("utf-8")) > MAX_JSON_BYTES:
         raise MemoryTransferError("dışa aktarma çok büyük")
+    _reject_unimported_overwrite(target, records)
     target.write_text(encoded, encoding="utf-8")
     return document
+
+
+def _reject_unimported_overwrite(target: Path, new_records: list[dict[str, Any]]) -> None:
+    if not target.is_file():
+        return
+    try:
+        existing = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(existing, dict) or existing.get("schema_version") != EXPORT_SCHEMA_VERSION:
+        return
+    existing_records = existing.get("records")
+    if not isinstance(existing_records, list):
+        return
+    new_ids = {
+        str(item.get("memory_id"))
+        for item in new_records
+        if isinstance(item, dict) and item.get("memory_id")
+    }
+    for item in existing_records:
+        if isinstance(item, dict) and item.get("memory_id") and str(item.get("memory_id")) not in new_ids:
+            raise MemoryTransferError("dışa aktarma içe aktarılmamış kayıtların üzerine yazmaz")
 
 
 def import_memories(
@@ -167,7 +191,7 @@ def import_memories(
             imported=tuple(imported),
             conflicts=tuple(conflicts),
             rejected=(),
-            message="dry-run",
+            message="kayıt yazılmadı; sonraki görev dry_run=false yazabilir",
         )
     try:
         with engine._connection:

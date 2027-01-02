@@ -2,7 +2,9 @@
 
 Durum sözlüğü: `implemented`, `tested`, `live_verified`, `not_implemented`, `in_progress`.
 
-Bu belge 31 Aralık 2026 tarihinde bu makinede ölçülen çalışma ortamını kaydeder. Envanter Faz 0 kanıtıdır; faz kapanışı veya `live_verified` iddiası değildir.
+Bu belge 1 Ocak 2027 tarihinde bu makinede `scripts/measure_inventory.py` ile ölçülen çalışma ortamını kaydeder. Envanter Faz 0 kanıtıdır; faz kapanışı, `live_verified` veya `accepted` iddiası değildir. Ölçüm betiği üretim karar yoluna girmez.
+
+Ölçüm iki kez çalıştırıldığında zorunlu alanlar aynı sonucu vermelidir. Belge ile canlı ölçüm `tests/unit/test_inventory.py` tarafından eşlenir.
 
 ## Donanım
 
@@ -10,11 +12,11 @@ Bu belge 31 Aralık 2026 tarihinde bu makinede ölçülen çalışma ortamını 
 | --- | --- |
 | Makine | laptop, hostname `gokhan` |
 | İşletim sistemi | Ubuntu 26.04.1 LTS, çekirdek 7.0.0-56-generic, x86-64 |
-| CPU | 13th Gen Intel Core i7-13620H |
-| RAM | 15279640 kB toplam |
+| CPU | 13th Gen Intel(R) Core(TM) i7-13620H |
+| RAM | 15279648 kB toplam |
 | Swap | 4194300 kB |
-| GPU | NVIDIA GeForce RTX 4050 Laptop GPU, 6141 MiB, sürücü 620.73.04 |
-| Disk | `/dev/nvme0n1p2` 468G |
+| GPU | NVIDIA GeForce RTX 4050 Laptop GPU, 6141 MiB, sürücü 620.85.02 |
+| Disk | /dev/nvme0n1p2 468G |
 
 ## Çalışma zamanı
 

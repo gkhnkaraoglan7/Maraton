@@ -24,6 +24,7 @@ async fn core_opens_without_execution_or_model() {
             max_tokens: None,
             timeout_ms: 10,
             stream: false,
+            enable_thinking: None,
         },
         &CancellationToken::default(),
     )

@@ -112,6 +112,15 @@ async fn agent_loop_returns_browser_tool_result_without_verified_success() {
     assert!(catalog
         .iter()
         .any(|item| item["function"]["name"] == "browser.navigate"));
+    let navigate = catalog
+        .iter()
+        .find(|item| item["function"]["name"] == "browser.navigate")
+        .unwrap();
+    let navigate_description = navigate["function"]["description"].as_str().unwrap_or("");
+    assert!(
+        navigate_description.contains("her URL için"),
+        "browser.navigate her URL için çağrılacağını söylemeli: {navigate_description}"
+    );
     let task_id = core.create_task("browser durumunu söyle").unwrap();
     let task = core
         .run_task(

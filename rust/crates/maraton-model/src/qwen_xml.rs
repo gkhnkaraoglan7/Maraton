@@ -164,8 +164,17 @@ fn take_parameter_value(region: &str) -> Result<(String, usize), ModelError> {
     if let Some(stripped) = value.strip_prefix('\n') {
         value = stripped.to_string();
     }
-    value = value.trim_end().to_string();
-    let consumed = if region[end..].starts_with(PARAM_CLOSE) {
+    let closed_by_param = region[end..].starts_with(PARAM_CLOSE);
+    if closed_by_param {
+        // XML biçimindeki kapanış öncesi tek satır sonu işaretlemedir.
+        // İçerikteki asıl satır sonu bundan önce durur ve korunur.
+        if let Some(stripped) = value.strip_suffix('\n') {
+            value = stripped.to_string();
+        }
+    } else {
+        value = value.trim_end().to_string();
+    }
+    let consumed = if closed_by_param {
         end + PARAM_CLOSE.len()
     } else {
         end

@@ -132,7 +132,7 @@ fn register_all(gateway: &mut ToolGateway) -> Result<(), String> {
         ),
         (
             "browser.navigate",
-            "İzinli URL'ye gider",
+            "İzinli URL'ye gider; her URL için çağır",
             15.0,
             "non_idempotent",
             url_input(),

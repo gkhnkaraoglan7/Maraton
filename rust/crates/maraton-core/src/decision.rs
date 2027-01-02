@@ -95,19 +95,21 @@ fn free_text_user_question(content: &str) -> Option<String> {
     let asks_missing_info = [
         "hangi",
         "lütfen",
-        "belirt",
+        "belirtiniz",
+        "belirtin",
+        "söyleyin",
         "söyle",
         "bilmiyorum",
         "eksik",
         "dosya yolu",
-        "path",
         "hangi dosya",
     ]
     .iter()
     .any(|needle| lower.contains(needle));
     let directed_at_user = text.contains('?')
         || lower.contains("lütfen")
-        || lower.contains("belirt")
+        || lower.contains("belirtiniz")
+        || lower.contains("belirtin")
         || lower.contains("bilmiyorum");
     (asks_missing_info && directed_at_user).then(|| text.to_string())
 }

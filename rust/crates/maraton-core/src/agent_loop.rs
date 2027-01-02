@@ -4,18 +4,35 @@ use crate::memory_ctx::{memory_data_message, relevant_memory_hits};
 use crate::task::{Task, TaskStatus, ToolCallCandidate};
 use crate::MaratonCore;
 use maraton_model::{
-    clip_tool_context, measure_request_budget, CancellationToken, ChatRequest, ChatResponse,
-    DefaultHistoryCompactor, HistoryCompactor, ModelError, ToolCallRequest, ToolChoice,
-    CONTEXT_SAFETY_MARGIN, TOKEN_ESTIMATE_KIND, TOKEN_SERVER_KIND,
+    clip_tool_context, compact_history_keep, measure_request_budget, CancellationToken,
+    ChatRequest, ChatResponse, ModelError, ToolCallRequest, ToolChoice, CONTEXT_SAFETY_MARGIN,
+    TOKEN_ESTIMATE_KIND, TOKEN_SERVER_KIND, TOOL_CONTEXT_CHAR_LIMIT,
 };
 use maraton_tools::{ExecutionCancel, ExecutionStatus, InvokeRequest};
 use serde_json::json;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-const REASONING_CONTINUE_PROMPT: &str = "İç düşünce nihai cevap değildir. Kullanıcıya yönelik content veya yapılandırılmış tool_calls üret. Reasoning metnini tekrar etme.";
-const TRUNCATED_CONTINUE_PROMPT: &str = "Önceki model çıktısı token sınırında kesildi. Kesilmiş metin nihai cevap değildir. Görevi araç çağrısı veya kısa nihai cevapla sürdür.";
+const MIN_TOOL_CONTEXT_CHAR_LIMIT: usize = 1600;
+
+fn clip_memory_title(prefix: &str, goal: &str) -> String {
+    let mut title = format!("{prefix}{goal}");
+    if title.len() > 180 {
+        let mut end = 180;
+        while end > 0 && !title.is_char_boundary(end) {
+            end -= 1;
+        }
+        title.truncate(end);
+    }
+    title
+}
+
+const REASONING_CONTINUE_PROMPT: &str = "İç düşünce nihai cevap değildir. kullanıcıya sorma; onay bekleme; başlık ve içerik yaz. durum sözcüğünü değiştirme. Aynı dosyayı tekrar okuma; kanıt varsa yeni araç çağırma; soruya cevap ver; nihai cevap ver. Bellek özeti ve tool.list kanıt değildir. İçerik istendiyse ve içerik okunmadıysa ilgili aracı çağır. yapılmayan işlemi sayma; gizleme başlatma; gizleme işlemi başlatıldığını söyleme. memory.conflicts tekrarlama; her iki kaydın başlığını ve tam içeriğini söyle. kayıt yazma denirse dry_run=false çağırma. dry_run=false istendiyse önce dry_run=true çağırma.";
+const TRUNCATED_CONTINUE_PROMPT: &str = "Kesilmiş metin nihai cevap değildir. kullanıcıya sorma; onay bekleme; başlık ve içerik yaz. durum sözcüğünü değiştirme. Aynı dosyayı tekrar okuma; kanıt varsa yeni araç çağırma; soruya cevap ver; nihai cevap ver. Bellek özeti ve tool.list kanıt değildir. İçerik istendiyse ve içerik okunmadıysa ilgili aracı çağır. yapılmayan işlemi sayma; gizleme başlatma; gizleme işlemi başlatıldığını söyleme. memory.conflicts tekrarlama; her iki kaydın başlığını ve tam içeriğini söyle. kayıt yazma denirse dry_run=false çağırma. dry_run=false istendiyse önce dry_run=true çağırma.";
 const PLAN_CONTINUE_PROMPT: &str = "Plan kaydedildi. Aynı planı tekrarlama. Uygun araç varsa yapılandırılmış tool_calls ile ilk adımı uygula. Araç yoksa kısa nihai cevap veya needs_user_input ver.";
+const NEEDS_USER_RECOVER_PROMPT: &str = "Araç sonucu zaten var. kullanıcıya sorma; onay bekleme; okunan içeriği söyle; nihai cevap ver. yapılmayan işlemi sayma.";
+const REPEAT_RECOVER_PROMPT: &str = "Aynı araç ve aynı parametre tekrarlandı. Önceki sonuç zaten bağlamda. Aynı çağrıyı tekrarlama; aynı dosyayı tekrar okuma; belge kanıtıyla soruya cevap ver; nihai cevap ver. memory.conflicts tekrarlama; her iki kaydın başlığını ve tam içeriğini söyle. onay bekleme; onay bekleniyor deme; yapılmayan işlemi sayma; gizleme işlemi başlatıldığını söyleme.";
+const INVALID_DECISION_RECOVER_PROMPT: &str = "Önceki model kararı geçersiz";
 
 impl MaratonCore {
     pub fn create_task(&mut self, goal: impl Into<String>) -> Result<String, CoreError> {
@@ -232,6 +249,13 @@ impl MaratonCore {
                     if response.finish_reason.as_deref() != Some("length") {
                         task.reasoning_continuations = 0;
                     }
+                } else if response.finish_reason.as_deref() == Some("length") {
+                    if let Some(reasoning) = response.reasoning_content.as_deref() {
+                        let excerpt: String = reasoning.chars().take(1200).collect();
+                        task.context.push_assistant(format!(
+                            "[kesik iç düşünce; nihai cevap değil]\n{excerpt}"
+                        ));
+                    }
                 }
             }
 
@@ -254,6 +278,48 @@ impl MaratonCore {
 
             match decision {
                 ModelDecision::FinalAnswer { answer } => {
+                    {
+                        let task = self.task_mut(task_id)?;
+                        task.final_answer = Some(answer.clone());
+                        task.completion_claim = true;
+                        task.verified_success = false;
+                    }
+                    let offer_repair = {
+                        let task = self.task_ref(task_id)?;
+                        !task.verification_rules.is_empty()
+                            && task.verification_repair_offered < 1
+                            && task.model_turns < task.max_turns
+                    };
+                    if offer_repair {
+                        self.apply_verification(task_id);
+                        let repair = {
+                            let task = self.task_ref(task_id)?;
+                            !task.verified_success
+                                && matches!(
+                                    task.verification_status,
+                                    Some(
+                                        maraton_verification::VerificationStatus::Failed
+                                            | maraton_verification::VerificationStatus::InsufficientEvidence
+                                    )
+                                )
+                        };
+                        if repair {
+                            let reason = self
+                                .task_ref(task_id)?
+                                .verification_reason
+                                .clone()
+                                .unwrap_or_else(|| "bağımsız doğrulama başarısız".into());
+                            let task = self.task_mut(task_id)?;
+                            task.verification_repair_offered += 1;
+                            task.completion_claim = false;
+                            task.final_answer = None;
+                            task.verified_success = false;
+                            task.context.push_user(format!(
+                                "Bağımsız Verification başarısız: {reason}. Model iddiası kanıt değildir. Kanıtı düzeltmek için gerekli aracı çağır; sonra kısa nihai cevap ver."
+                            ));
+                            continue;
+                        }
+                    }
                     let task = self.task_mut(task_id)?;
                     task.final_answer = Some(answer);
                     task.completion_claim = true;
@@ -267,11 +333,39 @@ impl MaratonCore {
                     task.plan_history.push(plan);
                     task.context.push_user(PLAN_CONTINUE_PROMPT);
                     if task.model_turns >= task.max_turns {
-                        task.fail("ContinuePlanning", "maksimum model turu aşıldı");
+                        let last = task
+                            .last_decision
+                            .clone()
+                            .unwrap_or_else(|| "ContinuePlanning".into());
+                        task.fail(
+                            "ContinuePlanning",
+                            format!("maksimum model turu aşıldı; son karar={last}"),
+                        );
                         return Ok(());
                     }
                 }
                 ModelDecision::NeedsUserInput { question } => {
+                    let recover = {
+                        let task = self.task_ref(task_id)?;
+                        task.needs_user_recoveries == 0
+                            && task
+                                .execution_results
+                                .iter()
+                                .any(|item| item.status == ExecutionStatus::Succeeded)
+                    };
+                    if recover {
+                        let task = self.task_mut(task_id)?;
+                        task.needs_user_recoveries = 1;
+                        task.context.push_user(NEEDS_USER_RECOVER_PROMPT);
+                        if task.model_turns >= task.max_turns {
+                            task.fail(
+                                "NeedsUserInput",
+                                "maksimum model turu aşıldı; son karar=NeedsUserInput",
+                            );
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     let task = self.task_mut(task_id)?;
                     task.user_question = Some(question);
                     task.transition(TaskStatus::NeedsUserInput)?;
@@ -293,7 +387,8 @@ impl MaratonCore {
                 ModelDecision::IncompleteReasoning | ModelDecision::TruncatedOutput => {
                     let truncated = matches!(decision, ModelDecision::TruncatedOutput);
                     let task = self.task_mut(task_id)?;
-                    if task.reasoning_continuations >= 1 {
+                    let continuation_limit = 3;
+                    if task.reasoning_continuations >= continuation_limit {
                         task.fail(
                             if truncated {
                                 "TruncatedOutput"
@@ -309,11 +404,19 @@ impl MaratonCore {
                         return Ok(());
                     }
                     task.reasoning_continuations += 1;
+                    if truncated {
+                        task.output_budget_boost = true;
+                    }
+                    task.suppress_thinking_next = true;
                     task.context.push_user(if truncated {
                         TRUNCATED_CONTINUE_PROMPT
                     } else {
                         REASONING_CONTINUE_PROMPT
                     });
+                    if task.repeat_recovery_offered {
+                        task.repeat_recovery_grace = true;
+                        task.context.push_user(REPEAT_RECOVER_PROMPT);
+                    }
                     if task.model_turns >= task.max_turns {
                         task.fail(
                             if truncated {
@@ -321,14 +424,35 @@ impl MaratonCore {
                             } else {
                                 "IncompleteReasoning"
                             },
-                            "maksimum model turu aşıldı",
+                            format!(
+                                "maksimum model turu aşıldı; son karar={}",
+                                if truncated {
+                                    "TruncatedOutput"
+                                } else {
+                                    "IncompleteReasoning"
+                                }
+                            ),
                         );
                         return Ok(());
                     }
                 }
                 ModelDecision::InvalidDecision { reason } => {
-                    self.task_mut(task_id)?.fail("InvalidDecision", reason);
-                    return Ok(());
+                    let task = self.task_mut(task_id)?;
+                    if task.invalid_decision_recoveries >= 1 {
+                        task.fail("InvalidDecision", reason);
+                        return Ok(());
+                    }
+                    task.invalid_decision_recoveries += 1;
+                    task.context.push_user(format!(
+                        "{INVALID_DECISION_RECOVER_PROMPT}: {reason}. Geçerli JSON kararı, yapılandırılmış tool_calls veya kısa nihai cevap üret."
+                    ));
+                    if task.model_turns >= task.max_turns {
+                        task.fail(
+                            "InvalidDecision",
+                            format!("maksimum model turu aşıldı; son karar=InvalidDecision"),
+                        );
+                        return Ok(());
+                    }
                 }
                 ModelDecision::ModelError { message } => {
                     self.task_mut(task_id)?.fail("ModelError", message);
@@ -359,13 +483,34 @@ impl MaratonCore {
         Ok(())
     }
 
+    fn record_in_task_tool_failure(&self, task_id: &str, result: &maraton_tools::ExecutionResult) {
+        let Ok(task) = self.task_ref(task_id) else {
+            return;
+        };
+        let goal = task.goal.clone();
+        let error = result
+            .error
+            .clone()
+            .unwrap_or_else(|| result.reason.clone());
+        let tools = [result.tool_id.clone()];
+        let _ = self.memory.with_writer(|engine| {
+            engine.record_experience_failure(maraton_memory::ExperienceFailure {
+                title: &clip_memory_title("aday deneyim: ", &goal),
+                error: &error,
+                tools_used: &tools,
+                cause: result.error.as_deref().unwrap_or("tool_failure"),
+                attempted_solution: "görev içi araç hatası kaydedildi",
+                outcome: "failed",
+                lesson: "başarısız araç sonucu görev bitmeden deneyime yazılır",
+                source: "agent_loop",
+            })
+        });
+    }
+
     fn record_task_experience(&self, task_id: &str) {
         let Some(task) = self.tasks.get(task_id) else {
             return;
         };
-        if task.execution_results.is_empty() {
-            return;
-        }
         if !task.status.is_terminal() {
             return;
         }
@@ -377,20 +522,56 @@ impl MaratonCore {
         let status = task.status;
         let verified_success = task.verified_success;
         let task_id_owned = task.id.clone();
+        let goal = task.goal.clone();
         let final_answer = task.final_answer.clone();
         let error = task.error.clone();
+        let tool_errors: Vec<String> = task
+            .execution_results
+            .iter()
+            .filter_map(|item| item.error.clone())
+            .collect();
+        let verification_status = task
+            .verification_status
+            .map(|item| format!("{item:?}"))
+            .unwrap_or_else(|| "none".into());
         let _ = self.memory.with_writer(|engine| {
             if status == TaskStatus::Completed && verified_success {
-                let _ = engine.record_experience_success(
-                    &format!("görev {}", task_id_owned),
-                    "agent_loop",
-                    final_answer.as_deref().unwrap_or("verified_success"),
-                    &format!("tools={}", tools.join(",")),
-                    "agent_loop",
+                let evidence = format!(
+                    "goal={goal}; verification={verification_status}; answer={}",
+                    final_answer.as_deref().unwrap_or("verified_success")
                 );
+                if let Ok(record) = engine.record_experience_success(
+                    &clip_memory_title("doğrulanmış görev: ", &goal),
+                    "agent_loop",
+                    &evidence,
+                    &format!("task_id={task_id_owned}; tools={}", tools.join(",")),
+                    "agent_loop",
+                ) {
+                    let mut metadata = record.metadata.clone();
+                    if let Some(map) = metadata.as_object_mut() {
+                        map.insert("verified_success".into(), serde_json::json!(true));
+                        map.insert("experience_status".into(), serde_json::json!("verified"));
+                        map.insert(
+                            "verification_status".into(),
+                            serde_json::json!(verification_status),
+                        );
+                        map.insert("goal".into(), serde_json::json!(goal));
+                    }
+                    let _ = engine.update_memory(maraton_memory::UpdateMemory {
+                        memory_id: &record.memory_id,
+                        title: None,
+                        content: None,
+                        tags: None,
+                        source: None,
+                        confidence: Some(0.9),
+                        importance: None,
+                        metadata: Some(&metadata),
+                        status: None,
+                    });
+                }
             } else if status == TaskStatus::Completed {
                 let _ = engine.record_experience_failure(maraton_memory::ExperienceFailure {
-                    title: &format!("görev {}", task_id_owned),
+                    title: &clip_memory_title("aday deneyim: ", &goal),
                     error: "completion_claim doğrulanmadı",
                     tools_used: &tools,
                     cause: "unverified_completion",
@@ -399,15 +580,24 @@ impl MaratonCore {
                     lesson: "completion_claim verified_success değildir",
                     source: "agent_loop",
                 });
-            } else if status == TaskStatus::Failed {
+            } else if status == TaskStatus::Failed || status == TaskStatus::Cancelled {
+                let detail = if tool_errors.is_empty() {
+                    error.clone().unwrap_or_else(|| format!("{status:?}"))
+                } else {
+                    format!(
+                        "{}; tools={}",
+                        error.as_deref().unwrap_or("failed"),
+                        tool_errors.join(" | ")
+                    )
+                };
                 let _ = engine.record_experience_failure(maraton_memory::ExperienceFailure {
-                    title: &format!("görev {}", task_id_owned),
-                    error: error.as_deref().unwrap_or("failed"),
+                    title: &clip_memory_title("aday deneyim: ", &goal),
+                    error: &detail,
                     tools_used: &tools,
                     cause: "agent_loop",
                     attempted_solution: "model alternatif denedi",
                     outcome: "failed",
-                    lesson: "hata modele geri verildi",
+                    lesson: "hata modele geri verildi; kayıt doğrulanmış gerçek değildir",
                     source: "agent_loop",
                 });
             }
@@ -437,7 +627,14 @@ impl MaratonCore {
         }
         let task = self.task_mut(task_id)?;
         if task.model_turns >= task.max_turns {
-            task.fail("ContinuePlanning", "maksimum model turu aşıldı");
+            let last = task
+                .last_decision
+                .clone()
+                .unwrap_or_else(|| "unknown".into());
+            task.fail(
+                "ContinuePlanning",
+                format!("maksimum model turu aşıldı; son karar={last}"),
+            );
             return Ok(LoopStopOrContinue::Done);
         }
         Ok(LoopStopOrContinue::Continue)
@@ -515,6 +712,19 @@ impl MaratonCore {
                 task.request_message_history.push(messages.clone());
             }
         }
+        let max_tokens = self.adaptive_max_tokens(task_id, actual_prompt_tokens, &budget);
+        let enable_thinking = self.tasks.get(task_id).and_then(|task| {
+            if task.suppress_thinking_next {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        if let Some(task) = self.tasks.get_mut(task_id) {
+            task.last_output_reserve = max_tokens as usize;
+            task.output_budget_boost = false;
+            task.suppress_thinking_next = false;
+        }
         let request = ChatRequest {
             messages,
             model: {
@@ -528,9 +738,10 @@ impl MaratonCore {
             tools,
             tool_choice: Some(ToolChoice::Auto),
             temperature: None,
-            max_tokens: Some(self.output_reserve as u32),
+            max_tokens: Some(max_tokens),
             timeout_ms,
             stream: false,
+            enable_thinking,
         };
 
         self.with_timeouts(
@@ -558,29 +769,73 @@ impl MaratonCore {
         ),
         ModelError,
     > {
+        let preferred_reserve = self.output_reserve.max(crate::limits::MIN_OUTPUT_TOKENS);
+        match self
+            .try_fit_task_request(
+                task_id,
+                tools,
+                timeout_ms,
+                cancellation,
+                task_cancel,
+                preferred_reserve,
+            )
+            .await
+        {
+            Ok(fitted) => Ok(fitted),
+            Err(ModelError::ContextOverflow) if preferred_reserve > self.fit_output_reserve() => {
+                self.try_fit_task_request(
+                    task_id,
+                    tools,
+                    timeout_ms,
+                    cancellation,
+                    task_cancel,
+                    self.fit_output_reserve(),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn try_fit_task_request(
+        &self,
+        task_id: &str,
+        tools: &[serde_json::Value],
+        timeout_ms: u64,
+        cancellation: &CancellationToken,
+        task_cancel: &CancellationToken,
+        fit_reserve: usize,
+    ) -> Result<
+        (
+            Vec<maraton_model::ChatMessage>,
+            maraton_model::RequestBudget,
+            Option<usize>,
+            String,
+        ),
+        ModelError,
+    > {
         let mut context = self
             .tasks
             .get(task_id)
             .ok_or_else(|| ModelError::Invalid(format!("görev bulunamadı: {task_id}")))?
             .context
             .clone();
-        context.clip_tool_outputs();
-        for _ in 0..4 {
-            let budget = measure_request_budget(
-                context.messages(),
-                tools,
-                self.output_reserve,
-                self.context_limit,
-            );
+        let mut clip_limit = TOOL_CONTEXT_CHAR_LIMIT;
+        let mut keep_last = 6usize;
+        context.clip_tool_outputs_limited(clip_limit);
+        for _ in 0..24 {
+            let budget =
+                measure_request_budget(context.messages(), tools, fit_reserve, self.context_limit);
             let request = ChatRequest {
                 messages: context.messages().to_vec(),
                 model: None,
                 tools: tools.to_vec(),
                 tool_choice: Some(ToolChoice::Auto),
                 temperature: None,
-                max_tokens: Some(self.output_reserve as u32),
+                max_tokens: Some(fit_reserve as u32),
                 timeout_ms,
                 stream: false,
+                enable_thinking: None,
             };
             let actual = self
                 .with_timeouts(
@@ -592,7 +847,7 @@ impl MaratonCore {
                 .await?;
             let fits = if let Some(prompt_tokens) = actual {
                 prompt_tokens
-                    .saturating_add(self.output_reserve)
+                    .saturating_add(fit_reserve)
                     .saturating_add(CONTEXT_SAFETY_MARGIN)
                     <= self.context_limit
             } else {
@@ -606,12 +861,38 @@ impl MaratonCore {
                 };
                 return Ok((context.messages().to_vec(), budget, actual, kind));
             }
-            let before = context.messages().len();
-            context = DefaultHistoryCompactor.compact(&context)?;
-            context.clip_tool_outputs();
-            if context.messages().len() >= before {
-                return Err(ModelError::ContextOverflow);
+            let before_messages = context.messages().len();
+            let before_chars = context.tool_payload_chars();
+            if let Ok(compacted) = compact_history_keep(&context, keep_last) {
+                context = compacted;
             }
+            context.clip_tool_outputs_limited(clip_limit);
+            let mut shrunk = context.messages().len() < before_messages
+                || context.tool_payload_chars() < before_chars;
+            if !shrunk {
+                while clip_limit > MIN_TOOL_CONTEXT_CHAR_LIMIT {
+                    clip_limit = (clip_limit * 2 / 3).max(MIN_TOOL_CONTEXT_CHAR_LIMIT);
+                    context.clip_tool_outputs_limited(clip_limit);
+                    if context.tool_payload_chars() < before_chars
+                        || context.messages().len() < before_messages
+                    {
+                        shrunk = true;
+                        break;
+                    }
+                }
+            }
+            if shrunk {
+                continue;
+            }
+            if keep_last > 2 {
+                keep_last = if keep_last > 4 { 4 } else { 2 };
+                if let Ok(compacted) = compact_history_keep(&context, keep_last) {
+                    context = compacted;
+                }
+                context.clip_tool_outputs_limited(clip_limit);
+                continue;
+            }
+            return Err(ModelError::ContextOverflow);
         }
         Err(ModelError::ContextOverflow)
     }
@@ -826,9 +1107,15 @@ impl MaratonCore {
             {
                 let mut message = result.tool_message();
                 if result.reason == "idempotent_replay" || result.idempotency_result == "replayed" {
-                    message.push_str(
-                        "\nBu sonuç önceki aynı çağrının tekrarıdır. Aynı araç ve argümanı tekrarlama. Elindeki sonucu değerlendir; görev bittiyse nihai cevap ver.",
-                    );
+                    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&message) {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert(
+                                "replay_note".into(),
+                                serde_json::json!("Bu sonuç önceki aynı çağrının tekrarıdır. Aynı araç ve argümanı tekrarlama. Elindeki sonucu değerlendir; görev bittiyse nihai cevap ver."),
+                            );
+                            message = value.to_string();
+                        }
+                    }
                 }
                 let task = self.task_mut(task_id)?;
                 task.used_call_ids.insert(call.call_id.clone());
@@ -841,6 +1128,9 @@ impl MaratonCore {
                 denied_fingerprint = Some(format!("denied:{}:{}", call.tool_id, call.arguments));
             }
             tool_fingerprint = Some(format!("tool:{}:{}", call.tool_id, call.arguments));
+            if result.status != ExecutionStatus::Succeeded && result.tool_id != "learning.metrics" {
+                self.record_in_task_tool_failure(task_id, &result);
+            }
             execution_results.push(result);
             if cancelled {
                 let user_cancelled = cancellation.is_cancelled()
@@ -874,6 +1164,12 @@ impl MaratonCore {
             }
         }
 
+        if execution_results.iter().any(|item| {
+            item.tool_id == "tool.activate" && item.status == ExecutionStatus::Succeeded
+        }) {
+            self.reload_created_tools()?;
+        }
+
         {
             let max_repeated = self.agent_limits.max_repeated_decisions;
             let task = self.task_mut(task_id)?;
@@ -895,15 +1191,30 @@ impl MaratonCore {
                 }
             }
             if let Some(fingerprint) = tool_fingerprint {
-                if task.last_tool_fingerprint.as_deref() == Some(fingerprint.as_str()) {
-                    task.repeated_tool_calls += 1;
-                } else {
-                    task.repeated_tool_calls = 1;
-                    task.last_tool_fingerprint = Some(fingerprint);
-                }
-                if task.repeated_tool_calls > max_repeated {
-                    task.gateway_results.extend(gateway_results);
-                    task.execution_results.extend(execution_results);
+                let count = {
+                    let entry = task
+                        .tool_fingerprint_counts
+                        .entry(fingerprint.clone())
+                        .or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                task.repeated_tool_calls = count;
+                task.last_tool_fingerprint = Some(fingerprint.clone());
+                if count > max_repeated {
+                    task.gateway_results.extend(gateway_results.clone());
+                    task.execution_results.extend(execution_results.clone());
+                    if !task.recovered_tool_fingerprints.contains(&fingerprint)
+                        || task.repeat_recovery_grace
+                    {
+                        task.recovered_tool_fingerprints.insert(fingerprint);
+                        task.repeat_recovery_offered = true;
+                        task.repeat_recovery_grace = false;
+                        task.context.push_user(REPEAT_RECOVER_PROMPT);
+                        task.verified_success = false;
+                        task.transition(TaskStatus::Running)?;
+                        return Ok(ToolHandle::Continue);
+                    }
                     task.fail(
                         "ToolCallRequested",
                         "aynı araç çağrısı tekrar sınırı aşıldı",
@@ -1062,6 +1373,35 @@ impl MaratonCore {
         }
     }
 
+    fn fit_output_reserve(&self) -> usize {
+        crate::limits::MIN_OUTPUT_TOKENS
+            .min(self.output_reserve.max(1))
+            .max(1)
+    }
+
+    fn adaptive_max_tokens(
+        &self,
+        task_id: &str,
+        actual_prompt_tokens: Option<usize>,
+        budget: &maraton_model::RequestBudget,
+    ) -> u32 {
+        let prompt = actual_prompt_tokens.unwrap_or(budget.message_tokens + budget.tool_tokens);
+        let remaining = self
+            .context_limit
+            .saturating_sub(prompt)
+            .saturating_sub(CONTEXT_SAFETY_MARGIN)
+            .max(1);
+        let mut ceiling = self.output_reserve.max(1);
+        if self
+            .tasks
+            .get(task_id)
+            .is_some_and(|task| task.output_budget_boost)
+        {
+            ceiling = ceiling.saturating_mul(2).min(2048);
+        }
+        remaining.min(ceiling).max(1) as u32
+    }
+
     fn task_deadline_exceeded(&self, task: &Task) -> bool {
         task.started_instant.is_some_and(|started| {
             started.elapsed() >= Duration::from_millis(self.agent_limits.task_timeout_ms)
@@ -1133,4 +1473,24 @@ fn remaining_ms(started: Option<Instant>, timeout_ms: u64) -> u64 {
     };
     let elapsed = started.elapsed().as_millis() as u64;
     timeout_ms.saturating_sub(elapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_memory_title;
+
+    #[test]
+    fn clip_memory_title_does_not_panic_on_multibyte_boundary() {
+        let goal = "Az önce oluşturduğun 'gizli proje kodu' kaydını memory.get ile oku. İçerik tam olarak MARATON-LIVE-TOKEN-42 mavi kutu olmalı. Eksikse memory.update ile tam içeriği yaz, sonra memory.get ile doğrula.";
+        let combined = format!("aday deneyim: {goal}");
+        assert!(
+            combined.len() > 180 && !combined.is_char_boundary(180),
+            "test girdisi 180. baytta çok baytlı karakter kesmeli"
+        );
+        let title = clip_memory_title("aday deneyim: ", goal);
+        assert!(title.len() <= 180);
+        assert!(title.is_char_boundary(title.len()));
+        assert!(title.starts_with("aday deneyim: "));
+        assert!(combined.starts_with(&title));
+    }
 }
